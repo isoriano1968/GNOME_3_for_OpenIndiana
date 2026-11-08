@@ -1,0 +1,10 @@
+/build/
+/work/
+/distfiles/
+*.tar.gz
+*.tar.xz
+*.tar.bz2
+*.zip
+*.log
+*.o
+*.p5p
