@@ -11,7 +11,8 @@ two in step where they share work (toolchains, AMIX ports).
   `isoriano`, key access works. Runs
   VirtualBox with two VMs. Its ILOM address is a separate topic.
 - **OpenIndiana** (VirtualBox VM "OpenIndiana"): this project's system.
-  Address: **192.168.0.236** (bridged on the host's eno1, MAC 08:00:27:22:4b:14;
+  Address: **192.168.0.153** via DHCP (was .236 before a restart: it
+  changes; find it with a ping round + `ip neigh` on the host), MAC 08:00:27:22:4b:14;
   32 GB RAM, 24 CPUs; no Guest Additions; likely DHCP, the address may change).
 - **Solaris 11 CBE** (VirtualBox VM "Solaris 11 CBE"): the sister project's.
 - VirtualBox host key is Compose (the Sun keyboard has no Right Ctrl).
