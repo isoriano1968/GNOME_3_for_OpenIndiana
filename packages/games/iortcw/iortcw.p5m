@@ -1,0 +1,60 @@
+#
+# This file and its contents are supplied under the terms of the
+# Common Development and Distribution License ("CDDL"), version 1.0.
+# You may only use this file in accordance with the terms of version
+# 1.0 of the CDDL.
+#
+# A full copy of the text of the CDDL should have accompanied this
+# source.  A copy of the CDDL is also available via the Internet at
+# http://www.illumos.org/license/CDDL.
+#
+
+#
+# games/iortcw.  No game data: the user brings the pak files (see
+# /usr/bin/iortcw).
+#
+
+# The engines (64-bit only) load their renderers and game modules from
+# their own directory, /usr/lib/iortcw, not from a library path.
+<transform file path=usr/lib/iortcw/.*\.so$ -> default pkg.linted.userland.action001.2 true>
+
+set name=pkg.fmri value=pkg:/$(COMPONENT_FMRI)@$(IPS_COMPONENT_VERSION),$(BUILD_VERSION)
+set name=pkg.summary value="$(COMPONENT_SUMMARY)"
+set name=pkg.description \
+    value="iortcw is the maintained engine of id Software's and Gray Matter's Return to Castle Wolfenstein: the single player and multiplayer games and the multiplayer dedicated server, with SDL2 video and input, OpenAL sound, Ogg Vorbis, VoIP, HTTP downloads, and the vanilla and rend2 OpenGL renderers.  The game data is not included: it needs the pak files from a copy of the game."
+set name=info.classification value="$(COMPONENT_CLASSIFICATION)"
+set name=info.upstream-url value=$(COMPONENT_PROJECT_URL)
+set name=info.source-url value=$(COMPONENT_ARCHIVE_URL)
+set name=org.opensolaris.consolidation value=$(CONSOLIDATION)
+
+license $(COMPONENT_LICENSE_FILE) license='$(COMPONENT_LICENSE)'
+
+# dlopen()ed by the engines (USE_OPENAL_DLOPEN, USE_CURL_DLOPEN), so
+# pkgdepend does not see them.
+depend type=require fmri=pkg:/library/audio/openal
+depend type=require fmri=pkg:/web/curl
+
+file path=usr/bin/iortcw
+link path=usr/bin/iortcw-ded target=iortcw
+link path=usr/bin/iortcw-mp target=iortcw
+link path=usr/bin/iortcw-sp target=iortcw
+dir  path=usr/lib/iortcw
+file path=usr/lib/iortcw/iowolfded.x86_64 mode=0555
+file path=usr/lib/iortcw/iowolfmp.x86_64 mode=0555
+file path=usr/lib/iortcw/iowolfsp.x86_64 mode=0555
+dir  path=usr/lib/iortcw/main
+file path=usr/lib/iortcw/main/cgame.mp.x86_64.so
+file path=usr/lib/iortcw/main/cgame.sp.x86_64.so
+file path=usr/lib/iortcw/main/qagame.mp.x86_64.so
+file path=usr/lib/iortcw/main/qagame.sp.x86_64.so
+file path=usr/lib/iortcw/main/ui.mp.x86_64.so
+file path=usr/lib/iortcw/main/ui.sp.x86_64.so
+file path=usr/lib/iortcw/renderer_mp_opengl1_x86_64.so
+file path=usr/lib/iortcw/renderer_mp_rend2_x86_64.so
+file path=usr/lib/iortcw/renderer_sp_opengl1_x86_64.so
+file path=usr/lib/iortcw/renderer_sp_rend2_x86_64.so
+file path=usr/share/applications/iortcw-mp.desktop
+file path=usr/share/applications/iortcw-sp.desktop
+file path=usr/share/icons/hicolor/128x128/apps/iortcw.png
+file path=usr/share/icons/hicolor/512x512/apps/iortcw.png
+file path=usr/share/icons/hicolor/scalable/apps/iortcw.svg

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Quake III Arena
+GenericName=First-person shooter
+Comment=Quake III Arena on the ioquake3 engine (needs your own game data)
+Exec=ioquake3
+Icon=ioquake3
+Terminal=false
+Categories=Game;ActionGame;
+Keywords=quake;q3a;ioq3;shooter;
+PrefersNonDefaultGPU=true
