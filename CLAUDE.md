@@ -70,6 +70,16 @@ two in step where they share work (toolchains, AMIX ports).
 
 - Commit as isoriano1968 <81116077+isoriano1968@users.noreply.github.com>
   (set in this repo), never a Co-Authored-By or other attribution trailer.
-- Commit and push only when the user asks. No GitHub repository yet: ask
-  the user for the name before creating one. No binaries, no downloaded
+- Commit and push only when the user asks. No binaries, no downloaded
   archives in git (see .gitignore).
+- GitHub: origin is github.com/isoriano1968/GNOME_3_for_OpenIndiana, the
+  user's PUBLIC 2024 GNOME 3 dependency survey. It is for GNOME only: never
+  push this repo's main there; it holds the AMIX toolchains, games, ports
+  and notes too (pushed by mistake on 2026-11-09 and reverted to c921177).
+  What goes to GitHub, and where, is the user's decision each time; say
+  exactly which files a push would publish before asking. main does not
+  track origin. Several sessions commit here: stage only your own files.
+- gh on the P52: ~/.local/bin/gh (no root; the P52's sudo needs a password).
+  The user signs it in; never enter a token. Forking, pushing to or opening
+  PRs on other repositories (e.g. OpenIndiana/oi-userland) only on the
+  user's yes at that moment.
