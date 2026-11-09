@@ -76,7 +76,7 @@ for c in "$@"; do
 	if has publish; then
 		if ! $E "cd $CDIR/$c && gmake WS_REPO=$REPO PUBLISHER=oi-gnome publish > pub.log 2>&1" &&
 		   $E "/usr/gnu/bin/grep -q 'unresolved dependency' $CDIR/$c/pub.log"; then
-			add=$("$TOP/tools/oi-deps.sh" "$c" | grep '^REQUIRED_PACKAGES')
+			add=$("$TOP/tools/oi-deps.sh" "$c" | grep "^REQUIRED_PACKAGES" || true)
 			if [ -n "$add" ]; then
 				echo "$add" | while read -r l; do grep -qxF "$l" "$TOP/packages/$c/Makefile" || echo "$l" >> "$TOP/packages/$c/Makefile"; done
 				echo "  added $(echo "$add" | wc -l) REQUIRED_PACKAGES from pkgdepend, retrying"

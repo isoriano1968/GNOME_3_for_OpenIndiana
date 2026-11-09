@@ -520,7 +520,8 @@ the X7-2).
        session too.
      - **Not yet done:** a real login through lightdm on the VM console
        (pick "GNOME" in the lightdm session menu). It needs the user at the
-       console. The Xvfb test does not cover ConsoleKit session tracking or
+       console. (Later done through gdm, on the VM and on the iMac: see
+       below.) The Xvfb test does not cover ConsoleKit session tracking or
        the polkit agent.
    - **GNOME Settings (gnome-control-center 41.7) installed (~03:28),**
      with colord-gtk 0.3.1 and gsound 1.0.3. The Settings window opens in
@@ -566,6 +567,42 @@ the X7-2).
        showed only the X background: gnome-shell ran but nothing it drew
        appeared. Since the switch to VBoxSVGA (done by the user and the
        Solaris session) the gdm greeter (gnome-shell) draws fine.
+   - **First GNOME apps and Dash to Dock (2026-11-09),** at the user's
+     request, published to oi-gnome and installed on the VM:
+     - `terminal/gnome-terminal` 3.60.0 (GTK3 + libhandy + vte 0.84, which
+       matches OI's vte-291 0.84.1; Solaris ships 3.41 on vte 0.66).
+       Fixes: `01-w-exitcode.patch` (illumos has no W_EXITCODE) and
+       `-lsocket -lnsl` (socketpair). No Nautilus extension; systemd user
+       unit left out.
+     - `desktop/system-monitor/gnome-system-monitor` 42.0, the last GTK3
+       release (43+ need gtkmm-4.0, which OI lacks). `-lsocket -lnsl`
+       (getnameinfo). It logs libgtop warnings for /proc files of other
+       users' processes, and those rows show no name.
+     - `gnome/gnome-shell/extension/dash-to-dock` 90 (Shell 45 and 46).
+       v89 failed on 45.9: its wrapper around the async
+       `_prepareStartupAnimation` drops the promise ("JS ERROR ... is
+       undefined"). `10_dash-to-dock.gschema.override` sets
+       `enabled-extensions=['dash-to-dock@micxgx.gmail.com']` and
+       `dock-fixed=true`. It is built in a real copy of the sources, not a
+       cloney one: its Makefile copies with `cp -r` and would package the
+       symlinks.
+     - The Extensions app (`gnome-extensions-app`) was already part of
+       gnome-shell 45.9 and starts.
+     - Version-lock facets lifted for `terminal/gnome-terminal` and
+       `desktop/system-monitor/gnome-system-monitor` (old GNOME 2 builds in
+       OI's incorporation).
+     - Still to do for apps: a file manager (nautilus 42+ needs tracker 3,
+       libportal and gexiv2) and a text editor (gnome-text-editor needs
+       gtksourceview-5 and libspelling). MATE's caja and pluma work in the
+       GNOME session meanwhile.
+   - **Real hardware (2026-11-09 09:44):** on the user's iMac13,2 (OI
+     2026.10, osnet 23381, NVIDIA 470 driver on a GTX 675MX), the oi-gnome
+     packages were installed from a p5p into BE `gnome45` (by the iMac
+     session), and gdm 45.0.1 replaced lightdm (`svcadm`). gdm's greeter
+     came up, the user logged into GNOME 45 through it, and called it
+     "really very snappy". So gdm and a real login session work on illumos
+     with hardware GL. Not checked separately there: ConsoleKit session
+     state and the polkit authentication dialog.
 2. **Data libraries:** `fonts/cantarell` → `library/desktop/libgweather`
    4.4.4 → `library/desktop/evolution-data-server` 3.50.3 →
    `library/desktop/gsound` → `gnome/gnome-menus` →
@@ -589,6 +626,157 @@ the X7-2).
 
 Rough size: about 20 new components to a working session (tiers 1–3),
 plus about 15 for apps.
+
+## 5a. GNOME applications (2026-11-09)
+
+Requested by the user: the default GNOME applications, as oi-userland
+components, from solaris-userland where it has them. OI already has
+GNOME 47's library level: GTK 4.16.13, libadwaita 1.6.10,
+gtksourceview-5 5.14.2, vte 0.84.1, libpeas-2, gspell-3, libgee 0.20.8,
+vala 0.56 and gexiv2 0.14.6 (some only in the repository, not installed).
+So the GTK4 apps use their **GNOME 47** releases, which need exactly
+libadwaita 1.6 and GTK 4.15+. The GTK3 apps follow Solaris 11.4's
+versions.
+
+| App | Version | Toolkit | Source | Needs (new = our component) |
+|---|---|---|---|---|
+| gnome-terminal | 3.60.0 | GTK3, vte 0.84 | upstream (Solaris: 3.41 on vte 0.66) | done |
+| gnome-system-monitor | 42.0 | GTK3, gtkmm3 | upstream (not in Solaris) | done |
+| gnome-text-editor | 47.4 | GTK4, adw 1.6 | upstream (Solaris ships gedit 41) | gtksourceview-5 (OI), **libspelling 0.4.11** |
+| gnome-calculator | 47.3 | GTK4, adw 1.6 | upstream (Solaris: 41.0) | libgee, vala, gtksourceview-5 (OI) |
+| baobab (Disk Usage Analyzer) | 47.0 | GTK4, adw 1.6 | upstream | vala (OI) |
+| eog (Image Viewer) | 45.4 | GTK3, libhandy | Solaris 11.4 (45.2) + patches | libpeas-1, libexif (OI); exempi off |
+| evince (Document Viewer) | 48.4 | GTK3, libhandy | Solaris 11.4 (48.4) + patches | poppler, libspectre, djvulibre (OI); libgxps off |
+| file-roller (Archive Manager) | 44.7 | GTK4, adw | upstream | libarchive (OI), **libportal 0.11.0** |
+| nautilus (Files) | 47.6 | GTK4, adw 1.6 | upstream (Solaris: 3.34 on tracker 2) | **libportal**, **tinysparql 3.8.2** (Tracker 3), gexiv2, gnome-autoar |
+| totem (Videos) | 43.1 | GTK3, libhandy | Solaris 11.4 (43.1) + patches; **OI already ships 42.0** | gstreamer, gst-plugins-base, grilo, libpeas-1 (OI). H.264 playback depends on OI's gst-plugins-good and gst-libav (hipster-encumbered, on ffmpeg) being installed, not on the totem version; 43.1 only if 42.0 falls short |
+| gnome-screenshot | 41.0 | GTK3, libhandy | Solaris 11.4 (41.0) + patches | - |
+| gnome-backgrounds | 47.0 | images | upstream (Solaris: 41.0) | - |
+| adwaita-icon-theme | 50.0 | | OI as is | - |
+| gnome-disk-utility | - | | **left out** | needs udisks2, which does not exist on illumos |
+
+Build order (one at a time on the VM, memory checked first): libspelling →
+gnome-text-editor → gnome-calculator → baobab → gnome-backgrounds →
+gnome-screenshot → eog → evince → libportal → file-roller → tinysparql →
+nautilus → totem. Nautilus' search works without localsearch (the file indexer),
+which is left out for now.
+
+gnome-control-center 41.7 panels still missing (removed by Solaris'
+patches or by our builds): Online Accounts (no goa), Network and Wi-Fi
+(NetworkManager), Bluetooth, Wacom, Thunderbolt, Printers (no
+cups-pk-helper), Sharing (no systemd). OI equivalents are separate
+tools (nwam-manager, system-config-printer). To decide later.
+
+## 5b. Removable drives: automount and unmount (2026-11-09)
+
+Requested: USB drives with NTFS (and FAT/exFAT) mount automatically for the
+user under /media/<label>, show in Files and the dock, and unmount from the
+desktop as the user. No udisks2 on illumos; the route is the existing
+HAL + rmvolmgr + gvfs-hal-volume-monitor chain (all in OI: service/hal
+0.5.11 from illumos-gate, rmvolmgr online, gvfs 1.26's HAL monitor runs in
+GNOME sessions).
+
+- **Why nothing mounted** (iMac, Seagate USB 3 drive, GPT: s0 Microsoft
+  reserved, s1 NTFS): HAL creates the storage device
+  (`storage.partitioning_scheme='gpt'`, `storage.hotpluggable=true`) but
+  no volumes. hald-probe-storage sets `storage.solaris.vtoc_slices` only
+  for VTOC labels; devinfo_storage.c then skips every slice but s2 (illumos-gate
+  usr/src/cmd/hal/probing/storage/probe-storage.c,
+  hald/solaris/devinfo_storage.c). hald-probe-volume itself can read GPT
+  partitions (efi_alloc_and_read).
+- **First attempt, a policy file only:** `system/hal/removable-gpt`
+  (published in oi-gnome, component since removed), an fdi in
+  /etc/hal/fdi/policy/20thirdparty that sets vtoc_slices for GPT disks
+  (plus the ntfs-3g mount options). Installed on the iMac with the user's
+  OK on 2026-11-09 11:23: **not enough.** hald applies the file (a test
+  rule's marker properties appear on the disk), but HAL adds a USB disk's
+  volumes in a storage *rescan*, and every rescan runs hald-probe-storage
+  again, which resets vtoc_slices to false and does not re-merge fdi files
+  (devinfo_storage_rescan_probing_done). Turning media checking off for the
+  disk does not change that. So the fix has to be in hald-probe-storage:
+  set vtoc_slices for GPT (probe-storage.c, the `efi_alloc_and_read`
+  branch). That is one line in illumos-gate; for OI now it means a patched
+  prober, either upstream or as our own package (decision pending).
+- **Mounting:** rmvolmgr mounts every volume of a removable or hotpluggable
+  disk through HAL's Mount() with no options; hal-storage-mount runs
+  `mount -F <fstyp name>`, i.e. `mount -F ntfs-3g`, read-write. A
+  hibernated Windows volume (Fast Startup) is not forced: ntfs-3g itself
+  falls back ("Could not mount read-write, trying read-only"). A read-only
+  default for NTFS would need a change in hal-storage-mount (illumos-gate)
+  or an rmvolmgr option: not done.
+- **Rights:** every user has `solaris.device.mount.removable` (Basic
+  Solaris User), which HAL's libpolkit checks for Mount/Unmount, so the
+  desktop's eject button (gvfs HAL monitor → HAL Unmount) works as the
+  user.
+- **Second step, a patched prober:** `system/hal/probe-storage-gpt`
+  (packages/sysutils/hal-probe-storage-gpt): illumos-gate's
+  hald-probe-storage (commit b1c424a2, tarball from GitHub) with
+  `patches/0001-NNNNN-hal-*.patch` (vtoc_slices = TRUE for GPT), the same
+  file as the illumos-gate submission in ports/hal-gpt-volumes/upstream
+  (issue text, testing, steps; the user files it), built 64-bit
+  and installed as /usr/lib/hal/oi/hald-probe-storage. hald uses it once
+  `svccfg -s system/hal setenv HALD_RUNNER_PATH /usr/lib/hal/oi` is set
+  (hald_runner.c puts that path first). With it HAL creates volumes s0..s15.
+- **Third step, an NTFS fstyp module:** `system/file-system/fstyp-ntfs`
+  (packages/sysutils/fstyp-ntfs, our own C): ntfsprogs ships only a shell
+  script as /usr/lib/fs/ntfs-3g/fstyp, which fstyp(8) runs but libfstyp
+  (and so hald-probe-volume) does not ("fstyp ident or get_attr failed").
+  The module reads the boot sector and the $Volume record (label, NTFS
+  version, clean flag); 32-bit, like hald-probe-volume. Tested on the VM
+  against an mkntfs image (UTF-8 label) and on the iMac drive.
+- **Result on the iMac (2026-11-09 12:38):** HAL shows the NTFS partition
+  (`volume.fstype='ntfs-3g'`, the label, `fsusage=filesystem`), rmvolmgr
+  mounts it at /media/<label>, read-write (`nosuid`), and the GNOME session
+  lists it (gvfs HAL monitor: "USB Drive" and the mount). After a HAL
+  restart rmvolmgr has to be restarted too (it does not reconnect).
+- **Eject from the desktop (2026-11-09 15:30), three more fixes:**
+  1. `system/hal/removable-media-policy` (packages/sysutils/hal-removable-media):
+     a D-Bus policy that allows HAL's Volume/Storage interfaces for group
+     staff. OI's dbus has no console auth dir, so `at_console` is never
+     true and hal.conf allowed them for root only. HAL still checks
+     solaris.device.mount.removable.
+  2. `system/file-system/ntfsprogs` 2026.9.28 revision 1 (oi-gnome;
+     packages/sysutils/ntfsprogs, OI's component plus
+     `02-illumos-mnttab-device.patch`): ntfs-3g records the device as given
+     (/dev/dsk/...) in mnttab, not its /devices realpath. gvfs now ties the
+     mount to its HAL volume. Needs facet.version-lock for ntfsprogs off;
+     the installed package's publisher becomes oi-gnome, so OI's later
+     ntfsprogs updates need this component rebuilt (or `pkg set-publisher`
+     / reinstall from openindiana.org to go back).
+  3. `system/hal/storage-fuse` (packages/sysutils/hal-storage-fuse):
+     hal-storage-mount/unmount with a second illumos-gate patch
+     (ports/hal-fuse-mounts/upstream): hald matches mnttab to volumes by
+     device number, which FUSE mounts do not carry, so HAL thought the
+     volume unmounted ("NotMounted"; and Mount mounted it twice). The tools
+     now also look for the device name in mnttab. 32-bit, in
+     /usr/lib/hal/oi.
+  - Result on the iMac: `gio mount -u` as the user unmounts the drive (the
+    eject button's path); HAL Mount as the user mounts it; a second Mount
+    is refused (AlreadyMounted). `gio mount -d` hangs: not looked into yet.
+    `volume.is_mounted` itself stays false for FUSE mounts (hald, a
+    further illumos change).
+- **State of the iMac:** probe-storage-gpt, fstyp-ntfs, storage-fuse,
+  removable-media-policy and ntfsprogs rev. 1 installed in BE
+  gnome45-audiohd (removable-gpt uninstalled again, 12:45); HALD_RUNNER_PATH set on svc:/system/hal. The
+  user's drive is back on the manual read-only mount at /media/Expansion;
+  on the next plug-in, HAL or rmvolmgr restart, rmvolmgr mounts it
+  read-write at /media/<label>.
+- exFAT: OI's system/file-system/exfat 1.3.0 (fuse) is not installed on the
+  iMac; its fstyp name decides whether the same chain works.
+
+### iMac session ends, 2026-11-09 10:41 and 10:52
+
+The X server terminated normally each time ("Server terminated
+successfully"), so no X or NVIDIA crash: gdm closed the display after the
+session had ended. The 10:14-10:41 session log had about 7100 identical
+gnome-shell JavaScript stack traces from js/ui/dnd.js (drag and drop), then
+a gnome-shell restart at 10:41:02 and the end of the session. The cause
+of the dnd.js errors is not known: gdm keeps only one old session log, and
+the user's next logins (10:51, 10:56) overwrote it. The 10:51 session
+lasted one minute and ended the same clean way (a logout or gnome-session
+exiting). The Totem/GStreamer install (10:45) came after the 10:41 end.
+The warnings "GetSessionClass failed: Not owner" and gsettings-data-convert
+"crashing too quickly" appear in every session (VM too) and are harmless.
 
 ## 6. Decisions
 
