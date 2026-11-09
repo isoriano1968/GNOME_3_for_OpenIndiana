@@ -11,10 +11,13 @@ two in step where they share work (toolchains, AMIX ports).
   `isoriano`, key access works. Runs
   VirtualBox with two VMs. Its ILOM address is a separate topic.
 - **OpenIndiana** (VirtualBox VM "OpenIndiana"): this project's system.
-  Address: **192.168.0.153** via DHCP (was .236 before a restart: it
-  changes; find it with a ping round + `ip neigh` on the host), MAC 08:00:27:22:4b:14;
-  32 GB RAM, 24 CPUs; no Guest Additions; likely DHCP, the address may change).
-- **Solaris 11 CBE** (VirtualBox VM "Solaris 11 CBE"): the sister project's.
+  Address: **192.168.0.236** via DHCP (2026-11-09; .153 once: it can
+  change on a restart; find it with a ping round + `ip neigh` on the host),
+  MAC 08:00:27:22:4b:14; 32 GB RAM, **14 vCPUs** (since 2026-11-09, was 24,
+  which spanned both NUMA nodes), large pages on, graphics **VBoxSVGA with
+  128 MB** (Xorg uses vboxvideo); no Guest Additions. Builds at -j14 or less.
+- **Solaris 11 CBE** (VirtualBox VM "Solaris 11 CBE"): the sister project's,
+  at 192.168.0.235 (DHCP); same settings (14 vCPUs, VBoxSVGA 128 MB).
 - VirtualBox host key is Compose (the Sun keyboard has no Right Ctrl).
 
 ## Access
