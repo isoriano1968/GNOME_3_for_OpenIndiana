@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=ProTracker 2 clone
+Name[fr]=Clone de ProTracker 2
+GenericName=Music tracker
+Comment=Compose and play Amiga MOD music (a clone of ProTracker 2.3D)
+Exec=pt2-clone %f
+Icon=pt2-clone
+Terminal=false
+Categories=AudioVideo;Audio;AudioVideoEditing;Sequencer;
+MimeType=audio/x-mod;
+Keywords=protracker;tracker;mod;amiga;music;

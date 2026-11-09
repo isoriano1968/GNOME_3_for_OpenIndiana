@@ -1,0 +1,19 @@
+Build out of tree with CMake.
+
+CMakeLists.txt sets CMAKE_RUNTIME_OUTPUT_DIRECTORY to release/other in the
+source tree, so a build writes the executable into the (shared, pristine)
+source directory instead of its build directory.  Dropped: the binary is
+built in the build directory, and "make install" installs it from there as
+before.  The make-linux.sh script is not affected.  Could go upstream
+(only needed for out-of-tree builds).
+
+--- a/CMakeLists.txt	2026-09-17 17:25:55.000000000 +0200
++++ b/CMakeLists.txt	2026-11-09 14:22:57.957885134 +0100
+@@ -3,7 +3,6 @@
+ project(pt2-clone)
+ 
+ find_package(SDL2 REQUIRED)
+-set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${pt2-clone_SOURCE_DIR}/release/other/")
+ 
+ if((CMAKE_CXX_COMPILER_ID MATCHES "Clang") OR (CMAKE_CXX_COMPILER_ID MATCHES "GNU"))
+ 	add_compile_options(-O3)
