@@ -1,0 +1,78 @@
+FS-UAE Launcher without pkg_resources.
+
+setuptools 81 and later no longer ship pkg_resources; OpenIndiana has
+setuptools 82, so the launcher stopped at startup with
+"ModuleNotFoundError: No module named 'pkg_resources'". It only uses
+resource_filename and resource_stream: fsbc/pkgres.py provides both on
+importlib.resources (standard library since Python 3.9), and the five
+imports use it. For upstream.
+
+--- a/fsbc/resources.py	2026-11-09 01:18:30.918584973 +0100
++++ b/fsbc/resources.py	2026-11-09 01:18:38.814588777 +0100
+@@ -1,5 +1,5 @@
+ import os
+-from pkg_resources import resource_filename, resource_stream
++from fsbc.pkgres import resource_filename, resource_stream
+ 
+ from .application import Application
+ 
+--- a/arcade/resources.py	2026-11-09 01:18:32.362585671 +0100
++++ b/arcade/resources.py	2026-11-09 01:18:38.814588777 +0100
+@@ -1,6 +1,6 @@
+ import logging
+ 
+-from pkg_resources import resource_stream
++from fsbc.pkgres import resource_stream
+ 
+ from fsbc.resources import Resources as BaseResources
+ 
+--- a/workspace/__init__.py	2026-11-09 01:18:35.218587048 +0100
++++ b/workspace/__init__.py	2026-11-09 01:18:38.814588777 +0100
+@@ -1,4 +1,4 @@
+-import pkg_resources
++from fsbc import pkgres as pkg_resources
+ import launcher.version
+ 
+ VERSION = launcher.version.VERSION
+--- a/workspace/ui/font.py	2026-11-09 01:18:36.582587704 +0100
++++ b/workspace/ui/font.py	2026-11-09 01:18:38.814588777 +0100
+@@ -1,6 +1,6 @@
+ import os
+ 
+-import pkg_resources
++from fsbc import pkgres as pkg_resources
+ 
+ import fsboot
+ import fsui
+--- a/workspace/ui/window.py	2026-11-09 01:18:38.242588502 +0100
++++ b/workspace/ui/window.py	2026-11-09 01:18:38.814588777 +0100
+@@ -1,4 +1,4 @@
+-import pkg_resources
++from fsbc import pkgres as pkg_resources
+ import fsui
+ from fsui.qt.window import RealWindow
+ from .application import Application
+--- /dev/null
++++ b/fsbc/pkgres.py
+@@ -0,0 +1,21 @@
++"""The two pkg_resources functions FS-UAE Launcher uses, on importlib.resources.
++
++setuptools 81 and later no longer ship pkg_resources (OpenIndiana has
++setuptools 82), so "from pkg_resources import ..." stopped the launcher at
++startup.  importlib.resources.files() is in the standard library since
++Python 3.9.
++"""
++import importlib.resources
++import os
++
++
++def _traversable(package, name):
++    return importlib.resources.files(package).joinpath(name)
++
++
++def resource_filename(package, name):
++    return os.fspath(_traversable(package, name))
++
++
++def resource_stream(package, name):
++    return _traversable(package, name).open("rb")
