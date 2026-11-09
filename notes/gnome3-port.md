@@ -541,6 +541,31 @@ the X7-2).
        `tools/oi-deps.sh` to the Makefile and retries the publish once.
      - Test runs go inside `ctrun -l child -o noorphan` so that only the
        test's own processes are stopped (no pkill by name).
+   - **gdm 45.0.1 is the display manager (2026-11-09 morning).** The
+     component moved to `packages/desktop/gdm` and makes two packages:
+     `library/desktop/libgdm` and `system/display-manager/gdm`, with the
+     SMF service `svc:/application/graphical-login/gdm` (installed
+     disabled). Version-lock facet lifted for `system/display-manager/gdm`
+     (OI's old 2.30.7). OI's SUNWcs already has the gdm user and group
+     (50). Three illumos patches on top of Solaris' 29:
+     - `0030-illumos-greeter-pam`: Solaris gives the greeter its PAM stack
+       through user_attr `pam_policy`, which illumos lacks, and packages
+       cannot amend pam.conf. The greeter uses OI's existing
+       `gdm-autologin` stack (pam_allow), the same stack Solaris uses.
+     - `0031-illumos-ck-libexec`: ConsoleKit's ck-get-x11-display-device
+       is in /usr/libexec on OI.
+     - `0032-illumos-pam-tty`: gdm sets PAM_TTY only when logind reports
+       VTs on seat0. illumos' pam_unix_session refuses a session without
+       PAM_TTY ("Can not make/remove entry for session"). The symptom was
+       a black screen, with "Session never registered, failing" in the SMF
+       log.
+     - Switched with `svcadm disable lightdm; svcadm enable gdm`; back the
+       other way round. Debug output is on in /etc/gdm/custom.conf
+       (`[debug] Enable=true`) and goes to the SMF log.
+     - A GNOME session started from lightdm on the old VBoxVGA controller
+       showed only the X background: gnome-shell ran but nothing it drew
+       appeared. Since the switch to VBoxSVGA (done by the user and the
+       Solaris session) the gdm greeter (gnome-shell) draws fine.
 2. **Data libraries:** `fonts/cantarell` → `library/desktop/libgweather`
    4.4.4 → `library/desktop/evolution-data-server` 3.50.3 →
    `library/desktop/gsound` → `gnome/gnome-menus` →
@@ -554,7 +579,7 @@ the X7-2).
    **Milestone: a GNOME 45 session from lightdm in a test BE.** Compare it
    with the Solaris 11 CBE VM (192.168.0.235) as the reference.
 4. **gdm 45.0.1** with the reworked Solaris patches and an SMF manifest
-   next to lightdm's (only one enabled).
+   next to lightdm's (only one enabled). **Done 2026-11-09**, see above.
 5. **Apps**, in order of usefulness: gnome-terminal, nautilus 3.34 (with
    tracker-2/tracker-miners-2, gnome-autoar, exempi), eog, evince, gedit,
    gnome-calculator, gnome-screenshot, gnome-font-viewer, clocks,

@@ -22,10 +22,12 @@
 #   system/display-manager/gdm   the display manager: daemon, session
 #                                worker, greeter session, SMF service
 #                                (installed disabled next to lightdm).
-# OpenIndiana differences (patches 0030, 0031):
+# OpenIndiana differences (patches 0030-0032):
 #   - the greeter's PAM service: Solaris uses user_attr pam_policy, which
 #     illumos lacks; the greeter uses OI's existing gdm-autologin stack;
 #   - ConsoleKit's ck-get-x11-display-device is in /usr/libexec on OI;
+#   - PAM_TTY for every session without systemd (illumos pam_unix_session
+#     needs it; 0032);
 #   - the gdm user and group (uid/gid 50) already come with OI (SUNWcs), so
 #     the manifest does not create them.
 
