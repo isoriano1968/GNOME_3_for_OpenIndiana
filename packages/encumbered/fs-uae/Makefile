@@ -13,32 +13,32 @@
 # Copyright 2022 Till Wegmueller
 #
 
-# OpenIndiana project: oi-userland's components/encumbered/fs-uae (2cadaa12)
-# with the 68k JIT compiler on (oi-userland builds --disable-jit).  The JIT
-# needs one illumos fix, patches/jit-exception-handler-regset.patch
-# (<sys/regset.h> for the REG_RAX... gregs indices; Solaris 11.4's
-# <sys/ucontext.h> includes it, illumos' does not).  Tested on the OI VM
-# 2026-11-08: A1200/68040, JIT 8 MB cache, AROS ROM (notes/amix-toolchains.md).
-# Published to the amix repository next to emulators/fs-uae-launcher;
-# COMPONENT_REVISION makes it newer than hipster-encumbered's 3.1.66.
+# OpenIndiana project: the same as our oi-userland branch fs-uae-update
+# (notes/oi-userland-pr-fs-uae.md): 3.2.35 with the 68k JIT compiler on
+# (oi-userland builds --disable-jit).  The JIT needs one illumos fix,
+# patches/jit-exception-handler-regset.patch (<sys/regset.h> for the
+# REG_RAX... gregs indices).  patches/serial-select-nfds.patch: select(fd + 1)
+# instead of select(FD_SETSIZE = 65536) once per scanline in readseravail();
+# 12% faster with the JIT on the iMac (tools/fsuae-bench, 2026-11-09).
+# Published to the amix repository next to emulators/fs-uae-launcher.
 
 BUILD_BITS=64 # for binaries or 32_and_64 for libraries
 include ../../../make-rules/shared-macros.mk
 
 COMPONENT_NAME=		fs-uae
-COMPONENT_VERSION=	3.1.66
-COMPONENT_REVISION=	1
+COMPONENT_VERSION=	3.2.35
 COMPONENT_SUMMARY=	Accurate Amiga Emulation
 COMPONENT_PROJECT_URL=	https://fs-uae.net/
 COMPONENT_FMRI=		emulators/$(COMPONENT_NAME)
 COMPONENT_CLASSIFICATION=Applications/System Utilities
 COMPONENT_SRC=		$(COMPONENT_NAME)-$(COMPONENT_VERSION)
 COMPONENT_ARCHIVE=	$(COMPONENT_SRC).tar.xz
-COMPONENT_ARCHIVE_URL=	https://fs-uae.net/files/FS-UAE/Stable/$(COMPONENT_VERSION)/$(COMPONENT_ARCHIVE)
-COMPONENT_ARCHIVE_HASH=	sha256:606e1868b500413d69bd33bb469f8fd08d6c08988801f17b7dd022f3fbe23832
+COMPONENT_ARCHIVE_URL=	https://github.com/FrodeSolheim/fs-uae/releases/download/v$(COMPONENT_VERSION)/$(COMPONENT_ARCHIVE)
+COMPONENT_ARCHIVE_HASH=	sha256:f3d3cb8d3df34b0b0125c45a5a3e187ff71050be5dc8455cc4505c0380269117
 COMPONENT_LICENSE=	GPLv2
 COMPONENT_LICENSE_FILE=	fs-uae.txt
 
+USE_PARALLEL_BUILD=	yes
 TEST_TARGET=$(NO_TESTS) # if no testsuite enabled
 include $(WS_MAKE_RULES)/encumbered.mk
 include $(WS_MAKE_RULES)/common.mk
@@ -49,6 +49,8 @@ LDFLAGS += -lsocket -lnsl
 
 CONFIGURE_ENV += "LDFLAGS=$(LDFLAGS)"
 
+# The 68k JIT compiler (x86-64); patches/jit-exception-handler-regset.patch
+# makes it build on illumos.
 CONFIGURE_OPTIONS += --enable-jit
 
 # Auto-generated dependencies
