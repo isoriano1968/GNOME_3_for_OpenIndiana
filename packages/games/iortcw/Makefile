@@ -94,6 +94,18 @@ COMPONENT_POST_INSTALL_ACTION += \
 	$(INSTALL) -m 0444 $(SOURCE_DIR)/MP/misc/wolf128.png \
 		$(PROTO_DIR)$(USRSHAREDIR)/icons/hicolor/128x128/apps/iortcw.png
 
+# The engines dlopen() their renderers (GetRefAPI) and game modules
+# (vmMain): fail the build unless those are GLOBAL, as they were not before
+# patches/0005 (ioquake3: Q_EXPORT empty for gcc on SunOS).
+EXPORT_CHECK = \
+	set -e; for f in $(PROTO_DIR)$(RTCW_LIBDIR)/renderer_*.so; do \
+		/usr/bin/elfdump -s $$f | /usr/gnu/bin/grep -Eq "FUNC +GLOB .* GetRefAPI$$" || \
+			{ echo "$$f: GetRefAPI not exported" >&2; exit 1; }; done; \
+	for f in $(PROTO_DIR)$(RTCW_LIBDIR)/main/*.so; do \
+		/usr/bin/elfdump -s $$f | /usr/gnu/bin/grep -Eq "FUNC +GLOB .* vmMain$$" || \
+			{ echo "$$f: vmMain not exported" >&2; exit 1; }; done
+COMPONENT_POST_INSTALL_ACTION += ; $(EXPORT_CHECK)
+
 TEST_TARGET =		$(NO_TESTS)
 
 # Auto-generated dependencies
