@@ -7,11 +7,14 @@ module-oss (OSSv4, illumos):
   factor and icon from SNDCTL_CARDINFO;
 - Speakers and Headphones ports on the mixer's speaker/headphones controls
   (audiohd), an HDMI port for digital-only devices;
-- poll the hardware volume every second (OSS has no change notification).
+- mute in the hardware mixer (volume control to 0, PA's volume back at
+  unmute), so that it also silences programs using the devices directly;
+- poll the hardware volume and mute every second (OSS has no change
+  notification).
 OpenIndiana project, 2026.
 
 diff --git a/src/modules/oss/module-oss.c b/src/modules/oss/module-oss.c
-index 4e4404c..b3105d6 100644
+index 4e4404c..396f491 100644
 --- a/src/modules/oss/module-oss.c
 +++ b/src/modules/oss/module-oss.c
 @@ -66,6 +66,9 @@
@@ -24,7 +27,7 @@ index 4e4404c..b3105d6 100644
  
  #if defined(__NetBSD__) && !defined(SNDCTL_DSP_GETODELAY)
  #include <sys/audioio.h>
-@@ -134,6 +137,16 @@ struct userdata {
+@@ -134,6 +137,17 @@ struct userdata {
      int mixer_dsp_fd;
      oss_mixext sink_mixext;
      oss_mixext source_mixext;
@@ -38,10 +41,33 @@ index 4e4404c..b3105d6 100644
 +    pa_device_port *port[2];
 +
 +    pa_time_event *volume_poll;
++    bool hw_muted;      /* sink mute done in the mixer: control at 0 */
  #else
      int mixer_devmask;
  #endif
-@@ -1351,6 +1364,270 @@ fail:
+@@ -951,6 +965,10 @@ static void sink_get_volume(pa_sink *s) {
+ 
+     pa_assert_se(u = s->userdata);
+ 
++    /* Muted in hardware: the control reads 0, keep PA's volume. */
++    if (u->hw_muted)
++        return;
++
+     if (pa_oss_get_volume(u->mixer_dsp_fd, &(u->sink_mixext), &s->sample_spec, &s->real_volume) >= 0)
+         return;
+ 
+@@ -962,6 +980,10 @@ static void sink_set_volume(pa_sink *s) {
+ 
+     pa_assert_se(u = s->userdata);
+ 
++    /* Muted in hardware: the new volume is written at unmute. */
++    if (u->hw_muted)
++        return;
++
+     if (pa_oss_set_volume(u->mixer_dsp_fd, &(u->sink_mixext), &s->sample_spec, &s->real_volume) >= 0)
+         return;
+ 
+@@ -1351,6 +1373,332 @@ fail:
      pa_asyncmsgq_wait_for(u->thread_mq.inq, PA_MESSAGE_SHUTDOWN);
  }
  
@@ -294,11 +320,73 @@ index 4e4404c..b3105d6 100644
 +    }
 +}
 +
++/*
++ * Mute in the hardware mixer, so that it also silences programs that use
++ * the OSS/Sun audio devices directly (audiotest, OSS players): the sink's
++ * volume control goes to 0, and back to PA's volume at unmute.  A change
++ * of that control by someone else (audioctl) while muted counts as unmute.
++ */
++static int mixer_raw_read(int fd, int ctrl, int *value) {
++    oss_mixer_value v;
++
++    memset(&v, 0, sizeof(v));
++    v.dev = -1;
++    v.ctrl = ctrl;
++    if (ioctl(fd, SNDCTL_MIX_READ, &v) < 0)
++        return -1;
++    *value = v.value;
++    return 0;
++}
++
++static int mixer_raw_write(int fd, int ctrl, int value) {
++    oss_mixer_value v;
++
++    memset(&v, 0, sizeof(v));
++    v.dev = -1;
++    v.ctrl = ctrl;
++    v.value = value;
++    return ioctl(fd, SNDCTL_MIX_WRITE, &v) < 0 ? -1 : 0;
++}
++
++static void sink_set_mute_cb(pa_sink *s) {
++    struct userdata *u;
++
++    pa_assert_se(u = s->userdata);
++
++    if (s->muted && !u->hw_muted) {
++        if (mixer_raw_write(u->mixer_dsp_fd, u->sink_mixext.ctrl, 0) < 0) {
++            pa_log_warn("Failed to mute %s: %s", u->device_name, pa_cstrerror(errno));
++            return;
++        }
++        u->hw_muted = true;
++    } else if (!s->muted && u->hw_muted) {
++        u->hw_muted = false;
++        if (pa_oss_set_volume(u->mixer_dsp_fd, &(u->sink_mixext), &s->sample_spec, &s->real_volume) < 0)
++            pa_log_warn("Failed to unmute %s: %s", u->device_name, pa_cstrerror(errno));
++    }
++}
++
++static int sink_get_mute_cb(pa_sink *s, bool *mute) {
++    struct userdata *u;
++    int v;
++
++    pa_assert_se(u = s->userdata);
++
++    if (u->hw_muted && mixer_raw_read(u->mixer_dsp_fd, u->sink_mixext.ctrl, &v) >= 0 && v != 0) {
++        /* Turned up by someone else: no longer muted. */
++        u->hw_muted = false;
++    }
++    *mute = u->hw_muted;
++    return 0;
++}
++
 +static void volume_poll_cb(pa_mainloop_api *a, pa_time_event *e, const struct timeval *t, void *userdata) {
 +    struct userdata *u = userdata;
 +
 +    pa_assert(u);
 +
++    if (u->sink && u->sink->get_mute && PA_SINK_IS_LINKED(u->sink->state))
++        pa_sink_get_mute(u->sink, true);
 +    if (u->sink && u->sink->get_volume && PA_SINK_IS_LINKED(u->sink->state))
 +        pa_sink_get_volume(u->sink, true);
 +    if (u->source && u->source->get_volume && PA_SOURCE_IS_LINKED(u->source->state))
@@ -312,7 +400,7 @@ index 4e4404c..b3105d6 100644
  int pa__init(pa_module*m) {
  
  #ifdef HAVE_OSSV4
-@@ -1465,6 +1742,9 @@ int pa__init(pa_module*m) {
+@@ -1465,6 +1813,9 @@ int pa__init(pa_module*m) {
      u->mode = mode;
      u->frame_size = pa_frame_size(&ss);
      u->device_name = pa_xstrdup(dev);
@@ -322,7 +410,7 @@ index 4e4404c..b3105d6 100644
      u->in_nfrags = u->out_nfrags = (uint32_t) (u->nfrags = nfrags);
      u->out_fragment_size = u->in_fragment_size = (uint32_t) (u->frag_size = frag_size);
      u->orig_frag_size = orig_frag_size;
-@@ -1595,6 +1875,28 @@ int pa__init(pa_module*m) {
+@@ -1595,6 +1946,28 @@ int pa__init(pa_module*m) {
          pa_proplist_sets(sink_new_data.proplist, PA_PROP_DEVICE_STRING, dev);
          pa_proplist_sets(sink_new_data.proplist, PA_PROP_DEVICE_API, "oss");
          pa_proplist_sets(sink_new_data.proplist, PA_PROP_DEVICE_DESCRIPTION, hwdesc[0] ? hwdesc : dev);
@@ -351,7 +439,7 @@ index 4e4404c..b3105d6 100644
          pa_proplist_sets(sink_new_data.proplist, PA_PROP_DEVICE_ACCESS_MODE, use_mmap ? "mmap" : "serial");
          pa_proplist_setf(sink_new_data.proplist, PA_PROP_DEVICE_BUFFERING_BUFFER_SIZE, "%lu", (unsigned long) (u->out_hwbuf_size));
          pa_proplist_setf(sink_new_data.proplist, PA_PROP_DEVICE_BUFFERING_FRAGMENT_SIZE, "%lu", (unsigned long) (u->out_fragment_size));
-@@ -1618,6 +1920,10 @@ int pa__init(pa_module*m) {
+@@ -1618,6 +1991,10 @@ int pa__init(pa_module*m) {
          u->sink->parent.process_msg = sink_process_msg;
          u->sink->set_state_in_io_thread = sink_set_state_in_io_thread_cb;
          u->sink->userdata = u;
@@ -362,7 +450,7 @@ index 4e4404c..b3105d6 100644
  
          pa_sink_set_asyncmsgq(u->sink, u->thread_mq.inq);
          pa_sink_set_rtpoll(u->sink, u->rtpoll);
-@@ -1663,6 +1969,10 @@ int pa__init(pa_module*m) {
+@@ -1663,6 +2040,10 @@ int pa__init(pa_module*m) {
              }
          }
  
@@ -373,7 +461,15 @@ index 4e4404c..b3105d6 100644
          if (i < si.nummixers &&
             (u->mixer_dsp_fd = pa_oss_open_mixer(mi.devnode)) >= 0) {
  
-@@ -1744,7 +2054,7 @@ int pa__init(pa_module*m) {
+@@ -1738,13 +2119,15 @@ int pa__init(pa_module*m) {
+                 pa_log_debug ("Setting OSS sink callbacks.");
+                 pa_sink_set_get_volume_callback(u->sink, sink_get_volume);
+                 pa_sink_set_set_volume_callback(u->sink, sink_set_volume);
++                pa_sink_set_get_mute_callback(u->sink, sink_get_mute_cb);
++                pa_sink_set_set_mute_callback(u->sink, sink_set_mute_cb);
+                 u->sink->n_volume_steps = 101;
+                 do_close = false;
+             } else {
                  pa_log_debug ("Not setting OSS sink callbacks.");
              }
  
@@ -382,7 +478,7 @@ index 4e4404c..b3105d6 100644
                  memset (&(u->source_mixext), 0, sizeof (oss_mixext));
  #ifdef IGNORE_DEV
                  /* This will cause dev to be ignored */
-@@ -1838,6 +2148,11 @@ int pa__init(pa_module*m) {
+@@ -1838,6 +2221,11 @@ int pa__init(pa_module*m) {
  
  go_on:
  
@@ -394,19 +490,22 @@ index 4e4404c..b3105d6 100644
      pa_assert(u->source || u->sink);
  
      pa_memchunk_reset(&u->memchunk);
-@@ -1898,6 +2213,11 @@ void pa__done(pa_module*m) {
+@@ -1898,6 +2286,14 @@ void pa__done(pa_module*m) {
      if (!(u = m->userdata))
          return;
  
 +#ifdef HAVE_OSSV4
 +    if (u->volume_poll)
 +        u->core->mainloop->time_free(u->volume_poll);
++    /* Do not leave the hardware muted when PA goes away. */
++    if (u->sink && u->hw_muted && u->mixer_dsp_fd >= 0)
++        pa_oss_set_volume(u->mixer_dsp_fd, &(u->sink_mixext), &u->sink->sample_spec, &u->sink->real_volume);
 +#endif
 +
      if (u->sink)
          pa_sink_unlink(u->sink);
  
-@@ -1955,6 +2275,12 @@ void pa__done(pa_module*m) {
+@@ -1955,6 +2351,12 @@ void pa__done(pa_module*m) {
  #ifdef HAVE_OSSV4
      if (u->mixer_dsp_fd >= 0)
          pa_close(u->mixer_dsp_fd);
