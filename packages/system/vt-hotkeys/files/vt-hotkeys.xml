@@ -1,0 +1,33 @@
+<?xml version='1.0'?>
+<!DOCTYPE service_bundle SYSTEM '/usr/share/lib/xml/dtd/service_bundle.dtd.1'>
+<!--
+ This file and its contents are supplied under the terms of the
+ Common Development and Distribution License ("CDDL"), version 1.0.
+ You may only use this file in accordance with the terms of version
+ 1.0 of the CDDL.
+
+ Copyright 2026 Ignacio Soriano
+
+ Site profile (system/vt-hotkeys): virtual consoles for a desktop.
+ vtdaemon with hotkeys (Ctrl-Alt-F2..F6 to the text consoles, Ctrl-Alt-F7
+ back to the graphical login; secure mode stays on), and a text login on
+ vt2..vt6.  Applied by svc:/system/manifest-import from
+ /etc/svc/profile/site.  To undo: remove the package, then
+ svcadm disable vtdaemon console-login:vt2 ... console-login:vt6.
+-->
+<service_bundle type='profile' name='system/vt-hotkeys'>
+	<service name='system/vtdaemon' version='1' type='service'>
+		<instance name='default' enabled='true'>
+			<property_group name='options' type='application'>
+				<propval name='hotkeys' type='boolean' value='true' />
+			</property_group>
+		</instance>
+	</service>
+	<service name='system/console-login' version='1' type='service'>
+		<instance name='vt2' enabled='true' />
+		<instance name='vt3' enabled='true' />
+		<instance name='vt4' enabled='true' />
+		<instance name='vt5' enabled='true' />
+		<instance name='vt6' enabled='true' />
+	</service>
+</service_bundle>
