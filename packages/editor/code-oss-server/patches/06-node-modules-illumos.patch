@@ -1,0 +1,1261 @@
+illumos support for native node modules, as pnpm patchedDependencies (the
+mechanism VS Code already uses for foundry-local-sdk):
+- node-pty: openpty/forkpty from posix_openpt (illumos libc has neither), a socket
+  relay for the pty master (libuv cannot open it as a tty), TIOCGPGRP + psinfo for
+  the process name.
+- @parcel/watcher: a file events notification (FEN, event ports) backend.
+- kerberos: illumos GSS-API (libgss, libkrb5).
+- @vscode/deviceid: sunos as on Linux.
+The lockfiles carry the patch hashes. Upstream issues to open for each module.
+
+--- a/pnpm-workspace.yaml
++++ b/pnpm-workspace.yaml
+@@ -81,3 +81,8 @@
+   yauzl: ^3.3.1
+ patchedDependencies:
+   foundry-local-sdk: build/npm/patches/foundry-local-sdk.patch
++  # illumos (OpenIndiana) support, see the comments in the patches
++  node-pty@1.2.0-beta.18: build/npm/patches/node-pty-illumos.patch
++  '@parcel/watcher@2.5.6': build/npm/patches/parcel-watcher-illumos.patch
++  kerberos@2.1.1: build/npm/patches/kerberos-illumos.patch
++  '@vscode/deviceid@0.1.5': build/npm/patches/deviceid-illumos.patch
+--- a/remote/pnpm-workspace.yaml
++++ b/remote/pnpm-workspace.yaml
+@@ -41,3 +41,9 @@
+   kerberos@2.1.1>node-addon-api: 7.1.0
+   koffi: 3.2.1
+   yauzl: ^3.3.1
++patchedDependencies:
++  # illumos (OpenIndiana) support, see the comments in the patches
++  node-pty@1.2.0-beta.18: ../build/npm/patches/node-pty-illumos.patch
++  '@parcel/watcher@2.5.6': ../build/npm/patches/parcel-watcher-illumos.patch
++  kerberos@2.1.1: ../build/npm/patches/kerberos-illumos.patch
++  '@vscode/deviceid@0.1.5': ../build/npm/patches/deviceid-illumos.patch
+--- a/pnpm-lock.yaml
++++ b/pnpm-lock.yaml
+@@ -15,7 +15,11 @@
+ pnpmfileChecksum: sha256-RvI1MUtrmmQk7tkmroskFwrMO+nsJ522YtxOLkd6hCs=
+ 
+ patchedDependencies:
++  '@parcel/watcher@2.5.6': b439653a317d8653e9a86573bdd961df009cd5b117a3e5978b5ddf7df8c2dad7
++  '@vscode/deviceid@0.1.5': 021ac5b3b3178c7daffc788b52b86421f49f3adfe358cc8a89750290815c8d42
+   foundry-local-sdk: 144dc233226af4a735d3bbf7e0476ef09c2c7336c8f47d488703c483b013745e
++  kerberos@2.1.1: d430ff1a8708ff1a161f792ffa7dec812f1d9d81d49d69aa28dd70ace0385d1e
++  node-pty@1.2.0-beta.18: 81a8f09bbbeb46d82dd54ac41f12c8f1932851bfe83aa3a024701ede4a43426b
+ 
+ importers:
+ 
+@@ -56,7 +60,7 @@
+         version: 3.12.22
+       '@parcel/watcher':
+         specifier: ^2.5.6
+-        version: 2.5.6
++        version: 2.5.6(patch_hash=b439653a317d8653e9a86573bdd961df009cd5b117a3e5978b5ddf7df8c2dad7)
+       '@types/semver':
+         specifier: ^7.5.8
+         version: 7.5.8
+@@ -68,7 +72,7 @@
+         version: 0.5.2
+       '@vscode/deviceid':
+         specifier: ^0.1.1
+-        version: 0.1.5
++        version: 0.1.5(patch_hash=021ac5b3b3178c7daffc788b52b86421f49f3adfe358cc8a89750290815c8d42)
+       '@vscode/diff':
+         specifier: 0.0.2-128
+         version: 0.0.2-128
+@@ -173,7 +177,7 @@
+         version: 0.16.22
+       kerberos:
+         specifier: 2.1.1
+-        version: 2.1.1
++        version: 2.1.1(patch_hash=d430ff1a8708ff1a161f792ffa7dec812f1d9d81d49d69aa28dd70ace0385d1e)
+       libsodium-wrappers:
+         specifier: ^0.8.4
+         version: 0.8.4
+@@ -191,7 +195,7 @@
+         version: 6.1.0
+       node-pty:
+         specifier: ^1.2.0-beta.18
+-        version: 1.2.0-beta.18
++        version: 1.2.0-beta.18(patch_hash=81a8f09bbbeb46d82dd54ac41f12c8f1932851bfe83aa3a024701ede4a43426b)
+       open:
+         specifier: ^10.1.2
+         version: 10.1.2
+@@ -339,7 +343,7 @@
+         version: 2.4.0
+       '@vscode/test-web':
+         specifier: ^0.0.81
+-        version: 0.0.81(kerberos@2.1.1)
++        version: 0.0.81(kerberos@2.1.1(patch_hash=d430ff1a8708ff1a161f792ffa7dec812f1d9d81d49d69aa28dd70ace0385d1e))
+       '@webgpu/types':
+         specifier: ^0.1.66
+         version: 0.1.66
+@@ -607,7 +611,7 @@
+         version: 2.4.0
+       '@vscode/test-web':
+         specifier: ^0.0.81
+-        version: 0.0.81(kerberos@2.1.1)
++        version: 0.0.81(kerberos@2.1.1(patch_hash=d430ff1a8708ff1a161f792ffa7dec812f1d9d81d49d69aa28dd70ace0385d1e))
+       '@vscode/vscode-perf':
+         specifier: ^0.0.19
+         version: 0.0.19
+@@ -619,7 +623,7 @@
+         version: 1.3.3
+       kerberos:
+         specifier: 2.1.1
+-        version: 2.1.1
++        version: 2.1.1(patch_hash=d430ff1a8708ff1a161f792ffa7dec812f1d9d81d49d69aa28dd70ace0385d1e)
+       minimist:
+         specifier: ^1.2.8
+         version: 1.2.8
+@@ -804,7 +808,7 @@
+         version: 4.2.11
+       kerberos:
+         specifier: 2.1.1
+-        version: 2.1.1
++        version: 2.1.1(patch_hash=d430ff1a8708ff1a161f792ffa7dec812f1d9d81d49d69aa28dd70ace0385d1e)
+       minimist:
+         specifier: ^1.2.8
+         version: 1.2.8
+@@ -7892,7 +7896,7 @@
+ 
+   '@opentelemetry/api@1.0.3': {}
+ 
+-  '@parcel/watcher@2.5.6':
++  '@parcel/watcher@2.5.6(patch_hash=b439653a317d8653e9a86573bdd961df009cd5b117a3e5978b5ddf7df8c2dad7)':
+     dependencies:
+       detect-libc: 2.1.2
+       is-glob: 4.0.3
+@@ -8285,7 +8289,7 @@
+ 
+   '@vscode/copilot-api@0.5.2': {}
+ 
+-  '@vscode/deviceid@0.1.5':
++  '@vscode/deviceid@0.1.5(patch_hash=021ac5b3b3178c7daffc788b52b86421f49f3adfe358cc8a89750290815c8d42)':
+     dependencies:
+       fs-extra: 11.2.0
+       uuid: 14.0.0
+@@ -8472,14 +8476,14 @@
+     transitivePeerDependencies:
+       - supports-color
+ 
+-  '@vscode/test-web@0.0.81(kerberos@2.1.1)':
++  '@vscode/test-web@0.0.81(kerberos@2.1.1(patch_hash=d430ff1a8708ff1a161f792ffa7dec812f1d9d81d49d69aa28dd70ace0385d1e))':
+     dependencies:
+       '@koa/cors': 5.0.0
+       '@koa/router': 15.6.0(koa@3.2.1)
+       '@playwright/browser-chromium': 1.61.1
+       gunzip-maybe: 1.4.2
+-      http-proxy-agent: 9.1.0(kerberos@2.1.1)
+-      https-proxy-agent: 9.1.0(kerberos@2.1.1)
++      http-proxy-agent: 9.1.0(kerberos@2.1.1(patch_hash=d430ff1a8708ff1a161f792ffa7dec812f1d9d81d49d69aa28dd70ace0385d1e))
++      https-proxy-agent: 9.1.0(kerberos@2.1.1(patch_hash=d430ff1a8708ff1a161f792ffa7dec812f1d9d81d49d69aa28dd70ace0385d1e))
+       koa: 3.2.1
+       koa-morgan: 1.0.1
+       koa-mount: 4.2.0
+@@ -10881,11 +10885,11 @@
+     transitivePeerDependencies:
+       - supports-color
+ 
+-  http-proxy-agent@9.1.0(kerberos@2.1.1):
++  http-proxy-agent@9.1.0(kerberos@2.1.1(patch_hash=d430ff1a8708ff1a161f792ffa7dec812f1d9d81d49d69aa28dd70ace0385d1e)):
+     dependencies:
+       agent-base: 9.0.0
+       debug: 4.4.3
+-      proxy-agent-negotiate: 1.1.0(kerberos@2.1.1)
++      proxy-agent-negotiate: 1.1.0(kerberos@2.1.1(patch_hash=d430ff1a8708ff1a161f792ffa7dec812f1d9d81d49d69aa28dd70ace0385d1e))
+     transitivePeerDependencies:
+       - kerberos
+       - supports-color
+@@ -10909,11 +10913,11 @@
+     transitivePeerDependencies:
+       - supports-color
+ 
+-  https-proxy-agent@9.1.0(kerberos@2.1.1):
++  https-proxy-agent@9.1.0(kerberos@2.1.1(patch_hash=d430ff1a8708ff1a161f792ffa7dec812f1d9d81d49d69aa28dd70ace0385d1e)):
+     dependencies:
+       agent-base: 9.0.0
+       debug: 4.4.3
+-      proxy-agent-negotiate: 1.1.0(kerberos@2.1.1)
++      proxy-agent-negotiate: 1.1.0(kerberos@2.1.1(patch_hash=d430ff1a8708ff1a161f792ffa7dec812f1d9d81d49d69aa28dd70ace0385d1e))
+     transitivePeerDependencies:
+       - kerberos
+       - supports-color
+@@ -11391,7 +11395,7 @@
+     dependencies:
+       commander: 8.3.0
+ 
+-  kerberos@2.1.1:
++  kerberos@2.1.1(patch_hash=d430ff1a8708ff1a161f792ffa7dec812f1d9d81d49d69aa28dd70ace0385d1e):
+     dependencies:
+       bindings: 1.5.0
+       node-addon-api: 7.1.0
+@@ -11923,7 +11927,7 @@
+       css-select: 5.1.0
+       he: 1.2.0
+ 
+-  node-pty@1.2.0-beta.18:
++  node-pty@1.2.0-beta.18(patch_hash=81a8f09bbbeb46d82dd54ac41f12c8f1932851bfe83aa3a024701ede4a43426b):
+     dependencies:
+       node-addon-api: 7.1.1
+ 
+@@ -12382,9 +12386,9 @@
+       forwarded: 0.2.0
+       ipaddr.js: 1.9.1
+ 
+-  proxy-agent-negotiate@1.1.0(kerberos@2.1.1):
++  proxy-agent-negotiate@1.1.0(kerberos@2.1.1(patch_hash=d430ff1a8708ff1a161f792ffa7dec812f1d9d81d49d69aa28dd70ace0385d1e)):
+     optionalDependencies:
+-      kerberos: 2.1.1
++      kerberos: 2.1.1(patch_hash=d430ff1a8708ff1a161f792ffa7dec812f1d9d81d49d69aa28dd70ace0385d1e)
+ 
+   proxy-from-env@1.1.0: {}
+ 
+--- a/remote/pnpm-lock.yaml
++++ b/remote/pnpm-lock.yaml
+@@ -12,6 +12,12 @@
+ 
+ pnpmfileChecksum: sha256-WaJQwi/+ns5Lsah05I30CkMrdGD+MMJUI0QzSIvzfqU=
+ 
++patchedDependencies:
++  '@parcel/watcher@2.5.6': b439653a317d8653e9a86573bdd961df009cd5b117a3e5978b5ddf7df8c2dad7
++  '@vscode/deviceid@0.1.5': 021ac5b3b3178c7daffc788b52b86421f49f3adfe358cc8a89750290815c8d42
++  kerberos@2.1.1: d430ff1a8708ff1a161f792ffa7dec812f1d9d81d49d69aa28dd70ace0385d1e
++  node-pty@1.2.0-beta.18: 81a8f09bbbeb46d82dd54ac41f12c8f1932851bfe83aa3a024701ede4a43426b
++
+ importers:
+ 
+   .:
+@@ -33,13 +39,13 @@
+         version: 3.2.13
+       '@parcel/watcher':
+         specifier: ^2.5.6
+-        version: 2.5.6
++        version: 2.5.6(patch_hash=b439653a317d8653e9a86573bdd961df009cd5b117a3e5978b5ddf7df8c2dad7)
+       '@vscode/copilot-api':
+         specifier: ^0.5.2
+         version: 0.5.2
+       '@vscode/deviceid':
+         specifier: ^0.1.1
+-        version: 0.1.5
++        version: 0.1.5(patch_hash=021ac5b3b3178c7daffc788b52b86421f49f3adfe358cc8a89750290815c8d42)
+       '@vscode/fs-copyfile':
+         specifier: 2.0.0
+         version: 2.0.0
+@@ -126,7 +132,7 @@
+         version: 0.16.47
+       kerberos:
+         specifier: 2.1.1
+-        version: 2.1.1
++        version: 2.1.1(patch_hash=d430ff1a8708ff1a161f792ffa7dec812f1d9d81d49d69aa28dd70ace0385d1e)
+       libsodium-wrappers:
+         specifier: ^0.8.4
+         version: 0.8.4
+@@ -138,7 +144,7 @@
+         version: 6.1.0
+       node-pty:
+         specifier: ^1.2.0-beta.18
+-        version: 1.2.0-beta.18
++        version: 1.2.0-beta.18(patch_hash=81a8f09bbbeb46d82dd54ac41f12c8f1932851bfe83aa3a024701ede4a43426b)
+       ssh2:
+         specifier: ^1.16.0
+         version: 1.17.0
+@@ -1020,7 +1026,7 @@
+ 
+   '@microsoft/dynamicproto-js@1.1.9': {}
+ 
+-  '@parcel/watcher@2.5.6':
++  '@parcel/watcher@2.5.6(patch_hash=b439653a317d8653e9a86573bdd961df009cd5b117a3e5978b5ddf7df8c2dad7)':
+     dependencies:
+       detect-libc: 2.1.2
+       is-glob: 4.0.3
+@@ -1035,7 +1041,7 @@
+ 
+   '@vscode/copilot-api@0.5.2': {}
+ 
+-  '@vscode/deviceid@0.1.5':
++  '@vscode/deviceid@0.1.5(patch_hash=021ac5b3b3178c7daffc788b52b86421f49f3adfe358cc8a89750290815c8d42)':
+     dependencies:
+       fs-extra: 11.2.0
+       uuid: 14.0.0
+@@ -1259,7 +1265,7 @@
+     dependencies:
+       commander: 8.3.0
+ 
+-  kerberos@2.1.1:
++  kerberos@2.1.1(patch_hash=d430ff1a8708ff1a161f792ffa7dec812f1d9d81d49d69aa28dd70ace0385d1e):
+     dependencies:
+       bindings: 1.5.0
+       node-addon-api: 7.1.0
+@@ -1327,7 +1333,7 @@
+ 
+   node-addon-api@8.7.0: {}
+ 
+-  node-pty@1.2.0-beta.18:
++  node-pty@1.2.0-beta.18(patch_hash=81a8f09bbbeb46d82dd54ac41f12c8f1932851bfe83aa3a024701ede4a43426b):
+     dependencies:
+       node-addon-api: 7.1.1
+ 
+--- a/build/npm/patches/node-pty-illumos.patch
++++ b/build/npm/patches/node-pty-illumos.patch
+@@ -0,0 +1,380 @@
++diff --git a/lib/unixTerminal.js b/lib/unixTerminal.js
++--- a/lib/unixTerminal.js
+++++ b/lib/unixTerminal.js
++@@ -24,6 +24,7 @@ exports.UnixTerminal = void 0;
++ var fs = require("fs");
++ var path = require("path");
++ var tty = require("tty");
+++var net = require("net");
++ var terminal_1 = require("./terminal");
++ var utils_1 = require("./utils");
++ var native = (0, utils_1.loadNativeModule)('pty');
++@@ -92,7 +93,9 @@ var UnixTerminal = /** @class */ (function (_super) {
++         };
++         // fork
++         var term = pty.fork(file, args, parsedEnv, cwd, _this._cols, _this._rows, uid, gid, (encoding === 'utf8'), helperPath, onexit);
++-        _this._socket = new tty.ReadStream(term.fd);
+++        // illumos: term.fd is a socket that the native relay connects to the
+++        // pty master, which libuv cannot open as a tty (see pty.cc).
+++        _this._socket = process.platform === 'sunos' ? new net.Socket({ fd: term.fd, readable: true, writable: false }) : new tty.ReadStream(term.fd);
++         if (encoding !== null) {
++             _this._socket.setEncoding(encoding);
++         }
++diff --git a/src/unix/pty.cc b/src/unix/pty.cc
++--- a/src/unix/pty.cc
+++++ b/src/unix/pty.cc
++@@ -47,6 +47,14 @@
++ #elif defined(__OpenBSD__)
++ #include <util.h>
++ #include <termios.h>
+++#elif defined(__sun)
+++/* illumos: no openpty(3)/forkpty(3) in libc, see pty_openpty() below */
+++#include <stropts.h>
+++#include <termios.h>
+++#include <poll.h>
+++#include <sys/socket.h>
+++#include <map>
+++#include <mutex>
++ #endif
++ 
++ /* Some platforms name VWERASE and VDISCARD differently */
++@@ -61,6 +69,9 @@
++ #if defined(__linux__)
++ #include <stdio.h>
++ #include <stdint.h>
+++#elif defined(__sun)
+++#include <stdio.h>
+++#include <procfs.h>
++ #elif defined(__APPLE__)
++ #include <libproc.h>
++ #include <os/availability.h>
++@@ -112,6 +123,219 @@ struct ExitEvent {
++   int exit_code = 0, signal_code = 0;
++ };
++ 
+++#if defined(__sun)
+++static int
+++pty_nonblock(int);
+++
+++/**
+++ * illumos has no openpty(3) or forkpty(3). Build them from posix_openpt(3C),
+++ * grantpt(3C), unlockpt(3C) and ptsname(3C), as in the pts(4D) manual page.
+++ */
+++static int
+++pty_openpty(int *amaster, int *aslave, char *name, size_t namelen,
+++            const struct termios *termp, const struct winsize *winp) {
+++  int master, slave, err;
+++  const char *slavename;
+++
+++  if ((master = posix_openpt(O_RDWR | O_NOCTTY)) == -1)
+++    return -1;
+++  if (grantpt(master) == -1 || unlockpt(master) == -1 ||
+++      (slavename = ptsname(master)) == NULL)
+++    goto fail;
+++  if (name != NULL && strlcpy(name, slavename, namelen) >= namelen) {
+++    errno = ENAMETOOLONG;
+++    goto fail;
+++  }
+++  if ((slave = open(slavename, O_RDWR | O_NOCTTY)) == -1)
+++    goto fail;
+++  /* Push the terminal STREAMS modules unless they are already there. */
+++  if (ioctl(slave, I_FIND, "ldterm") == 0 &&
+++      (ioctl(slave, I_PUSH, "ptem") == -1 ||
+++       ioctl(slave, I_PUSH, "ldterm") == -1 ||
+++       ioctl(slave, I_PUSH, "ttcompat") == -1)) {
+++    err = errno;
+++    close(slave);
+++    errno = err;
+++    goto fail;
+++  }
+++  if ((termp != NULL && tcsetattr(slave, TCSAFLUSH, termp) == -1) ||
+++      (winp != NULL && ioctl(slave, TIOCSWINSZ, winp) == -1)) {
+++    err = errno;
+++    close(slave);
+++    errno = err;
+++    goto fail;
+++  }
+++  *amaster = master;
+++  *aslave = slave;
+++  return 0;
+++
+++fail:
+++  err = errno;
+++  close(master);
+++  errno = err;
+++  return -1;
+++}
+++
+++static pid_t
+++pty_forkpty(int *amaster, const struct termios *termp,
+++            const struct winsize *winp) {
+++  int master, slave, fd;
+++  char name[64];
+++  pid_t pid;
+++
+++  if (pty_openpty(&master, &slave, name, sizeof (name), termp, winp) == -1)
+++    return -1;
+++
+++  switch (pid = fork()) {
+++    case -1:
+++      close(master);
+++      close(slave);
+++      return -1;
+++    case 0:
+++      close(master);
+++      if (setsid() == -1)
+++        _exit(1);
+++      /*
+++       * The first terminal that a session leader opens without O_NOCTTY
+++       * becomes its controlling terminal.
+++       */
+++      if ((fd = open(name, O_RDWR)) == -1)
+++        _exit(1);
+++      close(fd);
+++      if (dup2(slave, STDIN_FILENO) == -1 ||
+++          dup2(slave, STDOUT_FILENO) == -1 ||
+++          dup2(slave, STDERR_FILENO) == -1)
+++        _exit(1);
+++      if (slave > STDERR_FILENO)
+++        close(slave);
+++      return 0;
+++    default:
+++      close(slave);
+++      *amaster = master;
+++      return pid;
+++  }
+++}
+++
+++/* Close all file descriptors >= 3 in the child before exec. */
+++static void
+++pty_close_inherited_fds() {
+++  closefrom(3);
+++}
+++
+++/*
+++ * The master side of an illumos pty is a STREAMS device without the terminal
+++ * modules, so isatty(3C) is false for it and libuv's uv_tty_init() (which
+++ * tty.ReadStream uses) rejects it with EINVAL. JavaScript therefore gets one
+++ * end of a socket pair, and a relay thread copies between the other end and
+++ * the master. pty_relay_master maps the JavaScript fd to the master fd for
+++ * resize() and process().
+++ */
+++static std::mutex pty_relay_mutex;
+++static std::map<int, int> pty_relay_master;
+++
+++static int
+++pty_master_fd(int fd) {
+++  std::lock_guard<std::mutex> lock(pty_relay_mutex);
+++  auto it = pty_relay_master.find(fd);
+++  return it == pty_relay_master.end() ? fd : it->second;
+++}
+++
+++struct pty_relay_dir {
+++  int from, to;
+++  char buf[16384];
+++  size_t len, off;
+++  bool eof;
+++};
+++
+++static void
+++pty_relay(int jsfd, int master, int sock) {
+++  struct pty_relay_dir d[2] = {
+++    { master, sock, {0}, 0, 0, false },  /* output of the child */
+++    { sock, master, {0}, 0, 0, false }   /* input from JavaScript */
+++  };
+++
+++  for (;;) {
+++    struct pollfd pfd[2];
+++    pfd[0].fd = master;
+++    pfd[1].fd = sock;
+++    pfd[0].events = pfd[1].events = 0;
+++    /* read when the buffer is empty, write when it holds data */
+++    if (d[0].len == 0 && !d[0].eof) pfd[0].events |= POLLIN;
+++    if (d[1].len > 0) pfd[0].events |= POLLOUT;
+++    if (d[1].len == 0 && !d[1].eof) pfd[1].events |= POLLIN;
+++    if (d[0].len > 0) pfd[1].events |= POLLOUT;
+++
+++    /* the child is gone and its output is delivered, or JavaScript closed */
+++    if ((d[0].eof && d[0].len == 0) || d[1].eof)
+++      break;
+++
+++    if (poll(pfd, 2, -1) == -1) {
+++      if (errno == EINTR) continue;
+++      break;
+++    }
+++
+++    bool failed = false;
+++    for (int i = 0; i < 2; i++) {
+++      struct pty_relay_dir *r = &d[i];
+++      struct pollfd *in = &pfd[i == 0 ? 0 : 1];
+++      struct pollfd *out = &pfd[i == 0 ? 1 : 0];
+++
+++      if (r->len == 0 && !r->eof && (in->revents & (POLLIN | POLLHUP | POLLERR))) {
+++        ssize_t n = read(r->from, r->buf, sizeof (r->buf));
+++        if (n > 0) {
+++          r->len = (size_t)n;
+++          r->off = 0;
+++        } else if (n == 0 || (errno != EAGAIN && errno != EINTR)) {
+++          /* EOF, or EIO once the last process on the slave side exits */
+++          r->eof = true;
+++        }
+++      }
+++      if (r->len > 0 && (out->revents & (POLLOUT | POLLHUP | POLLERR))) {
+++        ssize_t n = write(r->to, r->buf + r->off, r->len - r->off);
+++        if (n > 0) {
+++          r->off += (size_t)n;
+++          if (r->off == r->len) r->len = r->off = 0;
+++        } else if (n == -1 && errno != EAGAIN && errno != EINTR) {
+++          failed = true;
+++        }
+++      }
+++    }
+++    if (failed)
+++      break;
+++  }
+++
+++  {
+++    std::lock_guard<std::mutex> lock(pty_relay_mutex);
+++    pty_relay_master.erase(jsfd);
+++  }
+++  /* closing sock ends the JavaScript stream; closing master hangs up the slave */
+++  close(sock);
+++  close(master);
+++}
+++
+++/* Gives JavaScript a socket for the master and starts the relay thread. */
+++static int
+++pty_relay_start(int master) {
+++  int sv[2];
+++  if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == -1)
+++    return -1;
+++  if (pty_nonblock(master) == -1 || pty_nonblock(sv[1]) == -1 ||
+++      fcntl(sv[0], F_SETFD, FD_CLOEXEC) == -1 ||
+++      fcntl(sv[1], F_SETFD, FD_CLOEXEC) == -1 ||
+++      fcntl(master, F_SETFD, FD_CLOEXEC) == -1) {
+++    close(sv[0]);
+++    close(sv[1]);
+++    return -1;
+++  }
+++  {
+++    std::lock_guard<std::mutex> lock(pty_relay_mutex);
+++    pty_relay_master[sv[0]] = master;
+++  }
+++  std::thread(pty_relay, sv[0], master, sv[1]).detach();
+++  return sv[0];
+++}
+++#endif
+++
++ #if defined(__linux__)
++ 
++ static int
++@@ -436,7 +660,11 @@ Napi::Value PtyFork(const Napi::CallbackInfo& info) {
++   sigfillset(&newmask);
++   pthread_sigmask(SIG_SETMASK, &newmask, &oldmask);
++ 
+++#if defined(__sun)
+++  pid = pty_forkpty(&master, static_cast<termios*>(term), static_cast<winsize*>(&winp));
+++#else
++   pid = forkpty(&master, nullptr, static_cast<termios*>(term), static_cast<winsize*>(&winp));
+++#endif
++ 
++   if (!pid) {
++     // remove all signal handler from child
++@@ -492,9 +720,20 @@ Napi::Value PtyFork(const Napi::CallbackInfo& info) {
++ #endif
++ 
++   Napi::Object obj = Napi::Object::New(napiEnv);
+++#if defined(__sun)
+++  obj.Set("pty", Napi::String::New(napiEnv, ptsname(master)));
+++  int jsfd = pty_relay_start(master);
+++  if (jsfd == -1) {
+++    close(master);
+++    throw Napi::Error::New(napiEnv, "Could not start the pty relay.");
+++  }
+++  obj.Set("fd", Napi::Number::New(napiEnv, jsfd));
+++  obj.Set("pid", Napi::Number::New(napiEnv, pid));
+++#else
++   obj.Set("fd", Napi::Number::New(napiEnv, master));
++   obj.Set("pid", Napi::Number::New(napiEnv, pid));
++   obj.Set("pty", Napi::String::New(napiEnv, ptsname(master)));
+++#endif
++ 
++   // Set up process exit callback.
++   Napi::Function cb = info[10].As<Napi::Function>();
++@@ -521,7 +760,11 @@ Napi::Value PtyOpen(const Napi::CallbackInfo& info) {
++ 
++   // pty
++   int master, slave;
+++#if defined(__sun)
+++  int ret = pty_openpty(&master, &slave, nullptr, 0, NULL, static_cast<winsize*>(&winp));
+++#else
++   int ret = openpty(&master, &slave, nullptr, NULL, static_cast<winsize*>(&winp));
+++#endif
++ 
++   if (ret == -1) {
++     throw Napi::Error::New(env, "openpty(3) failed.");
++@@ -557,6 +800,9 @@ Napi::Value PtyResize(const Napi::CallbackInfo& info) {
++   }
++ 
++   int fd = info[0].As<Napi::Number>().Int32Value();
+++#if defined(__sun)
+++  fd = pty_master_fd(fd);
+++#endif
++ 
++   struct winsize winp;
++   winp.ws_col = info[1].As<Napi::Number>().Int32Value();
++@@ -604,6 +850,9 @@ Napi::Value PtyGetProc(const Napi::CallbackInfo& info) {
++   }
++ 
++   int fd = info[0].As<Napi::Number>().Int32Value();
+++#if defined(__sun)
+++  fd = pty_master_fd(fd);
+++#endif
++ 
++   std::string tty_ = info[1].As<Napi::String>();
++   char *tty = strdup(tty_.c_str());
++@@ -719,6 +968,44 @@ pty_getproc(int fd) {
++   return strdup(kp.kp_proc.p_comm);
++ }
++ 
+++#elif defined(__sun)
+++
+++/*
+++ * illumos: the name of the foreground process group leader, from
+++ * /proc/<pgrp>/psinfo. tcgetpgrp(3C) fails with ENOTTY on the master side and
+++ * on a slave that is not our controlling terminal, but the TIOCGPGRP ioctl on
+++ * the slave named by tty answers.
+++ */
+++static char *
+++pty_getproc(int fd, char *tty) {
+++  char path[64];
+++  psinfo_t psinfo;
+++  pid_t pgrp;
+++  ssize_t n;
+++  int pfd, sfd, r;
+++
+++  if (tty == NULL || (sfd = open(tty, O_RDONLY | O_NOCTTY | O_NONBLOCK)) == -1) {
+++    return NULL;
+++  }
+++  r = ioctl(sfd, TIOCGPGRP, &pgrp);
+++  close(sfd);
+++  if (r == -1) {
+++    return NULL;
+++  }
+++
+++  snprintf(path, sizeof (path), "/proc/%d/psinfo", (int)pgrp);
+++  if ((pfd = open(path, O_RDONLY)) == -1) {
+++    return NULL;
+++  }
+++  n = read(pfd, &psinfo, sizeof (psinfo));
+++  close(pfd);
+++  if (n != (ssize_t)sizeof (psinfo) || psinfo.pr_fname[0] == '\0') {
+++    return NULL;
+++  }
+++
+++  return strdup(psinfo.pr_fname);
+++}
+++
++ #else
++ 
++ static char *
+--- a/build/npm/patches/parcel-watcher-illumos.patch
++++ b/build/npm/patches/parcel-watcher-illumos.patch
+@@ -0,0 +1,478 @@
++diff --git a/binding.gyp b/binding.gyp
++--- a/binding.gyp
+++++ b/binding.gyp
++@@ -85,6 +85,20 @@
++             }
++           }
++         }],
+++        ['OS=="solaris"', {
+++          "sources": [
+++            "src/watchman/BSER.cc",
+++            "src/watchman/WatchmanBackend.cc",
+++            "src/shared/BruteForceBackend.cc",
+++            "src/unix/legacy.cc",
+++            "src/fen/FenBackend.cc"
+++          ],
+++          "defines": [
+++            "WATCHMAN",
+++            "BRUTE_FORCE",
+++            "FEN"
+++          ]
+++        }],
++         ['OS=="freebsd"', {
++           "sources": [
++             "src/watchman/BSER.cc",
++diff --git a/src/Backend.cc b/src/Backend.cc
++--- a/src/Backend.cc
+++++ b/src/Backend.cc
++@@ -16,6 +16,9 @@
++ #ifdef __wasm32__
++ #include "wasm/WasmBackend.hh"
++ #endif
+++#ifdef FEN
+++#include "fen/FenBackend.hh"
+++#endif
++ #include "shared/BruteForceBackend.hh"
++ 
++ #include "Backend.hh"
++@@ -56,6 +59,11 @@ std::shared_ptr<Backend> getBackend(std::string backend) {
++       return std::make_shared<KqueueBackend>();
++     }
++   #endif
+++  #ifdef FEN
+++    if (backend == "fen" || backend == "default") {
+++      return std::make_shared<FenBackend>();
+++    }
+++  #endif
++   #ifdef __wasm32__
++     if (backend == "wasm" || backend == "default") {
++       return std::make_shared<WasmBackend>();
++diff --git a/src/fen/FenBackend.cc b/src/fen/FenBackend.cc
++new file mode 100644
++--- /dev/null
+++++ b/src/fen/FenBackend.cc
++@@ -0,0 +1,350 @@
+++#include <memory>
+++#include <string.h>
+++#include <unistd.h>
+++#include <dirent.h>
+++#include <fcntl.h>
+++#include <sys/stat.h>
+++#include "FenBackend.hh"
+++
+++#define CONVERT_TIME(ts) ((uint64_t)ts.tv_sec * 1000000000 + ts.tv_nsec)
+++
+++// The exceptional events are always reported, whether asked for or not.
+++#define FEN_GONE (FILE_DELETE | FILE_RENAME_FROM | UNMOUNTED | MOUNTEDOVER)
+++
+++void FenBackend::start() {
+++  if ((mPort = port_create()) == -1) {
+++    throw std::runtime_error(std::string("Unable to create event port: ") + strerror(errno));
+++  }
+++
+++  notifyStarted();
+++
+++  port_event_t events[128];
+++
+++  while (true) {
+++    uint_t nget = 1;
+++    if (port_getn(mPort, events, 128, &nget, NULL) == -1) {
+++      if (errno == EINTR) {
+++        continue;
+++      }
+++      throw std::runtime_error(std::string("port_getn error: ") + strerror(errno));
+++    }
+++
+++    std::unordered_set<WatcherRef> watchers;
+++    {
+++      std::unique_lock<std::mutex> lock(mMutex);
+++      for (uint_t i = 0; i < nget; i++) {
+++        if (events[i].portev_source == PORT_SOURCE_USER) {
+++          // The destructor asks the thread to end.
+++          goto done;
+++        }
+++        if (events[i].portev_source != PORT_SOURCE_FILE) {
+++          continue;
+++        }
+++        FenWatch *w = (FenWatch *)events[i].portev_user;
+++        if (mLive.count(w) == 0) {
+++          // Stopped watching it in the meantime: ignore the event.
+++          continue;
+++        }
+++        handleEvent(w, events[i].portev_events, watchers);
+++      }
+++    }
+++
+++    for (auto it = watchers.begin(); it != watchers.end(); it++) {
+++      (*it)->notify();
+++    }
+++  }
+++
+++done:
+++  close(mPort);
+++  mPort = -1;
+++  mEndedSignal.notify();
+++}
+++
+++FenBackend::~FenBackend() {
+++  if (mPort != -1) {
+++    port_send(mPort, 0, NULL);
+++    mEndedSignal.wait();
+++  }
+++  for (auto it = mLive.begin(); it != mLive.end(); it++) {
+++    delete *it;
+++  }
+++}
+++
+++// Called by Backend::watch, which holds mMutex.
+++void FenBackend::subscribe(WatcherRef watcher) {
+++  std::shared_ptr<DirTree> tree = getTree(watcher);
+++
+++  for (auto it = tree->entries.begin(); it != tree->entries.end(); it++) {
+++    if (!watchPath(watcher, it->second.path, tree)) {
+++      throw WatcherError(std::string("error watching " + watcher->mDir + ": " + strerror(errno)), watcher);
+++    }
+++  }
+++}
+++
+++bool FenBackend::associate(FenWatch *w) {
+++  struct stat st;
+++  if (lstat(w->path.c_str(), &st) == -1) {
+++    return false;
+++  }
+++  w->fobj.fo_atime = st.st_atim;
+++  w->fobj.fo_mtime = st.st_mtim;
+++  w->fobj.fo_ctime = st.st_ctim;
+++  w->fobj.fo_name = (char *)w->path.c_str();
+++  return port_associate(mPort, PORT_SOURCE_FILE, (uintptr_t)&w->fobj,
+++                        FILE_MODIFIED | FILE_ATTRIB | FILE_NOFOLLOW, w) == 0;
+++}
+++
+++bool FenBackend::watchPath(WatcherRef watcher, const std::string &path, std::shared_ptr<DirTree> tree) {
+++  if (watcher->isIgnored(path)) {
+++    // Not an error: ignored paths are not watched.
+++    return true;
+++  }
+++
+++  DirEntry *entry = tree->find(path);
+++  if (!entry) {
+++    return false;
+++  }
+++
+++  if (mWatches.count(path) == 0) {
+++    FenWatch *w = new FenWatch();
+++    w->path = path;
+++    w->isDir = entry->isDir;
+++    if (!associate(w)) {
+++      int err = errno;
+++      delete w;
+++      errno = err;
+++      // A file that went away between the scan and now is not an error.
+++      return errno == ENOENT;
+++    }
+++    mWatches.emplace(path, w);
+++    mLive.insert(w);
+++  }
+++
+++  FenSubscription sub = {
+++    .watcher = watcher,
+++    .path = path,
+++    .tree = tree
+++  };
+++  mSubscriptions.emplace(path, sub);
+++  return true;
+++}
+++
+++// Stops watching path and, if it was a directory, everything below it.
+++// Both maps are sorted, so the entries below path follow path + "/".
+++void FenBackend::forget(const std::string &path) {
+++  std::string pathStart = path + DIR_SEP;
+++
+++  auto drop = [this](FenWatch *w) {
+++    port_dissociate(mPort, PORT_SOURCE_FILE, (uintptr_t)&w->fobj);
+++    mLive.erase(w);
+++    delete w;
+++  };
+++  auto self = mWatches.find(path);
+++  if (self != mWatches.end()) {
+++    drop(self->second);
+++    mWatches.erase(self);
+++  }
+++  for (auto it = mWatches.lower_bound(pathStart);
+++       it != mWatches.end() && it->first.compare(0, pathStart.length(), pathStart) == 0;) {
+++    drop(it->second);
+++    it = mWatches.erase(it);
+++  }
+++
+++  mSubscriptions.erase(path);
+++  for (auto it = mSubscriptions.lower_bound(pathStart);
+++       it != mSubscriptions.end() && it->first.compare(0, pathStart.length(), pathStart) == 0;) {
+++    it = mSubscriptions.erase(it);
+++  }
+++}
+++
+++std::vector<FenSubscription *> FenBackend::findSubscriptions(const std::string &path) {
+++  auto range = mSubscriptions.equal_range(path);
+++  std::vector<FenSubscription *> subs;
+++  for (auto it = range.first; it != range.second; it++) {
+++    subs.push_back(&it->second);
+++  }
+++  return subs;
+++}
+++
+++void FenBackend::handleEvent(FenWatch *w, int events, std::unordered_set<WatcherRef> &watchers) {
+++  std::string path = w->path;
+++
+++  if (events & FEN_GONE) {
+++    // Deleted or renamed away. The parent directory's event lists it too;
+++    // compareDir then finds it already gone from the tree.
+++    std::vector<FenSubscription *> subs = findSubscriptions(path);
+++    for (auto it = subs.begin(); it != subs.end(); it++) {
+++      FenSubscription *sub = *it;
+++      watchers.insert(sub->watcher);
+++      sub->watcher->mEvents.remove(path);
+++      sub->tree->remove(path);
+++    }
+++    forget(path);
+++    return;
+++  }
+++
+++  if (w->isDir) {
+++    if (events & FILE_MODIFIED) {
+++      // Something in the directory changed: diff its entries.
+++      compareDir(path, watchers);
+++    }
+++  } else if (events & (FILE_MODIFIED | FILE_ATTRIB | FILE_RENAME_TO)) {
+++    struct stat st;
+++    if (lstat(path.c_str(), &st) == 0) {
+++      std::vector<FenSubscription *> subs = findSubscriptions(path);
+++      for (auto it = subs.begin(); it != subs.end(); it++) {
+++        FenSubscription *sub = *it;
+++        DirEntry *entry = sub->tree->find(path);
+++        if (entry && entry->mtime != CONVERT_TIME(st.st_mtim)) {
+++          entry->mtime = CONVERT_TIME(st.st_mtim);
+++          sub->watcher->mEvents.update(path);
+++          watchers.insert(sub->watcher);
+++        }
+++      }
+++    }
+++  }
+++
+++  // The association fired and is gone: renew it.
+++  if (mLive.count(w) && !associate(w)) {
+++    std::vector<FenSubscription *> subs = findSubscriptions(path);
+++    for (auto it = subs.begin(); it != subs.end(); it++) {
+++      FenSubscription *sub = *it;
+++      watchers.insert(sub->watcher);
+++      sub->watcher->mEvents.remove(path);
+++      sub->tree->remove(path);
+++    }
+++    forget(path);
+++  }
+++}
+++
+++// Adds path (just found in its parent directory) to the tree of each
+++// subscription, reports it as created, watches it, and descends into new
+++// directories, whose contents may have arrived with them (mv, mkdir -p).
+++void FenBackend::addNew(const std::string &path, std::vector<FenSubscription *> &subs,
+++                        std::shared_ptr<DirTree> tree, std::unordered_set<WatcherRef> &watchers) {
+++  struct stat st;
+++  if (lstat(path.c_str(), &st) == -1) {
+++    return;
+++  }
+++  bool isDir = S_ISDIR(st.st_mode);
+++  tree->add(path, CONVERT_TIME(st.st_mtim), isDir);
+++
+++  bool watched = false;
+++  for (auto i = subs.begin(); i != subs.end(); i++) {
+++    FenSubscription *sub = *i;
+++    if (sub->tree != tree || sub->watcher->isIgnored(path)) {
+++      continue;
+++    }
+++    sub->watcher->mEvents.create(path);
+++    watchers.emplace(sub->watcher);
+++    if (watchPath(sub->watcher, path, sub->tree)) {
+++      watched = true;
+++    }
+++  }
+++
+++  if (!watched) {
+++    tree->remove(path);
+++    return;
+++  }
+++
+++  if (isDir) {
+++    DIR *dir = opendir(path.c_str());
+++    if (dir == NULL) {
+++      return;
+++    }
+++    std::vector<std::string> children;
+++    struct dirent *ent;
+++    while ((ent = readdir(dir))) {
+++      if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) {
+++        continue;
+++      }
+++      children.push_back(path + DIR_SEP + ent->d_name);
+++    }
+++    closedir(dir);
+++    for (auto c = children.begin(); c != children.end(); c++) {
+++      if (!tree->find(*c)) {
+++        addNew(*c, subs, tree, watchers);
+++      }
+++    }
+++  }
+++}
+++
+++void FenBackend::compareDir(const std::string &path, std::unordered_set<WatcherRef> &watchers) {
+++  DIR *dir = opendir(path.c_str());
+++  if (dir == NULL) {
+++    return;
+++  }
+++
+++  std::vector<FenSubscription *> subs = findSubscriptions(path);
+++  std::string dirStart = path + DIR_SEP;
+++
+++  std::unordered_set<std::shared_ptr<DirTree>> trees;
+++  for (auto it = subs.begin(); it != subs.end(); it++) {
+++    trees.emplace((*it)->tree);
+++  }
+++
+++  std::unordered_set<std::string> entries;
+++  struct dirent *ent;
+++  while ((ent = readdir(dir))) {
+++    if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) {
+++      continue;
+++    }
+++    entries.emplace(dirStart + ent->d_name);
+++  }
+++  closedir(dir);
+++
+++  for (auto t = trees.begin(); t != trees.end(); t++) {
+++    std::shared_ptr<DirTree> tree = *t;
+++
+++    for (auto e = entries.begin(); e != entries.end(); e++) {
+++      if (!tree->find(*e)) {
+++        addNew(*e, subs, tree, watchers);
+++      }
+++    }
+++
+++    std::vector<std::string> gone;
+++    for (auto entry = tree->entries.begin(); entry != tree->entries.end(); entry++) {
+++      if (entry->first.rfind(dirStart, 0) == 0 &&
+++          entry->first.find(DIR_SEP, dirStart.length()) == std::string::npos &&
+++          entries.count(entry->first) == 0) {
+++        gone.push_back(entry->first);
+++      }
+++    }
+++    for (auto g = gone.begin(); g != gone.end(); g++) {
+++      for (auto i = subs.begin(); i != subs.end(); i++) {
+++        FenSubscription *sub = *i;
+++        if (sub->tree == tree && !sub->watcher->isIgnored(*g)) {
+++          sub->watcher->mEvents.remove(*g);
+++          watchers.emplace(sub->watcher);
+++        }
+++      }
+++      tree->remove(*g);
+++      forget(*g);
+++    }
+++  }
+++}
+++
+++// Called by Backend::unwatch, which holds mMutex.
+++void FenBackend::unsubscribe(WatcherRef watcher) {
+++  std::vector<std::string> unwatched;
+++  for (auto it = mSubscriptions.begin(); it != mSubscriptions.end();) {
+++    if (it->second.watcher.get() == watcher.get()) {
+++      std::string path = it->first;
+++      it = mSubscriptions.erase(it);
+++      if (mSubscriptions.count(path) == 0) {
+++        unwatched.push_back(path);
+++      }
+++    } else {
+++      it++;
+++    }
+++  }
+++  for (auto p = unwatched.begin(); p != unwatched.end(); p++) {
+++    auto w = mWatches.find(*p);
+++    if (w != mWatches.end()) {
+++      port_dissociate(mPort, PORT_SOURCE_FILE, (uintptr_t)&w->second->fobj);
+++      mLive.erase(w->second);
+++      delete w->second;
+++      mWatches.erase(w);
+++    }
+++  }
+++}
++diff --git a/src/fen/FenBackend.hh b/src/fen/FenBackend.hh
++new file mode 100644
++--- /dev/null
+++++ b/src/fen/FenBackend.hh
++@@ -0,0 +1,53 @@
+++#ifndef FEN_H
+++#define FEN_H
+++
+++#include <map>
+++#include <unordered_map>
+++#include <unordered_set>
+++#include <port.h>
+++#include "../shared/BruteForceBackend.hh"
+++#include "../DirTree.hh"
+++#include "../Signal.hh"
+++
+++// One file events notification (FEN) association, shared by all
+++// subscriptions that watch the same path. fobj.fo_name points into path.
+++struct FenWatch {
+++  std::string path;
+++  bool isDir;
+++  file_obj_t fobj;
+++};
+++
+++struct FenSubscription {
+++  WatcherRef watcher;
+++  std::string path;
+++  std::shared_ptr<DirTree> tree;
+++};
+++
+++// illumos and Solaris backend: event ports with PORT_SOURCE_FILE, see
+++// port_associate(3C). An association fires once and is renewed after each
+++// event; the stat times stored in file_obj_t make a change between the event
+++// and the renewal fire at once.
+++class FenBackend : public BruteForceBackend {
+++public:
+++  void start() override;
+++  ~FenBackend();
+++  void subscribe(WatcherRef watcher) override;
+++  void unsubscribe(WatcherRef watcher) override;
+++private:
+++  int mPort = -1;
+++  std::multimap<std::string, FenSubscription> mSubscriptions;
+++  std::map<std::string, FenWatch *> mWatches;
+++  std::unordered_set<FenWatch *> mLive;
+++  Signal mEndedSignal;
+++
+++  bool watchPath(WatcherRef watcher, const std::string &path, std::shared_ptr<DirTree> tree);
+++  bool associate(FenWatch *w);
+++  void forget(const std::string &path);
+++  void handleEvent(FenWatch *w, int events, std::unordered_set<WatcherRef> &watchers);
+++  void compareDir(const std::string &path, std::unordered_set<WatcherRef> &watchers);
+++  void addNew(const std::string &path, std::vector<FenSubscription *> &subs,
+++              std::shared_ptr<DirTree> tree, std::unordered_set<WatcherRef> &watchers);
+++  std::vector<FenSubscription *> findSubscriptions(const std::string &path);
+++};
+++
+++#endif
++diff --git a/src/unix/legacy.cc b/src/unix/legacy.cc
++--- a/src/unix/legacy.cc
+++++ b/src/unix/legacy.cc
++@@ -48,7 +48,12 @@ void iterateDir(WatcherRef watcher, const std::shared_ptr <DirTree> tree, const
++             if (!watcher->isIgnored(fullPath)) {
++                 struct stat attrib;
++                 fstatat(new_fd, ent->d_name, &attrib, AT_SYMLINK_NOFOLLOW);
+++#if defined(__sun)
+++                // illumos and Solaris have no d_type in struct dirent.
+++                bool isDir = S_ISDIR(attrib.st_mode);
+++#else
++                 bool isDir = ent->d_type == DT_DIR;
+++#endif
++ 
++                 if (isDir) {
++                     iterateDir(watcher, tree, ent->d_name, new_fd, fullPath);
+--- a/build/npm/patches/kerberos-illumos.patch
++++ b/build/npm/patches/kerberos-illumos.patch
+@@ -0,0 +1,68 @@
++diff --git a/binding.gyp b/binding.gyp
++--- a/binding.gyp
+++++ b/binding.gyp
++@@ -54,6 +54,24 @@
++             ]
++           }
++         }],
+++        ['OS=="solaris"', {
+++          # illumos: libgss and libkrb5 are part of the base system, so link
+++          # them directly (the dlopen() path knows only the MIT library names).
+++          'sources': [
+++            'src/unix/base64.cc',
+++            'src/unix/kerberos_gss.cc',
+++            'src/unix/kerberos_unix.cc'
+++          ],
+++          'include_dirs': [
+++            '/usr/include/kerberosv5'
+++          ],
+++          'link_settings': {
+++            'libraries': [
+++              '-lgss',
+++              '-lkrb5'
+++            ]
+++          }
+++        }],
++         ['OS=="mac" or OS=="linux"', {
++           'sources': [
++             'src/unix/base64.cc',
++diff --git a/src/kerberos_common.h b/src/kerberos_common.h
++--- a/src/kerberos_common.h
+++++ b/src/kerberos_common.h
++@@ -1,7 +1,7 @@
++ #ifndef KERBEROS_COMMON_H
++ #define KERBEROS_COMMON_H
++ 
++-#if defined(__linux__) || defined(__APPLE__)
+++#if defined(__linux__) || defined(__APPLE__) || defined(__sun)
++ #include "unix/kerberos_gss.h"
++ 
++ namespace node_kerberos {
++diff --git a/src/unix/kerberos_gss.h b/src/unix/kerberos_gss.h
++--- a/src/unix/kerberos_gss.h
+++++ b/src/unix/kerberos_gss.h
++@@ -18,11 +18,24 @@
++ #define KERBEROS_GSS_H
++ 
++ extern "C" {
+++#if defined(__sun)
+++    /* illumos: GSS-API in libgss, Kerberos in libkrb5 (kerberosv5/krb5.h) */
+++    #include <gssapi/gssapi.h>
+++    #include <gssapi/gssapi_ext.h>
+++    #include <krb5.h>
+++    #include <com_err.h>
+++#else
++     #include <gssapi/gssapi.h>
++     #include <gssapi/gssapi_generic.h>
++     #include <gssapi/gssapi_krb5.h>
+++#endif
++ }
++ 
+++#if defined(__sun) && !defined(gss_nt_service_name)
+++/* the old MIT name of the host-based service name type */
+++#define gss_nt_service_name GSS_C_NT_HOSTBASED_SERVICE
+++#endif
+++
++ #include <string>
++ 
++ namespace node_kerberos {
+--- a/build/npm/patches/deviceid-illumos.patch
++++ b/build/npm/patches/deviceid-illumos.patch
+@@ -0,0 +1,25 @@
++diff --git a/dist/index.js b/dist/index.js
++--- a/dist/index.js
+++++ b/dist/index.js
++@@ -21,7 +21,8 @@ Object.defineProperty(exports, "__esModule", { value: true });
++ if (process.platform !== "win32" &&
++     process.platform !== "darwin" &&
++     process.platform !== "linux" &&
++-    process.platform !== "freebsd") {
+++    process.platform !== "freebsd" &&
+++    process.platform !== "sunos") {
++     throw new Error("Unsupported platform");
++ }
++ __exportStar(require("./devdeviceid.js"), exports);
++diff --git a/dist/storage.js b/dist/storage.js
++--- a/dist/storage.js
+++++ b/dist/storage.js
++@@ -42,7 +42,7 @@ function getDirectory() {
++     if (process.platform === "darwin") {
++         folder = path.join(process.env.HOME, "Library", "Application Support");
++     }
++-    else if (process.platform === "linux" || process.platform === "freebsd") {
+++    else if (process.platform === "linux" || process.platform === "freebsd" || process.platform === "sunos") {
++         folder =
++             process.env.XDG_CACHE_HOME ?? path.join(process.env.HOME, ".cache");
++     }

@@ -1,0 +1,17 @@
+vsce-sign only verifies extension signatures (vsce verify-signature), which the
+build never calls; its postinstall fails on illumos.
+
+--- a/build/pnpm-workspace.yaml
++++ b/build/pnpm-workspace.yaml
+@@ -18,7 +18,10 @@
+ skills:
+   dirs: []
+ allowBuilds:
+-  '@vscode/vsce-sign@2.1.0': true
++  # vsce-sign only verifies extension signatures (vsce verify-signature), which
++  # the build never calls; its postinstall fails where Microsoft ships no binary
++  # (illumos, OpenIndiana).
++  '@vscode/vsce-sign@2.1.0': false
+   esbuild@0.27.2: true
+   fsevents@2.3.3: true
+   keytar@7.9.0: true

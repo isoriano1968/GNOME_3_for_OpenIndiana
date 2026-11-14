@@ -1,0 +1,989 @@
+# VS Code (Code - OSS / VSCodium) on OpenIndiana: the plan
+
+## Status 2026-11-14 (overnight run, Track A1)
+
+The go-ahead to start came on 2026-11-13 at 22:50, relayed by the "Amiga
+3000 microkernel" session: Track A1 tonight, the Phase 0 spike if there is
+room, downloads allowed. Work is only on the OI VM (192.168.0.236, now 36
+vCPUs and 80 GB), in `~/src/vscode-work`.
+
+### Morning summary (02:15)
+
+**Milestone A1 reached: VS Code 1.146.0 (Code - OSS) server runs natively
+on OpenIndiana, and the editor works in a browser.** End-to-end test
+(headless Firefox on the P52, WebDriver BiDi, over an ssh tunnel; the
+server listened on 127.0.0.1 of the VM only). All 5 checks pass:
+
+| Check | Result |
+|---|---|
+| Workbench loads, explorer lists the folder | PASS |
+| Integrated terminal (node-pty) | PASS: `pty=/dev/pts/1 os=SunOS illumos-586678ac1b cols=85`, bash with shell integration |
+| File created outside VS Code shows up (@parcel/watcher, FEN backend) | PASS |
+| File deleted outside VS Code disappears | PASS |
+| Workspace search (ripgrep 15.2) | PASS: finds `illumos-needle` in `notes.txt` |
+
+The screenshots and the test script are in the shared notes folder
+(`~/.config/Claude/side-session-notes/local_dfb1f187-…/vscode-server-oi-0[1-4]-*.png`,
+`vscode-server-e2e-bidi.mjs`).
+
+What it took (details in Progress below):
+- **pnpm 12.16.0 built from source.** It is Rust, and there is no illumos
+  binary. 2 patches: `___errno`, and illumos reported as `sunos`, without
+  which pnpm skips every sunos-only package (tsgo, esbuild).
+- **node-pty ported:** openpty/forkpty from posix_openpt, a socketpair
+  relay for the pty master (libuv can't open it as a tty), and TIOCGPGRP +
+  psinfo for the process name.
+- **@parcel/watcher: a new FEN backend** (event ports). Worth sending
+  upstream.
+- **kerberos ported** to illumos libgss/libkrb5; **@vscode/deviceid**
+  accepts sunos.
+- **VS Code tree: 6 patches** (sunos server target without a bundled node;
+  no Copilot on sunos; tarball/postinstall; vsce-sign; platform.ts, ps.ts,
+  userDataPath.ts; microsoft-authentication build). The module patches go
+  in through pnpm `patchedDependencies`, with the lockfile hashes updated.
+- Build times on the 36-vCPU VM: install about 3 min; full `gulp
+  vscode-reh-web-sunos-x64-min` 6m45s (much of it sys time, 35 min of CPU,
+  worth a look). Server bundle 241 MB.
+
+**Packaging status (not built as packages yet):**
+- The components are in this repo and in the VM worktree
+  `~/src/oi-userland-vscode` (branch `vscode-server`):
+  `packages/developer/pnpm` (Makefile + 2 patches) and
+  `packages/editor/code-oss-server` (Makefile + 6 patches).
+- `gmake download` and `gmake prep` pass for code-oss-server; all patches
+  apply to the pristine tarball. The pnpm component's prep stops at
+  `pkg install` of rustc (needs root).
+- **To finish them, you need to approve installing system packages:**
+  `runtime/nodejs-24`, `developer/lang/rustc` and `text/ripgrep` (for
+  building), then the locally built `developer/pnpm` into the oi-gnome
+  repository. Tonight's root install was refused (a relayed go-ahead does
+  not count), so all of it ran from a private IPS image
+  `~/src/vscode-work/img` (4.3 GB, see the log below).
+- After that: `gmake publish` for both; manifests via `gmake
+  sample-manifest`, `REQUIRED_PACKAGES` via `gmake REQUIRED_PACKAGES` (not
+  hand-written, per the house rules).
+- Not verified: that pnpm honours `pnpm_config_store_dir`. Tonight its store
+  went to `~/.local/share/pnpm` (1.9 GB) and `~/.cache/pnpm` (0.8 GB),
+  which can be removed.
+
+**Open items for A1/A2:**
+- **No extension gallery.** Code - OSS has no `extensionsGallery`; add the
+  Open VSX settings to `product.json` (VSCodium style) as patch 07.
+- Package the server with an SMF service or user instructions:
+  `code-server-oss --host 127.0.0.1 --port … --connection-token-file …`.
+  Don't listen on the LAN without a token, and preferably reach it over ssh
+  `-L`.
+- A2: VSCodium + open-remote-ssh from the P52, with the reh (not reh-web)
+  target built the same way.
+- Upstream: node-pty (illumos), @parcel/watcher (FEN), pnpm (2 fixes),
+  @vscode/deviceid, VS Code platform patches; plus the OI nodejs-24 package
+  bug (corepack `*.js` installed mode 0444).
+
+**Phase 0 spike (LLVM on illumos), first facts:**
+- lld 21 builds and links working C/C++ programs. But clang's Solaris
+  driver doesn't accept `-fuse-ld=lld`, exceptions need `--eh-frame-hdr`,
+  and **lld computes local-exec TLS offsets wrong for illumos** (a
+  `thread_local int` reads 0). That is a real lld bug to fix.
+- libc++ 21 doesn't build: no threading API is selected for `__sun`, the
+  `std::` using-declarations in illumos `stdlib.h` clash, and illumos libc
+  has no `strtoll_l`.
+- So the toolchain gate for Track B is confirmed, and specific now.
+
+**Left on the VM** (all mine, in `~/src/vscode-work`, 18 GB):
+- the private image `img`;
+- the VS Code tree and built server `src`;
+- `spike/llvm-project-21.1.8.src` and the lld build;
+- cargo home, the pnpm build;
+- the pnpm store in `~/.local/share/pnpm` and `~/.cache/pnpm`.
+- Nothing runs: the test server and the ssh tunnel are stopped. Free on
+  `/export/home`: 39 GB.
+- Remove all of it with `rm -rf ~/src/vscode-work ~/.local/share/pnpm
+  ~/.cache/pnpm` once the packages are built.
+
+### Installs and system changes (log)
+
+- `sudo pkg install runtime/nodejs-24`: **refused** by the session's
+  permission check, because a relayed go-ahead does not count for a system
+  package install. Not retried. **Nothing was installed system-wide.**
+- Instead there is a private, user-owned IPS image at
+  `~/src/vscode-work/img` (`pkg image-create -U`, publisher
+  openindiana.org/hipster):
+  - It holds `runtime/nodejs-24` 24.22.2, plus its dependency closure (2.6 GB
+    of disk).
+  - It changes nothing in the system, and `rm -rf ~/src/vscode-work/img`
+    removes it.
+  - It is used only to build and test tonight. The component itself has
+    `runtime/nodejs-24` as a build and runtime dependency, so publishing the
+    package needs a real `pkg install runtime/nodejs-24` (and
+    `text/ripgrep`). That is for the user to approve.
+
+### Analysis before the build (VS Code 1.146.0, commit 69047191fc42)
+
+Source and toolchain:
+- **Source:** github.com/microsoft/vscode tag 1.146.0, tarball sha256
+  `7a2fadb7ba458eaac03da1be1d70aa70903fa9377f7f3a367facef3e237c1bb0`.
+  Product: Code - OSS. Server name `code-server-oss`, data folder
+  `.vscode-server-oss`.
+- **Node:** `.nvmrc` 24.22.1, and `remote/package.json` `nativeBuild`
+  targets node 24.22.1 (`buildFromSource: true`). OI's nodejs-24 is 24.22.2:
+  same major, newer patch, so preinstall's version check passes.
+- **Package manager:** pnpm 12.16.0 (`packageManager`), taken through
+  corepack (shipped with OI's node 24). `nodeLinker: hoisted`.
+- **Install roots:** the workspace root, plus four separate roots that
+  postinstall installs with `pnpm install`:
+  - `build/` (gulp, esbuild…);
+  - `remote/` (the server's runtime deps; natives built for node);
+  - `extensions/` (built-in extensions);
+  - `extensions/copilot`.
+
+Prebuilt binaries in the lockfiles (only the `os:`-tagged optional packages):
+- **Available for sunos-x64:** `@esbuild/sunos-x64` (the build bundler) and
+  `@typescript/typescript-sunos-x64` (tsgo). So the build tools run on OI.
+- **Missing for sunos, with what that means:**
+  - rollup/rolldown/lightningcss/rspack: only in `build/vite` and
+    `build/rspack` (dev servers), not used for the server build.
+  - `@github/copilot-sdk-*`, `koffi`, `@anthropic-ai/claude-agent-sdk-*`,
+    `@openai/codex`: agent and Copilot runtimes. Copilot ships no sunos
+    runtime, so the built-in Copilot extension and its packaging steps are
+    left out on sunos.
+  - `@vscode/os-proxy-resolver-*`: Rust, desktop root only.
+  - `@vscode/vsce-sign-*`: extension signing, build tool only.
+
+The server's native modules (`remote/`, all built from source with node-gyp):
+
+| Module | Version | illumos finding (from the sources) | Action |
+|---|---|---|---|
+| node-pty | 1.2.0-beta.18 | `pty.cc` has branches for linux, apple, freebsd and openbsd only, and calls `forkpty`/`openpty`. illumos libc has **no** openpty/forkpty/login_tty/cfmakeraw (checked with nm), but it does have `posix_openpt`, `closefrom`, `execvpe` and `asprintf`. `binding.gyp` already drops `-lutil` for solaris. `pty_getproc` reads `/proc/<pid>/cmdline` | patch: `__sun` openpty/forkpty (posix_openpt → grantpt → unlockpt → ptsname → open slave → push ptem/ldterm/ttcompat if not autopushed → setsid → controlling tty), `closefrom`, `pty_getproc` from `/proc/<pgrp>/psinfo` `pr_fname` |
+| @parcel/watcher | 2.5.6 | `binding.gyp` has backends for mac, linux, win and freebsd only. On solaris it would build no backend, and `BruteForceBackend::subscribe` throws ("doesn't support subscriptions"), so the brute-force backend alone does **not** give live watching. Installs build only with `npm_config_build_from_source=true` (which VS Code sets) | patch: new **FEN backend** (`port_associate`, `PORT_SOURCE_FILE`) + `OS=="solaris"` sources (FEN + BruteForce + watchman + `unix/legacy.cc`, since illumos has no fts) |
+| kerberos | 2.1.1 | sources and libs only for mac/linux/win: an empty addon on solaris. OI has `libgss`, `libkrb5`, `krb5-config` and `gssapi/gssapi.h` | patch: `OS=="solaris"` with `-lgss -lkrb5` (only used for proxy Negotiate auth; a failure is caught) |
+| @vscode/spdlog | 0.15.8 | gyp only special-cases win; spdlog has `__sun` code | build as is |
+| @vscode/sqlite3 | 5.1.12-vscode | bundled sqlite, POSIX | build as is |
+| @vscode/native-watchdog | 1.4.6 | POSIX | build as is |
+| @vscode/deviceid | 0.1.5 | native part Windows-only | build as is |
+| @vscode/fs-copyfile | 2.0.0 | macOS-only (`type: none` elsewhere) | nothing |
+| @vscode/ripgrep-universal | 1.18.0 | `rgPath` = `bin/<process.platform>-<arch>/rg`, so `bin/sunos-x64/rg`; ships linux/darwin/win binaries only | package: a `link` to `/usr/bin/rg` (text/ripgrep 15.2) in the manifest, and drop the foreign binaries |
+| @vscode/sandbox-runtime | 0.0.1 | ships a Linux seccomp helper (`vendor/seccomp/x64/apply-seccomp`, ELF) | don't ship it on sunos (it is Linux-only) |
+| cpu-features (ssh2) | 0.0.10 | `allowBuilds: false` upstream | nothing |
+
+VS Code's own code (TypeScript) has no `sunos` reference anywhere:
+- `src/vs/base/common/platform.ts`: `isLinux` only for `'linux'`, so on OI
+  the server would report `Platform.Web`. Patch: treat `sunos` like linux
+  (FreeBSD does the same for freebsd).
+- `src/vs/base/node/ps.ts`: runs `ps -ax -o pid=,ppid=,pcpu=,pmem=,command=`
+  (BSD syntax). Patch: on sunos use `ps -e -o pid=,ppid=,pcpu=,pmem=,args=`.
+- `build/gulpfile.reh.ts`:
+  - `BUILD_TARGETS` has no sunos.
+  - `nodejs()` downloads node from nodejs.org (no sunos build since v13).
+  - The bin scripts exist only for linux/darwin/win.
+  - Copilot tasks run unconditionally.
+  - Patch: a `sunos-x64` target that bundles **no** node (it uses OI's
+    `/usr/node/24/bin/node`), a `code-server-sunos.sh`, and no Copilot steps
+    on sunos. Also add `build/.moduleignore.sunos`.
+- `build/npm/postinstall.ts`: runs `git config …`, which fails in a release
+  tarball that is not a git repo. Patch: skip it without `.git`. The commit
+  id comes from `BUILD_SOURCEVERSION` (a variable the build already honours).
+
+Build steps (by hand tonight; the component's Makefile does the same):
+1. Environment:
+   `ELECTRON_SKIP_BINARY_DOWNLOAD=1 PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 VSCODE_SKIP_PRELAUNCH=1 BUILD_SOURCEVERSION=69047191fc427f2f92828279aae1d90d8eeda7ab npm_config_build_from_source=true`,
+   plus gcc 14, gmake and python3 for node-gyp. Node headers come from the
+   node 24 install (`npm_config_nodedir`), so nothing is downloaded from
+   nodejs.org.
+2. `pnpm install --frozen-lockfile` (root + postinstall roots).
+3. Apply the node-module patches. Rebuild node-pty, @parcel/watcher and
+   kerberos in `remote/node_modules`.
+4. `pnpm run gulp vscode-reh-web-sunos-x64-min`, giving
+   `../vscode-reh-web-sunos-x64`.
+5. Test: `bin/code-server-oss --host 0.0.0.0 --port 8xxx`, then from the P52
+   curl and headless Firefox (no windows on the user's display), and
+   node-level tests for pty, rg and watcher.
+
+### Progress
+
+(entries below, newest last)
+
+- **00:05, OI's nodejs-24 package bug:** `usr/node/24/lib/node_modules/corepack/dist/*.js`
+  are installed mode 0444, so `corepack` and the pnpm shim fail with
+  "Permission denied". Worth fixing in oi-userland's nodejs-24 manifest.
+  It doesn't matter much here: corepack can't help anyway (next entry).
+- **00:10, new prerequisite: pnpm 12 is Rust.** pnpm 12.16.0, which VS Code
+  pins in `packageManager` and checks in preinstall, is a Rust program
+  ("pacquet"). Its npm package only downloads a prebuilt binary, and there
+  is none for sunos. So **pnpm needs its own component**, built with cargo
+  (rustc 1.99 from the OI repository, also in the private image):
+  - source: github.com/pnpm/pnpm tag v12.16.0, sha256
+    `65508adc7022933ecc52af8c33d49ca019fc8f30e757feb8beaf61a4813e8cb9`;
+  - crate `pnpm-cli`, binary `pnpm`;
+  - the binary finds its bundled node-gyp in `dist/node-gyp-bin` beside
+    itself, so the package installs the binary together with the `dist/`
+    of the pristine npm tarball `pnpm-12.16.0.tgz`;
+  - one illumos patch so far: `pnpm/crates/fs/src/open_dir/unix.rs` lacks
+    `errno_location()` for illumos, so add `libc::___errno()`.
+- **00:20, @parcel/watcher FEN backend: written and working.** It adds
+  `src/fen/FenBackend.{hh,cc}` (event ports, `PORT_SOURCE_FILE`, one
+  association per file and directory, renewed after each event, sorted maps
+  for subtree removal), an `OS=="solaris"` block in `binding.gyp`, the FEN
+  case in `Backend.cc`, and a `legacy.cc` fix (illumos `struct dirent` has
+  no `d_type`, so use `S_ISDIR`).
+  - Standalone test on OI, all correct: create; modify; create in a subdir;
+    `mkdir -p p/q/r` plus a file (all 4 creates); modify a deep file;
+    rename (create + delete); a directory moved in from outside (dir +
+    contents); ignored path (no events); delete; `rm -rf` of a tree (4
+    deletes).
+- **00:25, node-pty: working.** Patch: `__sun` `pty_openpty`/`pty_forkpty`
+  (posix_openpt, grantpt, unlockpt, ptsname; push ptem, ldterm and ttcompat,
+  which are *not* autopushed: checked with `I_FIND`; setsid, then reopen the
+  slave to get the controlling tty), and `closefrom(3)` in the child.
+  - **illumos trap:** libuv's `uv_tty_init` rejects the pty master with
+    EINVAL, because the master side has no terminal modules, so `isatty` is
+    false and `tty.ReadStream(master)` throws. The patch gives JavaScript
+    one end of a `socketpair` and runs a relay thread (poll, with a buffer
+    per direction) to the master. `lib/unixTerminal.js` uses `net.Socket`
+    on sunos. `resize()` and `process()` map the fd back to the master.
+  - **illumos trap 2:** `tcgetpgrp()` fails with ENOTTY on the master, and
+    on a slave that isn't our controlling tty, but `ioctl(slave,
+    TIOCGPGRP)` works. The process name then comes from
+    `/proc/<pgrp>/psinfo` `pr_fname`.
+  - Test: bash in a pty reports `/dev/pts/1` and `24 80`; it is the session
+    leader (SID = PID); `process` = `sleep` while sleep runs; resize gives
+    `40 100`; exit code 0.
+- **00:30, VS Code tree patches written** (gulpfile.reh.ts sunos target with
+  no bundled node, no Copilot on sunos; `.moduleignore.sunos`; postinstall
+  git check; platform.ts; ps.ts). The server's `node` will be a manifest
+  `link` to `/usr/node/24/bin/node`: the bin scripts all run `$ROOT/node`.
+- **00:40, kerberos: ported.** On anything but linux, mac and win,
+  `kerberos_common.h` falls through to the Windows SSPI headers, so the
+  install would fail.
+  - Patch: `__sun` takes the unix path, using illumos `gssapi/gssapi.h`,
+    `gssapi_ext.h`, `kerberosv5/krb5.h` and `com_err.h` (OI has no MIT
+    `gssapi_krb5.h` or `gssapi_generic.h`), with
+    `gss_nt_service_name` → `GSS_C_NT_HOSTBASED_SERVICE`.
+  - `binding.gyp` `OS=="solaris"` links `-lgss -lkrb5` directly, because
+    the dlopen path only knows the MIT names `libgssapi_krb5.so.2`.
+  - Test: it builds, loads, links to `/usr/lib/64/libgss.so.1` and
+    `mech_krb5.so.1`, and `initializeClient("HTTP@example.org")` returns a
+    client.
+- **00:45, how the module patches get in:** through pnpm's own
+  `patchedDependencies` (VS Code already uses it for foundry-local-sdk). The
+  three patches go to `build/npm/patches/*-illumos.patch` and are listed in
+  `pnpm-workspace.yaml` and `remote/pnpm-workspace.yaml`. The lockfiles
+  record a hash per patch, so the oi-userland patch also updates those
+  `patchedDependencies` entries.
+- **00:45, packaging precedent for the npm downloads:** oi-userland's
+  `make-rules/cargo-vendor.mk` already fetches crates at build time, pinned
+  by `Cargo.lock`, and patches vendored crates with `PATCHES_cargo`.
+  `pnpm install --frozen-lockfile` (pinned by sha512 integrity in
+  `pnpm-lock.yaml`) is the same pattern, so no hand-made vendor tarball is
+  needed.
+- **00:50, Phase 0 spike started on spare cores:** standalone lld 21.1.8
+  (llvm-project monorepo tarball, sha256 `4633a236…a142`) against the
+  installed clang-21/LLVM-21 cmake package, -j12, in
+  `~/src/vscode-work/spike`.
+- **00:53, pnpm 12.16.0 built natively** with cargo 1.99. It took about
+  40 min, most of it upstream's `lto = "fat"`, `codegen-units = 1` final
+  link on one core. `pnpm --version` reports 12.16.0.
+- **00:55, lockfiles:** `pnpm install --lockfile-only` in `remote/` and in
+  the root changes only the three `patchedDependencies` hashes (and the
+  `(patch_hash=…)` suffixes); nothing is re-resolved.
+- **01:00, two install fixes needed beyond the plan:**
+  - `extensions/copilot` (its own install root) depends on
+    `@vscode/vsce-sign`, whose postinstall throws "platform not
+    supported". The root is skipped on sunos in `postinstall.ts`, as
+    Copilot is left out anyway.
+  - `build/` has `allowBuilds: '@vscode/vsce-sign@2.1.0': true`, with the
+    same failure. The build never calls vsce-sign (only
+    `gulpfile.vscode.ts` drops its binaries from the desktop package), so
+    it is set to `false`.
+  - The old `@vscode/ripgrep` in the root logs "Unknown platform: sunos",
+    which is not fatal.
+- **01:05, Phase 0 spike: lld 21 on illumos, first results:**
+  - lld builds and **links working C and C++ programs** (crt objects
+    passed by hand).
+  - Problem 1: clang's Solaris driver rejects `-fuse-ld=lld` ("invalid
+    linker name"), and `--ld-path` is ignored there (upstream PR 163000
+    closed unmerged). A driver patch is needed.
+  - Problem 2: exceptions **abort** unless `--eh-frame-hdr` is given.
+    illumos ld always writes the PT_SUNW_EH_FRAME (= PT_GNU_EH_FRAME)
+    header; lld only on request, so the driver must pass it.
+  - **Problem 3, a real lld bug:** local-exec TLS offsets are wrong.
+    illumos ld.so.1 rounds the executable's static TLS block to 16 bytes;
+    lld rounds it to `p_align`. For a 4-byte `thread_local int tl = 5`,
+    illumos ld uses `%fs:-0x10` and lld `%fs:-4`, so lld's binary reads 0.
+    C `__thread` with a 16-byte-aligned block (0x34 bytes) happened to work.
+    This needs an lld fix (TLS block alignment at least 16 on
+    Solaris/illumos), and it is the kind of silent miscompile that would
+    break Chromium.
+  - Not tried yet: compiler-rt.
+- **01:12, Phase 0 spike: libc++ 21 does not build on illumos as is**
+  (runtimes build of libunwind, libc++abi and libc++ with clang 21). The
+  error groups:
+  - "No threading API was selected" (`__thread/support.h`): libc++'s
+    `__config` doesn't select pthreads for `__sun`. Try
+    `-DLIBCXX_HAS_PTHREAD_API=ON` first.
+  - `stdlib.h:126` "declaration conflicts with target of using
+    declaration": illumos libc headers already put the C functions into
+    `std::` (`iso/stdlib_iso.h`), and libc++'s wrapper headers clash with
+    that. Same for the `abs` ambiguity.
+  - `strtoll_l` and `strtoull_l` are undeclared: illumos libc has no
+    `*_l` strtol variants, so libc++'s `locale_base_api` needs an illumos
+    shim (there are Solaris bits in libc++'s `__locale_dir`; check why
+    they aren't picked).
+  - These match the open upstream LLVM illumos work (Joshua Carp's PRs).
+    libc++ on illumos is a real porting task, not a configuration switch.
+- **01:15, pnpm bug no. 2: illumos is not "sunos".** pnpm's `host_platform()`
+  (crate detect-libc) maps Rust's `solaris` to Node's `sunos`, but passes
+  `illumos` through unchanged. So pnpm skipped every optional dependency
+  declared `os: [sunos]`: `@typescript/typescript-sunos-x64` (the tsgo
+  binary the build type-checks with) and `@esbuild/sunos-x64`. The gulp
+  build then failed with "tsgo exited with code 1". It is now patch 02 of
+  the pnpm component (`"illumos" => "sunos"`). After that, `node_modules`
+  must be removed: pnpm doesn't revisit skipped optionals when the
+  lockfile is unchanged.
+- **01:36, one-off `std::bad_alloc`** in the server bundle step
+  (`build/next/index.ts bundle`). Run alone, the step finished in 3m45s
+  (node about 4 GB, esbuild about 3 GB RSS), and the full gulp task passed
+  on a later run (02:08). Not reproduced.
+- **01:42, microsoft-authentication's esbuild script** threw "Unsupported
+  platform: sunos", and counted every non-Windows, non-macOS system as
+  Linux, which would copy Linux MSAL `.so` files. Patched (patch 05).
+- **01:45, server start:** `@vscode/deviceid` refused sunos (not fatal),
+  and the pty host died at start with "Platform not supported" from
+  `userDataPath.ts` (FreeBSD patches the same file). Both fixed
+  (`deviceid-illumos.patch`; sunos uses the XDG path).
+- **01:50–02:00, browser test:** the terminal works. The first failures
+  were the test's fault: keystrokes went to the Copilot chat input, then
+  the workspace-trust dialog blocked terminal creation. The test server
+  then ran with `--disable-workspace-trust` (test folder only). Starting the
+  server on all interfaces (`--host 0.0.0.0`) was refused by the session's
+  permission check, so it listened on 127.0.0.1 behind an ssh tunnel.
+- **02:08, full `gulp vscode-reh-web-sunos-x64-min` passes** (6m45s), so
+  the component Makefile can use the single upstream task.
+
+## Original status
+
+Plan only (2026-11-11). On hold, by the user's decision of 2026-11-11, until
+the amdgpu support for OI and the Mac booting fixes are done (lifted on
+2026-11-13, see above). Start then with Track A. Research came from web and
+public source trees on 2026-11-11, plus read-only checks on the OI VM and the
+X7-2 host. Anything marked *unverified* still has to be checked in Phase 0.
+
+## 0. Summary
+
+- **Nobody has done it.** Nobody has published a native Chromium, CEF,
+  QtWebEngine or Electron build for illumos or Oracle Solaris. The 2010
+  Solaris patch set for Chromium never built. Chrome died in LX zones in 2017
+  (sandbox needs Linux namespaces). The oi-dev thread of 2025-08 ended with
+  "massive porting effort, no one has time".
+- **The FreeBSD/OpenBSD/NetBSD trees show it can be done**, and they are the
+  template. They share one body of about 1,700 one-file patches. On top of
+  that, Electron adds about 115 patches and VS Code about 50. FreeBSD ships
+  `editors/vscode` 1.145.1 on `devel/electron43` today.
+- **The layers underneath already work on illumos**: V8 has a maintained
+  `platform-solaris.cc`, Node is built for OI (20/22/24), libuv uses event
+  ports, and Rust is tier 2 with host tools. Upstream Chromium still defines
+  `BUILDFLAG(IS_SOLARIS)` for `__sun` in `build/build_config.h`.
+- **The first real blocker is the toolchain**, before any Chromium code.
+  Chromium expects clang + lld + its bundled libc++/libc++abi/libunwind +
+  compiler-rt + a Rust toolchain built to its liking. OI ships clang/llvm
+  only: no lld, no libc++, no compiler-rt (checked on the VM). libc++ on
+  illumos needs patches that are still open upstream (Joshua Carp's PRs for
+  the ClickHouse port).
+- **The cost after the first port is upkeep.** Chromium ships a major every
+  4 weeks, Electron every 8 (3 supported at a time), and VS Code moves to a
+  new Electron every 2–3 months. FreeBSD has a team for this. Expect each
+  Electron bump to mean rebasing on the order of 100+ patches that changed
+  upstream.
+- **A usable VS Code on OI comes much sooner through the server route**
+  (Track A below): VS Code's server (reh-web / openvscode-server /
+  code-server) runs on OI's Node 24 with a handful of native-module patches,
+  used from a browser or from VSCodium + open-remote-ssh on another machine.
+  It takes weeks, not months, and nearly all of it is reused by the full
+  port (the same native modules and platform patches).
+
+Recommendation: do Track A first (weeks), then Phase 0 of Track B (toolchain,
+a GN/Chromium feasibility spike) before committing to the full Electron port.
+
+## 1. Targets (versions as of 2026-11-11)
+
+| Item | Version | Notes |
+|---|---|---|
+| VS Code stable | 1.146.0 (tagged 2026-11-11) | `package.json` `nativeBuild`: electron 43.8.6; pnpm 12.16; `.nvmrc` 24.22.1 |
+| Electron for it | 43.8.6 | Chromium 150.0.7871.250, Node 24.22.1 |
+| Latest Electron | 45.3.0 | Chromium 156.0.8078.96 |
+| FreeBSD www/chromium | 156.0.8078.79 | 1,696 `patch-*` files |
+| FreeBSD devel/electron41–44 | 44.10.2 = Chromium 152 / Node 24.22.2 | electron44: 1,736 patches (113 in `electron/`, ~15 node) |
+| FreeBSD editors/vscode | 1.145.1 on electron43 | 49 patches |
+| FreeBSD www/code-server | 4.145.2 | node24, amd64 |
+| OpenBSD www/chromium | 157.0.8103.50 | 1,676 patches; no electron or vscode port |
+| NetBSD pkgsrc www/chromium | 157.0.8103.50 | 1,710 patches; electron43/44 and vscode 1.145.1 only in pkgsrc-wip |
+
+The port follows VS Code's Electron, not the newest Chromium: **Chromium 150
+inside Electron 43**. FreeBSD's `devel/electron43` is the closest patch set to
+start from.
+
+## 2. How the BSDs do it
+
+### Chromium (FreeBSD www/chromium, shared with OpenBSD; NetBSD derives from it)
+
+- **Patch layout:** one patch per source file, named after its path
+  (`patch-base_process_process__metrics__freebsd.cc`). The files also carry
+  OpenBSD and NetBSD arms (`#if BUILDFLAG(IS_FREEBSD)` / `IS_OPENBSD`), which
+  is why the three trees stay in step. Files per area: chrome 443,
+  third_party 235, components 219, ui 148, base 114, content 104, remoting 67,
+  media 64, services 62, net 44, gpu 33, build 32, v8 29, sandbox 18.
+- **Build-system trick:** `build/config/BUILDCONFIG.gn` adds
+  `//build/toolchain/{freebsd,openbsd}`, defines `is_freebsd`, `is_openbsd`
+  and `is_bsd`, and **sets `is_linux = true` on the BSDs**. All Linux code is
+  reused and only the parts that differ are cut out with `!is_bsd` /
+  `!BUILDFLAG(IS_BSD)`. Upstream already has `OS_BSD`, `IS_BSD`,
+  `IS_FREEBSD` and the others in `build_config.h`. The GN side and all code
+  are downstream; Google declined to upstream the BSD ports in 2019.
+- **GN args (FreeBSD):**
+  - `is_clang=true use_lld=true use_sysroot=false clang_use_chrome_plugins=false treat_warnings_as_errors=false`
+  - `use_custom_libcxx=true use_custom_libunwind=true` (Chromium's bundled
+    libc++ is kept)
+  - `use_partition_alloc_as_malloc=false use_allocator_shim=false enable_backup_ref_ptr_support=false`
+  - `use_udev=false use_qt5=true icu_use_data_file=false enable_remoting=false`
+  - `use_alsa / use_pulseaudio / use_sndio` (an options group)
+  - `enable_rust=true rust_sysroot_absolute=$LOCALBASE`, with
+    `RUSTC_BOOTSTRAP=1` and bindgen-cli
+- **Toolchain:** LLVM 22 from ports, not base clang; cc, c++, ar, nm and ld
+  are aliased to clang22, llvm-ar22 and ld.lld22. Node, esbuild, gperf and
+  tsc come from ports and are symlinked into `third_party`.
+- **System libraries** (`build/linux/unbundle/replace_gn_files.py`): dav1d
+  flac fontconfig harfbuzz libdrm libpng libusb libwebp libxml libxslt
+  openh264 opus. FFmpeg stays bundled (`build_ffmpeg.py freebsd x64
+  --config-only`).
+- **Sandbox:**
+  - FreeBSD: no seccomp, no Capsicum. `sandbox_freebsd.cc` only runs the
+    pre-sandbox hook and `setrlimit`, so it is effectively unsandboxed.
+  - OpenBSD: pledge(2) + unveil(2) per process type, configured in
+    `/etc/chromium/*`.
+- **Linux-only interfaces:**
+  - epoll: kept, through `libepoll-shim` on kqueue.
+  - inotify: a kqueue `file_path_watcher_bsd.cc`.
+  - `/proc` readers: sysctl/kvm versions of `process_handle`,
+    `process_iterator`, `process_metrics`, `memory_linux` and `proc_maps`.
+  - memfd: only perfetto is patched; shared memory uses the POSIX path.
+  - partition_alloc: about 12 patches (page allocator, ASLR ranges, stack
+    trace, rand, platform_thread).
+  - V8: 29 patches.
+  - crashpad/breakpad: off.
+- **Build resources** (FreeBSD WANTMEM/WANTSPACE):
+  - release: 8 GB RAM, 35 GB disk;
+  - LTO: 16 GB RAM, 40 GB disk;
+  - debug: 32 GB RAM, 60 GB disk;
+  - plus 1.5 M inodes.
+  - Electron adds 14 GB of disk.
+
+### Electron (FreeBSD devel/electron<N>, tagattie@; NetBSD pkgsrc-wip, kikadf@)
+
+- **Source:** the Chromium release tarball (re-hosted, split in 3 parts, on
+  github.com/tagattie/FreeBSD-Electron), plus the electron tag and node. The
+  Chromium part of the patches mirrors www/chromium. On top come 113 patches
+  for `electron/shell` (its `IS_LINUX` paths) and about 15 for
+  `third_party/electron_node`. Electron's own `patches/` are applied with
+  `git apply` by `files/apply-electron-patches.sh`.
+- **Offline npm/yarn:** the ports framework pre-fetches a yarn cache as a
+  distfile (`USES=npm:yarn4`). `files/packagejsons/` holds every
+  package.json and `.yarnrc.yml`.
+- **Outputs:** targets `electron electron:node_headers`, which produce dist,
+  chromedriver and mksnapshot zips (`*-freebsd-x64.zip`) and
+  `SHASUMS256.txt`. GN args are as for chromium, plus
+  `override_electron_version`.
+
+### VS Code (FreeBSD editors/vscode, 49 patches; pkgsrc-wip vscode)
+
+- **node_modules:** a pre-built `vscode-node-modules-<ver>-<arch>.tar.gz`
+  distfile (from tagattie/FreeBSD-VSCode releases). An npm wrapper stops all
+  network access during the build.
+- **Native modules:** `pre-build` finds every `binding.gyp` and runs
+  `node-gyp rebuild` against the electron port's `node_headers`
+  (`npm_config_runtime=electron`). The `build/` and `remote/` modules are
+  rebuilt against the system node.
+  - Patched: node-pty, kerberos (MIT gssapi), node-addon-api `napi.h`, nan,
+    ssh2.
+  - Built unpatched: spdlog, @parcel/watcher, native-keymap, sqlite3 and
+    native-watchdog.
+- **Other dependencies:**
+  - ripgrep: the system `rg` is copied into
+    `@vscode/ripgrep-universal/bin/freebsd-x64`.
+  - os-proxy-resolver (Rust) is built with cargo.
+  - Copilot's Linux tarballs are unpacked only so the build passes.
+- **Platform patches:**
+  - `src/vs/base/common/platform.ts` (`_isLinux` also for freebsd)
+  - `base/node/ps.ts`, `userDataPath.ts`, `bootstrap-node.ts`
+  - `resources/linux/bin/code.sh`
+  - `build/gulpfile.reh.ts` (its own `serverDownloadUrlTemplate`)
+- **product.json:** jq sets `extensionsGallery` to open-vsx.org.
+
+## 3. Earlier illumos/Solaris attempts, and what stopped them
+
+| When | What | Why it stopped |
+|---|---|---|
+| 2010-02 | James Choi's Solaris patches to Chromium (chromium-dev "BysoRKL2m8M") | Never built; "much farther from working" than the BSDs (Evan Martin); no maintainer |
+| 2013-08 | Blink removed `OS(SOLARIS)` (codereview 23566006) | Chromium kept the define but has no Solaris code |
+| 2017-01 | Linux Chrome in an OmniOS LX zone | Crashed at once: the sandbox needs namespaces and cgroups |
+| 2019-08 | oi-userland PR 5199, WebRTC (Firefox) on Solaris | Oracle/illumos ld truncated libxul's debug info |
+| 2025-05 | Dan McDonald's V8 illumos patches (madvise, VA48 address space) | V8: illumos "officially unsupported", no CI; small patches welcome |
+| 2025-08 | oi-dev thread (Atiq Rahman: V8/Node/Electron for Signal and Telegram) | Till Wegmüller: massive porting effort, many Electron versions; Joshua Clulow: Node/V8 work, Chromium harder. No work followed |
+| 2026 | Joshua Carp's LLVM PRs for illumos: libunwind `PT_SUNW_EH_FRAME` (176988), libc++abi `__cxa_thread_atexit_impl` (197253), `sys/regset.h` clash (177380) | Still open: libc++ on illumos is not upstream-clean |
+
+Other projects:
+- SmartOS pkgsrc ships clang, lld, compiler-rt and libunwind 22, but no
+  libcxx, no qtwebengine and no Chromium.
+- Oracle Solaris ships Firefox and no Chromium.
+- Tribblix, OmniOS, DilOS and Unleashed: nothing found.
+- QtWebEngine has no SunOS patches anywhere.
+
+What stopped them (lessons): size, and no maintainer for the upkeep; toolchain
+(the linker on huge binaries); the Linux sandbox; V8 address-space
+assumptions; no upstream CI or review.
+
+## 4. illumos specifics (what differs from the BSD patches)
+
+Chromium port design:
+- **GN target:** add `target_os="solaris"` with `is_solaris` and
+  `is_illumos`, and `is_linux=true` as on the BSDs.
+- **Mechanical patch work:** where a BSD patch says `!BUILDFLAG(IS_BSD)`,
+  most patches become `!BUILDFLAG(IS_BSD) && !BUILDFLAG(IS_SOLARIS)`. A local
+  helper flag (`IS_BSD_OR_SOLARIS`) keeps that mechanical.
+- **New code:** the arms where the BSD code is kqueue- or sysctl-specific.
+- **Oracle Solaris:** keep `is_illumos` separate, so the sister Solaris 11
+  project can reuse the work (Oracle Solaris has no epoll, for example).
+
+| Area | Linux | BSD port | illumos |
+|---|---|---|---|
+| Event loop | epoll | libepoll-shim (kqueue) | illumos has an epoll compatibility layer (since 2015; native code should use event ports). Try the Linux `message_pump_epoll` first; fallback: a libevent or event-ports pump |
+| eventfd, timerfd, signalfd | native | shims | present in illumos since 2015 |
+| File watching | inotify | kqueue watcher | **no inotify** in illumos-gate (SmartOS only): write a FEN (`port_associate`, `PORT_SOURCE_FILE`) `file_path_watcher_illumos.cc` |
+| `/proc` | text files | sysctl/kvm | `/proc` exists, but with binary `psinfo`/`status`/`usage`/`map` structs: new `process_handle`, `process_iterator`, `process_metrics` and `proc_maps` readers |
+| memfd_create | yes | POSIX shm | **absent**: use the POSIX `shm_open` path (as the BSDs do); patch perfetto |
+| Sandbox | seccomp-bpf, namespaces | none (FreeBSD), pledge/unveil (OpenBSD) | none at first (`--no-sandbox`, like FreeBSD). Later: **privileges(5)** per process type (drop `proc_fork`, `proc_exec`, `file_*`, `net_access` in renderers): the illumos analogue of pledge |
+| Linker / libc++ | lld, bundled libc++ | lld from ports LLVM, bundled libc++ | see §5: the first blocker |
+| V8 | — | 29 patches | `platform-solaris.cc` is maintained. VA48 address space (McDonald). Electron turns off pointer compression and the V8 sandbox (*unverified for 43*), which lowers the risk |
+| partition_alloc | — | ~12 patches | madvise `caddr_t`, ASLR ranges for the illumos amd64 user VA layout, stack bounds (`pthread_attr_get_np` / `thr_stksegment`; *unverified*) |
+| Crash reporting | crashpad | off | off |
+| udev | yes | off / shim | off (`use_udev=false`) |
+| Audio | ALSA/Pulse | sndio/Pulse | PulseAudio 17 is on OI (`use_pulseaudio=true use_alsa=false`) |
+| Display | X11 + Wayland via Ozone | X11 (+Wayland) | Ozone **X11 only** (OI has no Wayland desktop) |
+| GPU | Mesa EGL/GBM | Mesa | OI Mesa is 21.3.9 (old). Start with `--disable-gpu` or SwiftShader software GL; ANGLE on Mesa GL later |
+| prctl, sched_*affinity, getrandom, pthread_getattr_np | yes | patched | getrandom: yes. The others need checking (*unverified*); expect small shims |
+
+Libraries Chromium needs that OI already ships (checked 2026-11-11): GTK
+3.24.52, NSS 3.98 / NSPR 4.40, CUPS libs 2.4.20, libxkbcommon 1.13, dbus
+1.16, at-spi2 2.62, libdrm 2.4.134, PulseAudio 17, harfbuzz 15, freetype
+2.15, fontconfig 2.17, libxml2 2.15, libxslt 1.1.45, libwebp 1.6, opus 1.6,
+flac 1.5, brotli, zstd, libjpeg-turbo 3.2, libusb-1, libsecret 0.21 (for
+Electron `safeStorage`), dav1d 1.5 (encumbered), re2, libvpx.
+Unbundling list to start with: as FreeBSD's (dav1d flac fontconfig harfbuzz
+libdrm libpng libusb libwebp libxml libxslt opus). Keep ICU and FFmpeg
+bundled.
+
+## 5. Toolchain and build host
+
+### On the OI VM (Hipster 2026.10, checked read-only 2026-11-11)
+
+| Tool | OI status | Chromium 150 / Electron 43 needs |
+|---|---|---|
+| clang | 21.1.8 installed; **clang-23 (23.1.4) in the repo** | a recent clang (FreeBSD/OpenBSD use LLVM 22). Use clang-23 |
+| lld | **not packaged** | `use_lld=true` is the tested path. illumos ld with `use_lld=false` is possible but untested at this size (debug-info trouble in 2019): `symbol_level=0/1` |
+| libc++ / libc++abi / libunwind | **not packaged**; no `include/c++` in /usr/clang/21 | built in-tree by Chromium (`use_custom_libcxx=true`) from `third_party/libc++`. Needs the illumos fixes from Joshua Carp's open LLVM PRs, carried as patches |
+| compiler-rt | **not packaged** (no `lib/clang/21/lib`) | builtins, maybe sanitizers off. Chromium can build some itself; *check* |
+| Rust | rustc 1.99.0 in the repo (not installed); cbindgen 0.29 | Chromium wants a matching nightly-ish toolchain: `RUSTC_BOOTSTRAP=1`, `rust_sysroot_absolute`, rust-src for its std build, bindgen-cli (libclang: present in clang-21/23) |
+| GN | **not packaged** | build from gn.googlesource.com at the revision in Chromium's `DEPS` (small C++, ninja) |
+| ninja | 1.13.2 installed | ok |
+| Python | 3.9 default; 3.14 installed; 3.12, 3.13, 3.15 in the repo | Chromium's scripts need a modern 3.x: use 3.12+ |
+| Node | **20, 22, 24 in the repo, none installed** | Node 24 (24.22.x) for the build tools, Electron's scripts and VS Code |
+| pnpm/yarn | not packaged | VS Code 1.146 uses pnpm 12; Electron uses yarn 4 (both are JS: vendor them per component, as FreeBSD does with `yarn-*.cjs`) |
+| gperf, esbuild | gperf *check*; esbuild is Go | FreeBSD takes them from ports; Chromium has fallbacks for some (*check*) |
+| gcc | 14.3 (also 7/10/13) | only for the gcc-based OI parts; Chromium is clang-only |
+
+New toolchain components this needs (oi-userland style, see §8):
+- `developer/build/gn`
+- the LLVM runtimes (lld, compiler-rt, libunwind, libc++/libc++abi) for
+  clang-23 with illumos patches, either as subpackages of oi-userland's
+  `developer/clang-23` (coordinate with OI's LLVM maintainer) or as a sibling
+  `developer/llvm-23-runtimes`
+- `developer/rust/bindgen`
+- maybe `developer/gperf` and esbuild
+
+### Build host numbers (be realistic)
+
+- **OI VM:** 14 vCPUs (7 cores + HT of a Xeon Gold 6132 @ 2.6 GHz,
+  Skylake-SP, 2017) and 32 GB RAM. `rpool` has 92.9 GB free; swap reports
+  35.9 GB available.
+- **The X7-2 host:** 2 × 14 cores, 56 threads, 94 GB RAM (about 57 GB free
+  with both VMs), but **only 18 GB free on `/` (93 % full)**. It is shared
+  with the Solaris VM and with the amdgpu builds in the OI VM.
+- **Build size:** a Chromium/Electron release build is roughly 50–60 k ninja
+  steps; content_shell alone is roughly 60 % of that.
+  - Compile time *(estimate, not measured)*: modern 32-core build machines do
+    Chromium in about 1–1.5 h. 14 Skylake threads at 2.6 GHz in a VM are
+    about 4–6× slower: **6–10 h for a clean Electron build.**
+  - First porting builds stop on errors many times. Expect **weeks of wall
+    time** spent compiling in Phases 1–2.
+  - Incremental rebuilds after a patch are minutes to an hour.
+  - Use ccache. Chromium plugins are off, which keeps ccache usable.
+- **Memory:** about 1–2.5 GB per clang job on Chromium's big files. At -j14
+  that is up to 20–30 GB, so 32 GB is *just* enough for -j12…14 with no
+  other big jobs running.
+  - The final link of `electron` or `content_shell`: lld needs about 6–10 GB
+    at `symbol_level=0`; illumos ld is likely more and much slower.
+  - No (Thin)LTO and no debug build at 32 GB: FreeBSD itself says LTO needs
+    16 GB and debug 32 GB on top of the system.
+  - The vCPU count stays at 14 and the VM does not grow without the user's
+    yes.
+- **Disk:**
+  - one Chromium/Electron source tree + build dir: 35–50 GB;
+  - a ccache of 20–30 GB;
+  - the oi-userland proto/package area for it: another 5–10 GB.
+  - That fits in the 93 GB on `rpool`, but there is no room for two
+    Electron versions at once. Use a dedicated ZFS dataset with
+    `compression=lz4` (ask first: ZFS change), and clean up after each
+    milestone.
+- **Shared machine:** one heavy build at a time across both VMs. A Chromium
+  build takes the whole X7-2 for many hours: plan builds with the user, and
+  not alongside the amdgpu builds.
+- **A bigger build VM while the Solaris VM is off** (as of 2026-11-11):
+  - Host state, checked: only "OpenIndiana" runs (14 vCPUs, 32 GB, large
+    pages). The host uses 36 GB of 94 GB, with 57 GB available.
+  - Proposal for the build phases: **28 vCPUs, 64 GB RAM.** That leaves the
+    host about 25 GB. 28 vCPUs is exactly one NUMA node's threads, though
+    VirtualBox does not pin vCPUs to a node.
+  - Expected effect *(estimate)*:
+    - about 1.8× compile speed, so a clean Electron build drops to roughly
+      3.5–6 h;
+    - -j28 at about 2 GB per job fits in 64 GB, with room for the link and
+      ccache in the ARC;
+    - ThinLTO becomes possible, but stays off.
+  - Trade-off: 14 vCPUs was chosen on 2026-11-09 because 24 vCPUs spanned
+    both NUMA nodes. For a throughput-bound compile the cross-node cost is
+    small; for interactive or benchmark work go back to 14/32.
+  - Changing it means powering the VM off, and it is the user's call each
+    time:
+    `VBoxManage modifyvm OpenIndiana --cpus 28 --memory 65536`.
+  - The Solaris VM must stay off while the build VM is at this size.
+- **Option: cross-building from Linux** (Chromium supports sysroot cross
+  builds, and Rust ships std for `x86_64-unknown-illumos`).
+  - This would use the host's 56 threads and Chromium's own prebuilt
+    clang/lld, which would greatly shorten the porting loop.
+  - Blockers: 18 GB of free host disk (needs about 60 GB), lld's illumos
+    support is unproven, and the final packages must be built on OI anyway
+    (oi-userland).
+  - Evaluate it in Phase 0, but don't rely on it.
+
+## 6. VS Code itself: native modules and their illumos status
+
+Versions are from VS Code 1.146.0 `package.json` and `remote/package.json`.
+
+| Module | Desktop/remote | illumos status | Work |
+|---|---|---|---|
+| node-pty ^1.2.0-beta.18 | both | **patch needed**: `src/unix/pty.cc` has no `__sun` path; illumos libc has **no openpty/forkpty** | forkpty shim (`posix_openpt`/`grantpt`/`unlockpt`/`ptsname`, then `I_PUSH ptem`, `ldterm`, `ttcompat`, `setsid`, `TIOCSCTTY`), `closefrom()` instead of `close_range`, `pty_getproc` from `/proc/<pid>/psinfo` `pr_fname` |
+| @parcel/watcher ^2.5.6 | both | **no backend**: linux (inotify), mac, win and freebsd (kqueue) only; compiles but recursive watching fails | first: `OS=="solaris"` → brute-force (+watchman) backend. Proper: a FEN (`port_associate`) backend, worth upstreaming |
+| @vscode/spdlog ^0.15.8 | both | spdlog has `__sun` paths | probably builds; check |
+| native-keymap ^3.3.5 | desktop | `binding.gyp` X11 sources only for linux/freebsd/aix | add `OS=="solaris"` (`-lX11 -lxkbfile`) |
+| @vscode/policy-watcher ^1.7.0 | desktop | mac/linux/win only | solaris → `src/linux/` sources, or an empty build |
+| @vscode/native-watchdog ^1.4.6, native-is-elevated 0.9.0 | both / desktop | plain POSIX | probably builds |
+| @vscode/sqlite3 5.1.12-vscode | desktop | bundled sqlite | probably builds |
+| kerberos 2.1.1 | both | needs GSSAPI headers | `binding.gyp` patch for OI's `libgss` / MIT krb5 (FreeBSD patches for MIT). Or leave it out (only for proxy auth) |
+| @vscode/deviceid ^0.1.1 | both | Windows-only native code | none |
+| @vscode/ripgrep-universal ^1.18.0 | both | prebuilt per OS | put OI's `text/ripgrep` 15.2 `rg` in `bin/sunos-x64/` (directory naming *unverified*) |
+| os-proxy-resolver (Rust, per the FreeBSD port) | — | cargo on illumos: fine | build with cargo |
+| @vscode/windows-* | — | Windows only | skip |
+| keytar | gone | replaced by Electron `safeStorage` + libsecret | none (libsecret is on OI) |
+| vsda | — | closed, Microsoft-only | absent in Code - OSS/VSCodium (fine) |
+
+VS Code's JS/TS side:
+- `platform.ts` must treat `'sunos'` like Linux, and the same for the user
+  agent.
+- `build/gulpfile.reh.ts` only knows win32/darwin/linux/alpine: add a
+  `sunos` target and a default case.
+- Copy FreeBSD's `ps.ts`, `userDataPath.ts`, `bootstrap-node.ts` and
+  `code.sh` patches.
+- product.json: VSCodium-style, with Open VSX as the gallery (Microsoft's
+  marketplace is licensed for Microsoft builds only). Closed extensions such
+  as Remote-SSH, Pylance and C# Dev Kit will not be available; that is the
+  same on FreeBSD.
+- Name: **Code - OSS** (or VSCodium, if VSCodium's scripts are used). Never
+  "Visual Studio Code", which is a Microsoft trademark.
+
+## 7. The plan
+
+### Track A — usable sooner, without Electron (do this first)
+
+**A1. VS Code server (reh-web) natively on OI.** Effort: **2–4 weeks**.
+- Build `vscode-reh-web-sunos-x64` from VS Code (or VSCodium) 1.146 source
+  on OI with `runtime/nodejs-24`.
+- Patches: `platform.ts` and `gulpfile.reh.ts` (sunos target); the
+  native-module patches from §6 (node-pty, @parcel/watcher, kerberos or drop
+  it, the rg location); the rest are rebuilds.
+- Run it with `bin/code-server` (that is `node out/server-main.js`) and use
+  it from any browser.
+- Microsoft's Rust `code serve-web` / tunnel CLI is no use: it downloads
+  Microsoft's prebuilt servers and only knows Linux/Alpine/macOS/Windows.
+- Alternatives:
+  - code-server (coder, Node 24, adds `argon2`). FreeBSD `www/code-server`
+    4.145.2 is the packaging template.
+  - openvscode-server (Gitpod). Linux tarball only; maintenance status
+    *unverified*.
+  - Recommendation: build the upstream reh-web from the same source tree
+    Track B will use. That shares every patch. Optionally add code-server
+    later for its login page.
+- **Milestone:** the editor opens in Firefox on OI or on the P52. It
+  edits files, the integrated terminal works (node-pty), search works (rg),
+  and file watching works (at least brute-force).
+- **Package:** `developer/vscode-server` (name to choose: `code-oss-server`).
+- **Risks:**
+  - node-pty's forkpty shim (low–medium).
+  - @parcel/watcher without FEN is CPU-hungry on big trees (medium; the FEN
+    backend is about a week).
+  - Extensions with their own prebuilt native binaries (language servers
+    and debuggers, such as clangd, C# or Java) bring Linux binaries that
+    won't run on OI. Many extensions are pure JS/TS or use system tools
+    (gopls, rust-analyzer, clangd from OI packages).
+
+**A2. Remote use from another machine.** Effort: **1 week** on top of A1.
+- Microsoft's Remote-SSH can't work: it downloads a Linux/macOS/Windows
+  server, and FreeBSD's trick (Linuxulator) has no OI equivalent. OI has no
+  lx brand: only ipkg, nlipkg, bhyve, kvm, s10 and sn1 zone brands are
+  packaged (checked on the VM).
+- What works: **VSCodium + open-remote-ssh** on the P52 or Mac, with
+  `serverDownloadUrlTemplate` pointing at our reh build (FreeBSD's
+  `tagattie/FreeBSD-VSCode` releases are the model). Or pre-install the
+  server in `~/.vscodium-server/bin/<commit>`.
+- The server commit must match the client's: build the reh from the same
+  VSCodium tag the P52 uses. open-remote-ssh may need a `SunOS` case in its
+  `uname` check (*unverified*).
+- Last resort without A1: a Linux bhyve zone on OI running Microsoft's
+  server, with the OI files over NFS. It works, but it is not "VS Code on
+  OI".
+- **Milestone:** the desktop VSCodium on the P52 opens a folder on the OI VM
+  through SSH, with terminal and search.
+
+### Track B — the real thing: Electron + Code - OSS
+
+**Phase 0 — toolchain and feasibility spike.** Effort: **4–8 weeks**.
+- clang-23 runtimes on illumos: build lld, compiler-rt (builtins) and
+  libunwind/libc++abi/libc++ for `x86_64-pc-solaris2.11` (illumos), carrying
+  the open upstream PRs as patches.
+  - Test: a C++20 hello-world plus a threads/exceptions/`thread_local` test,
+    linked with lld *and* with illumos ld.
+  - Decide the linker: lld if its illumos output runs (PT_SUNW_EH_FRAME,
+    `.SUNW_*` sections, `-z` options), else illumos ld with
+    `symbol_level=0`.
+- Package GN; install Node 24 and Python 3.12+ (ask before installing).
+  Check Rust 1.99 against Chromium 150's `tools/rust` revision, with
+  RUSTC_BOOTSTRAP and std built from source.
+- Spike: from the Chromium 150 tarball plus FreeBSD electron43's Chromium
+  patches, add `target_os="solaris"` / `is_illumos` to `BUILDCONFIG.gn` and
+  `//build/toolchain/solaris`, then build **`base_unittests`**. Measure the
+  build time, peak RAM and disk of that, and extrapolate to the full build.
+- Evaluate the Linux cross-build option (needs host disk).
+- **Milestone:** `base_unittests` builds and mostly passes on OI. There are
+  hard numbers for the full build. The go/no-go for Phases 1–3 is the
+  user's.
+- **Risks:**
+  - libc++ on illumos (medium–high: the upstream PRs are not merged).
+  - lld on illumos (high; fallback illumos ld).
+  - Rust toolchain mismatch (medium; Chromium pins nightly features).
+
+**Phase 1 — Chromium 150 on illumos: content_shell.** Effort: **2–4 months**.
+- Work order:
+  1. `base` (process, /proc psinfo, FEN watcher, memory, threads,
+     partition_alloc), `ipc`/`mojo`, `net`, then `v8` (with Electron's GN
+     flags: no pointer compression or V8 sandbox, *verify*).
+  2. `headless_shell` with Ozone headless.
+  3. Then content_shell with **Ozone X11**, software GL (SwiftShader or
+     `--disable-gpu`), PulseAudio, and `--no-sandbox`.
+- Patch approach: fork the FreeBSD/OpenBSD set (same one-file-per-patch
+  layout). Add a `IS_SOLARIS` arm next to each `IS_BSD` one, and write new
+  `*_illumos.cc` files where BSD code is kqueue- or sysctl-specific.
+  Generate the patches with a script from a git working tree, so the
+  rebasing in Phase 5 is mechanical.
+- **Milestones:**
+  - (a) `headless_shell --dump-dom https://example.org` works.
+  - (b) content_shell renders pages under Xvfb on the VM (not on the user's
+    display; see the memory notes), and then on the VirtualBox console with
+    the user.
+- **Risks:**
+  - The sheer volume (§2: about 1,700 files to review; perhaps 60–70 %
+    mechanical, *estimate*).
+  - V8/partition_alloc and the illumos VA layout (medium).
+  - Build turnaround on the VM (high: it dominates the schedule).
+  - The X7-2 being busy with other builds.
+
+**Phase 2 — Electron 43.8.6.** Effort: **1–2 months**.
+- Electron's source (tag v43.8.6), its `patches/` on Chromium and Node, and
+  FreeBSD electron43's 113 `electron/` and about 15 node patches, plus
+  illumos arms.
+- Electron builds Node in-tree with GN (`third_party/electron_node`). Node
+  supports SmartOS/illumos in its gyp build, so its GN files need `sunos`
+  conditions (libuv `sunos.c` and event ports).
+- Targets: `electron`, `electron:node_headers`, `electron_dist_zip`.
+  `safeStorage` uses libsecret; notifications use libnotify (both on OI).
+- Offline yarn-4 cache for Electron's JS build scripts, as a pinned
+  distfile.
+- **Milestone:** `electron` runs Electron's own `default_app` and a
+  hello-world `BrowserWindow`. `node_headers` are installed, so node-gyp
+  can build against them.
+- **Risks:** Electron's Linux-only shell code (low–medium, FreeBSD shows the
+  way); Node-in-GN on illumos (medium).
+
+**Phase 3 — Code - OSS 1.146 on Electron 43.** Effort: **3–6 weeks**
+(most of the native-module work is already done in Track A).
+- Reuse the Track A patches. Add the desktop-only modules (native-keymap,
+  policy-watcher, sqlite3, native-is-elevated) and rebuild every
+  `binding.gyp` against the Electron `node_headers` (FreeBSD's `pre-build`
+  loop). Add a VSCodium-style product.json with Open VSX, a launcher
+  script, a `.desktop` file and icons.
+- **Milestone:** `code-oss` opens on OI. It edits, its terminal, search and
+  file watching work, git works, it installs an Open VSX extension, and it
+  stays up for a day of normal use.
+- **Risks:** pnpm-12 offline install (medium: pnpm's store as a distfile;
+  FreeBSD has done it with npm/yarn); GPU on old Mesa (it can stay on
+  software rendering).
+
+**Phase 4 — packages** (oi-userland style; done alongside, finished here).
+Effort: **2–4 weeks**.
+- Components in §8. Publish them to the local IPS repository, with clean
+  installs on a fresh BE or zone. Check with `pkglint` (using the cache
+  described in the memory notes).
+
+**Phase 5 — upkeep (ongoing).**
+- What to follow:
+  - VS Code moves to a new Electron major every 2–3 months; follow VS Code's
+    pin, not every Electron.
+  - Each new Chromium in it means rebasing the patch set. The BSD trees help
+    here: diff FreeBSD's `devel/electronNN` between versions and port the
+    same changes to the illumos arms.
+- Effort per Electron major *(estimate)*: 1–3 weeks of patch work plus
+  several full builds (each 6–10 h on the VM).
+- Electron 43 leaves support when Electron 46 ships (Electron supports the
+  last 3 majors). Security fixes arrive only through updates.
+- **Upstreaming** keeps the upkeep down:
+  - the FEN backend to @parcel/watcher;
+  - the illumos path to node-pty;
+  - the illumos fixes to LLVM (help land Joshua Carp's PRs);
+  - small V8 fixes (V8 accepts small illumos patches);
+  - perhaps the BSD-style `IS_SOLARIS` arms to the BSD maintainers (shared
+    files help everyone).
+  - Chromium itself will not take it.
+
+### Total effort (rough, for one person working with Claude)
+
+| Part | Effort | Wall time (builds on the 14-vCPU VM) |
+|---|---|---|
+| Track A1 + A2 | 3–5 weeks | short (no Chromium) |
+| Phase 0 | 4–8 weeks | 1–2 months |
+| Phase 1 | 2–4 months | most of it is builds |
+| Phase 2 | 1–2 months | |
+| Phase 3 | 3–6 weeks | |
+| Phase 4 | 2–4 weeks | |
+| **Track B total** | **about 6–10 months** to a first package | then 1–3 weeks per Electron major, every 2–3 months |
+
+### Side benefit: a Chromium browser with WebRTC (Teams, Meet, Jitsi, Zoom web)
+
+The same patch set gives a full browser (`chrome` target). That would be the
+first WebRTC-capable browser on OI. As far as I know OI's Firefox is built
+without WebRTC (oi-userland PR 5199, 2019, tried and stopped; *verify* with
+`about:support` / `about:webrtc`).
+
+What a video call needs, on illumos:
+- **WebRTC itself** (`third_party/webrtc`): POSIX code; the BSD patches cover
+  it. VP8/VP9/AV1 and Opus are built in. H.264 needs `openh264` or
+  `proprietary_codecs`, so the package goes to **hipster-encumbered**.
+- **Microphone and speakers:** PulseAudio 17, already on OI.
+- **Camera:** Chromium uses V4L2 on Linux. illumos `usbvc(4D)` offers a
+  V4L2-like ioctl set (`sys/usb/clients/video/usbvc/usbvc.h`, *unverified
+  how complete*). That means a small `video_capture_device_illumos` port, or
+  the Linux one with fixes; FreeBSD uses webcamd for the same job. A camera
+  in the VirtualBox VM needs USB passthrough; on the iMacs it is real
+  hardware.
+- **Screen sharing:** X11 capture (XComposite/XDamage/XShm). It works on X11
+  without PipeWire.
+- **Encoding:** software only (no VA-API on OI). That is fine at 720p on
+  these CPUs.
+- **Not available:** Widevine DRM (Netflix and the like), which Teams does
+  not need. The user agent stays "X11; Linux x86_64" (Chromium's reduced
+  UA), so sites don't refuse it.
+
+Cost and caveats:
+- **Effort:** one extra phase after Phase 1, about 1–2 months. `chrome/`
+  is the biggest group of BSD patches (443 files); the camera port and
+  browser packaging come on top.
+- **Upkeep is very different from Electron.** A browser on the open web
+  must follow Chromium stable every 4 weeks, plus security releases in
+  between. Electron for an editor can follow VS Code's pace. Expect about
+  a full rebase and build every month, and 2–3 Chromium versions per
+  Electron version.
+- **Sandbox:** an unsandboxed editor on trusted files is acceptable. An
+  unsandboxed browser on arbitrary sites is not. The privileges(5) sandbox
+  (§4) becomes a requirement before calling it a browser, not a later
+  nice-to-have.
+- **Recommendation:** keep Electron/VS Code as the goal. Once content_shell
+  works (Phase 1), try a WebRTC test in it (webrtc.github.io samples, Jitsi
+  Meet): this needs no `chrome/` patches. Decide about a full browser
+  package only then, with the monthly upkeep in view.
+
+## 8. Packages (oi-userland components)
+
+Each package is a component with a Makefile, pristine upstream download(s),
+`patches/`, a `.p5m` manifest (from `sample-manifest`), `REQUIRED_PACKAGES`
+and a licence. It is built with the oi-userland tools; nothing is copied in
+by hand (see the memory note on handcrafted files).
+
+| Component | Source | Notes |
+|---|---|---|
+| `developer/build/gn` | gn.googlesource.com at the Chromium `DEPS` revision (git snapshot tarball) | small |
+| `developer/clang-23` runtimes: lld, compiler-rt, libunwind, libc++abi, libc++ | llvm-project 23.1.x tarball + illumos patches | coordinate with OI's LLVM packaging (subpackages, or a sibling `developer/llvm-23-runtimes`) |
+| `developer/rust/bindgen` | crates.io bindgen-cli + vendored crates | Rust vendoring as in other oi-userland Rust components |
+| `runtime/nodejs-24` | exists | install only |
+| `runtime/electron-43` | Chromium 150.0.7871.250 release tarball + electron v43.8.6 + Node 24.22.1 (pristine, several `COMPONENT_ARCHIVE_n`) + the yarn cache distfile + `patches/` | installs to `/usr/lib/electron43` with `node_headers` for node-gyp. FFmpeg with `proprietary_codecs`: the package goes to **hipster-encumbered** (as with fs-uae), or build with `proprietary_codecs=false` for the main repository. Decide in Phase 2 |
+| `web/browser/chromium` (optional) | same Chromium tarball | only if a browser is wanted too; doubles the upkeep. Not planned |
+| `developer/vscode-server` (Track A) | VS Code (or VSCodium) 1.146 tag + pnpm store distfile + `patches/` | depends on nodejs-24 and ripgrep |
+| `developer/code-oss` (Track B) | same source + the same patches + the desktop parts | depends on electron-43, ripgrep and libsecret |
+| `library/nodejs/*` native modules | — | **not** split per npm module. They are built from the pinned VS Code lockfile inside the vscode component, as FreeBSD and Debian-style Electron apps do. Splitting them would break VS Code's exact pins |
+
+Open packaging question for the user: the node_modules cache.
+- VS Code has about 1,000+ npm packages. FreeBSD and NetBSD ship them as one
+  pre-built tarball of pristine registry tarballs (a distfile they produce
+  themselves).
+- The oi-userland equivalent is a generated "vendor" archive with its sha256
+  in the Makefile, produced by a script from `pnpm-lock.yaml`, as Rust
+  components vendor crates.
+- It is pristine upstream content, but packed by us. That needs the user's
+  OK under the "pristine upstream" rule.
+
+## 9. Risks (overall)
+
+| Risk | Likelihood | Effect | Mitigation |
+|---|---|---|---|
+| libc++/lld/compiler-rt on illumos don't work well enough | medium | blocks Track B | Phase 0 first; carry upstream PRs; illumos ld fallback |
+| Build time on the 14-vCPU VM makes iteration too slow | high | months of wall time | ccache, component targets (base, content), cross-build if host disk is freed, builds scheduled with the user |
+| Upkeep: Electron/Chromium moves faster than one person | high | the port goes stale and insecure | follow only VS Code's Electron; diff-driven rebases from FreeBSD; upstream small pieces; Track A stays useful regardless |
+| No sandbox | certain at first | renderer compromise = user compromise | it's an editor on trusted content; later privileges(5) sandbox; document it |
+| V8 / partition_alloc on illumos VA layout | medium | crashes | Node's V8 already runs on OI; Electron V8 flags |
+| GPU on Mesa 21.3 | medium | slow UI | software rendering is fine for an editor |
+| Extensions with Linux-only native binaries | certain for some | those extensions fail | use OI's own tools (clangd, gopls, rust-analyzer); document |
+| Shared X7-2 | ongoing | builds collide with amdgpu or Solaris work | one heavy build at a time; check the load first |
+
+## 10. Next steps (each needs the user's go-ahead)
+
+1. Install `runtime/nodejs-24` (and python-312 if 3.14 is too new for the
+   build scripts) on the OI VM from the OpenIndiana hipster repository. That
+   is a system package install: ask first.
+2. Track A1: fetch VS Code 1.146.0 (or VSCodium's matching tag) into
+   `~/src` on the VM, write the node-pty and @parcel/watcher patches, and
+   build reh-web.
+3. Phase 0 spike: llvm-project 23.1.4 runtimes on OI. This is a medium build
+   (about 1–2 h at -j12); schedule it with the other VM work.
+
+Sources: the FreeBSD ports tree (www/chromium, devel/electron41–44,
+editors/vscode, www/code-server), OpenBSD ports www/chromium, NetBSD pkgsrc
+and pkgsrc-wip, microsoft/vscode 1.146.0, releases.electronjs.org,
+chromium-dev "BysoRKL2m8M" and "b57hDs8yE4g", codereview 23566006,
+omnios-discuss 2017-01, oi-dev 2025-08 (033845, 033849), v8-dev
+"8E5G-EPfKgM", llvm-project PRs 176988, 197253 and 177380, rust-lang/libc
+PR 4329, node-pty, @parcel/watcher, native-keymap, open-remote-ssh. Research
+summaries are in the side-session notes (vscode-bsd-ports-findings.md).

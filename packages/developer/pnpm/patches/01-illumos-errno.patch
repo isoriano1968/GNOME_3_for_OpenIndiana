@@ -1,0 +1,19 @@
+illumos and Solaris reach errno through ___errno() in libc: without this
+open_dir/unix.rs has no errno_location() and pnpm-fs does not build.
+Not yet sent upstream: https://github.com/pnpm/pnpm
+
+--- a/pnpm/crates/fs/src/open_dir/unix.rs
++++ b/pnpm/crates/fs/src/open_dir/unix.rs
+@@ -154,6 +154,12 @@ fn errno_location() -> *mut c_int {
+     unsafe { libc::__errno() }
+ }
+ 
++#[cfg(any(target_os = "illumos", target_os = "solaris"))]
++fn errno_location() -> *mut c_int {
++    // SAFETY: the function takes no arguments and always returns a valid pointer.
++    unsafe { libc::___errno() }
++}
++
+ #[cfg(any(target_vendor = "apple", target_os = "freebsd", target_os = "dragonfly"))]
+ fn errno_location() -> *mut c_int {
+     // SAFETY: the function takes no arguments and always returns a valid pointer.

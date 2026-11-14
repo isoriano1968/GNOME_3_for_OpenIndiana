@@ -1,0 +1,34 @@
+postinstall runs `git config` (fails in a release tarball, which is not a git
+checkout), and installs extensions/copilot, whose @vscode/vsce-sign postinstall
+fails where Microsoft ships no binary (illumos). The Copilot root is skipped on
+sunos, matching 01.
+
+--- a/build/npm/postinstall.ts
++++ b/build/npm/postinstall.ts
+@@ -217,6 +217,12 @@
+ 	const parallelTasks: (() => Promise<void>)[] = [];
+ 
+ 	for (const dir of [...separateRoots, ...distroRoots]) {
++		if (dir === 'extensions/copilot' && process.platform === 'sunos') {
++			// Copilot publishes no runtime (nor vsce-sign) for sunos, and the sunos
++			// server leaves the built-in Copilot extension out (gulpfile.reh.ts).
++			log(dir, 'Skipped on sunos');
++			continue;
++		}
+ 		const install = (env: NodeJS.ProcessEnv) => () => pnpmInstallAsync(dir, env);
+ 
+ 		if (dir === 'build') {
+@@ -274,8 +280,11 @@
+ 	log('.', `Running ${parallelTasks.length} pnpm installs with concurrency ${concurrency}...`);
+ 	await runWithConcurrency(parallelTasks, concurrency);
+ 
+-	child_process.execSync('git config pull.rebase merges');
+-	child_process.execSync('git config blame.ignoreRevsFile .git-blame-ignore-revs');
++	// Only in a git checkout: a release tarball (as distributions build from) has none.
++	if (fs.existsSync(path.join(root, '.git'))) {
++		child_process.execSync('git config pull.rebase merges');
++		child_process.execSync('git config blame.ignoreRevsFile .git-blame-ignore-revs');
++	}
+ 
+ 	finishCloudSandbox();
+ 

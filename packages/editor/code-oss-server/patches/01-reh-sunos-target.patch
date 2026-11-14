@@ -1,0 +1,86 @@
+The server build learns a sunos-x64 target. It bundles no node, because the
+package links node to OpenIndiana's runtime/nodejs-24 (nodejs.org has no illumos
+build). Copilot publishes no sunos runtime, so the built-in Copilot extension is
+left out on sunos. cleanNodeModules() reads .moduleignore.<host platform>.
+OpenIndiana-specific; not for upstream as is.
+
+--- a/build/gulpfile.reh.ts
++++ b/build/gulpfile.reh.ts
+@@ -52,6 +52,9 @@
+ 	{ platform: 'linux', arch: 'x64' },
+ 	{ platform: 'linux', arch: 'arm64' },
+ 	{ platform: 'alpine', arch: 'arm64' },
++	// illumos (OpenIndiana): the server runs on the system's Node.js
++	// (runtime/nodejs-24), which nodejs.org has no build of.
++	{ platform: 'sunos', arch: 'x64' },
+ 	// legacy: we use to ship only one alpine so it was put in the arch, but now we ship
+ 	// multiple alpine images and moved to a better model (alpine as the platform)
+ 	{ platform: 'linux', arch: 'alpine' },
+@@ -162,6 +165,11 @@
+ 	task.task(task.define(`node-${platform}-${arch}`, () => {
+ 		const nodePath = path.join('.build', 'node', `v${nodeVersion}`, `${platform}-${arch}`);
+ 
++		if (platform === 'sunos') {
++			// No bundled node: the package links `node` to the system's Node.js.
++			return Promise.resolve(null);
++		}
++
+ 		if (!fs.existsSync(nodePath)) {
+ 			util.rimraf(nodePath);
+ 
+@@ -405,7 +413,7 @@
+ 				gulp.src('resources/server/bin/code-server.cmd', { base: '.' })
+ 					.pipe(rename(`bin/${product.serverApplicationName}.cmd`)),
+ 			);
+-		} else if (platform === 'linux' || platform === 'alpine' || platform === 'darwin') {
++		} else if (platform === 'linux' || platform === 'alpine' || platform === 'darwin' || platform === 'sunos') {
+ 			result = es.merge(result,
+ 				gulp.src(`resources/server/bin/remote-cli/${platform === 'darwin' ? 'code-darwin.sh' : 'code-linux.sh'}`, { base: '.' })
+ 					.pipe(replace('@@VERSION@@', version))
+@@ -538,12 +546,15 @@
+ 			const sourceFolderName = `out-vscode-${type}${dashed(minified)}`;
+ 			const destinationFolderName = `vscode-${type}${dashed(platform)}${dashed(arch)}`;
+ 
++			// Copilot publishes no runtime for sunos: leave the built-in Copilot
++			// extension out of the sunos server.
++			const withCopilot = platform !== 'sunos';
+ 			const packageTasks: task.Task[] = [
+ 				compileNativeExtensionsBuildTask,
+ 				task.task(`node-${platform}-${arch}`) as task.Task,
+ 				util.rimraf(path.join(BUILD_ROOT, destinationFolderName)),
+ 				packageTask(type, platform, arch, sourceFolderName, destinationFolderName),
+-				prepareCopilotRipgrepShimTaskREH(platform, arch, destinationFolderName)
++				...(withCopilot ? [prepareCopilotRipgrepShimTaskREH(platform, arch, destinationFolderName)] : [])
+ 			];
+ 
+ 			if (platform === 'win32') {
+@@ -558,7 +569,7 @@
+ 				compileApiProposalNamesTask,
+ 				cleanExtensionsBuildTask,
+ 				compileNonNativeExtensionsBuildTask,
+-				compileCopilotExtensionBuildTask,
++				...(withCopilot ? [compileCopilotExtensionBuildTask] : []),
+ 				compileExtensionMediaBuildTask,
+ 				writeISODate('out-build'),
+ 				minified ? esbuildBundleMinTask : esbuildBundleTask,
+--- a/build/.moduleignore.sunos
++++ b/build/.moduleignore.sunos
+@@ -0,0 +1,17 @@
++@vscode/windows-mutex/index.js
++@vscode/windows-mutex/**/*.node
++@vscode/windows-mutex/*.md
++@vscode/windows-mutex/package.json
++
++@vscode/windows-process-tree/lib/**
++@vscode/windows-process-tree/**/*.node
++@vscode/windows-process-tree/LICENSE
++@vscode/windows-process-tree/package.json
++@vscode/windows-process-tree/*.md
++
++@vscode/windows-registry/dist/**
++@vscode/windows-registry/**/*.node
++@vscode/windows-registry/*.md
++@vscode/windows-registry/*.txt
++@vscode/windows-registry/package.json
++!@vscode/windows-registry/dist/index.d.ts
+\ No newline at end of file

@@ -1,0 +1,16 @@
+Node.js reports illumos as process.platform "sunos", which is what packages
+declare under "os" (e.g. @esbuild/sunos-x64, @typescript/typescript-sunos-x64).
+Rust names it "illumos", so pnpm skipped every sunos-only optional dependency.
+Not yet sent upstream: https://github.com/pnpm/pnpm
+
+--- a/pnpm/crates/detect-libc/src/lib.rs
++++ b/pnpm/crates/detect-libc/src/lib.rs
+@@ -83,6 +83,8 @@ pub fn host_platform() -> &'static str {
+         "macos" => "darwin",
+         "windows" => "win32",
+         "solaris" => "sunos",
++        // Node reports illumos as sunos too.
++        "illumos" => "sunos",
+         other => other,
+     }
+ }
