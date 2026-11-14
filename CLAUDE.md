@@ -36,9 +36,12 @@ two in step where they share work (toolchains, AMIX ports).
   host's or a VM's network, ZFS pools, boot environments, users or SMF
   services, and before installing system packages. Package installs from a
   repository change the system: say what and from where first.
-- The two VMs share the X7-2's CPUs and memory: one heavy build at a time
-  across both projects; check what the other VM is doing before a long
-  build.
+- The two VMs share the X7-2's CPUs and memory. Since 2026-11-14 (user:
+  waiting was too long) normal builds may run in parallel, at most two at
+  a time on the OI VM (36 vCPUs, 80 GB), e.g. VS Code next to amdgpu,
+  while VM disk stays above 20 GB free (`zfs list rpool`). Still alone:
+  Chromium/Electron/LLVM-size builds, and any build whose time is being
+  measured. Check what the other VM is doing before a long build.
 - Clean up your own temporary files at once (/tmp, /var/tmp, build dirs).
 
 ## Goals
