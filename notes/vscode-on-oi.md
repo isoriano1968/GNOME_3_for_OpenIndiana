@@ -1,5 +1,220 @@
 # VS Code (Code - OSS / VSCodium) on OpenIndiana: the plan
 
+## Status 2026-11-14 (day): A1 packaged, A2 works
+
+**A2 reached (14:15).** VSCodium 1.143.17232 (Linux, on the P52, in a private
+Xvfb :77) with ports/open-remote-ssh connects over ssh to the OI VM and runs
+the packaged editor/vscodium-server. The test drove the workbench over
+Electron's DevTools port (script and screenshots in the shared notes folder,
+vscodium-a2-*):
+
+| Check | Result |
+|---|---|
+| Connects (status bar "SSH: oi-vm"), explorer lists the folder | PASS |
+| Terminal: bash in a pty on OI | PASS: `pty=/dev/pts/1 os=SunOS illumos-586678ac1b cols=85` |
+| File created on OI shows up (watcher, FEN) | PASS |
+| File deleted on OI disappears | PASS |
+| Search (system rg on OI) | PASS |
+
+Server side for a user: `pkg install editor/vscodium-server`, then
+`mkdir -p ~/.vscodium-server/bin && ln -s /usr/lib/vscodium-server
+~/.vscodium-server/bin/$(jq -r .commit /usr/lib/vscodium-server/product.json)`.
+open-remote-ssh finds it there and starts it. VSCodium's commit is
+sha1("<release>\n"), so it is c072cf64… for 1.143.17232. This is not the VS
+Code commit; the first publish had that wrong.
+
+Published in oi-gnome (VM ~/oi-repo; the faulty first builds removed):
+developer/pnpm 12.16.0 (20261114T101039Z), editor/code-oss-server 1.146.0
+(20261114T112531Z), editor/vscodium-server 1.143.17232 (20261114T120136Z).
+Installed on the VM: runtime/nodejs-24, developer/lang/rustc, text/ripgrep,
+developer/pnpm, editor/vscodium-server.
+
+Cleaned up: ~/src/vscode-work (only spike/ kept, for Track B), the test
+server, ~/.vscodium-server, the build directories (`gmake clean`), logs. VM
+/export/home has 52.7 GB free. The P52 client (~/opt/vscodium-1.143.17232,
+~/opt/xvfb) was set up by the Amiga 3000 session and is still there.
+
+Not committed: everything in this section (packages/developer/pnpm,
+packages/editor/{code-oss-server,vscodium-server}, ports/open-remote-ssh, this
+file).
+
+### Version table (keep current: one row per version we built)
+
+| Product / tag | VS Code tag, commit | Node | Package manager | Component | Status | Patch set |
+|---|---|---|---|---|---|---|
+| Code - OSS reh-web 1.146.0 | 1.146.0, 69047191fc42 | 24.22.1 (OI 24.22.2) | pnpm 12.16.0 | editor/code-oss-server | A1 passes (headless e2e, 5/5); published | git d1a19e9, `packages/editor/code-oss-server/patches/01..06` + `build/npm/patches/*-illumos.patch` (pnpm patchedDependencies) |
+| VSCodium 1.143.17232 (reh) | 1.143.1, e646868227c3; product commit c072cf64 (sha1 of the release) | 24.18.0 (OI 24.22.2) | npm (package-lock) | editor/vscodium-server | published, installed; A2 5/5 with VSCodium 1.143.17232 | `packages/editor/vscodium-server/patches/` (01, 02 on VSCodium; 11, 12, 14, 15 `.patch_1` on VS Code) + `npm-patches/` |
+| open-remote-ssh 0.6.1 (client extension) | — | — | npm | ports/open-remote-ssh | .vsix builds on the P52; platform tests 30/30; used in the A2 test | `ports/open-remote-ssh/patches/0001-sunos.patch` |
+| pnpm 12.16.0 | — | — | cargo | developer/pnpm | published to oi-gnome, installed on the VM | `packages/developer/pnpm/patches/01, 02` |
+
+Module patch sets are kept per module version, not per VS Code version, so a
+VS Code change that keeps node-pty etc. at the same version reuses them as
+they are:
+
+| Module | 1.146.0 uses | 1.143.1 uses |
+|---|---|---|
+| node-pty | 1.2.0-beta.18 | 1.2.0-beta.15 |
+| @parcel/watcher | 2.5.6 | 2.5.6 |
+| kerberos | 2.1.1 | 2.1.1 |
+| @vscode/deviceid | 0.1.5 | 0.1.5 (per remote lockfile; to check) |
+
+### How versions are laid out (so moving up or down is a variable + a rebase)
+
+- **One place per component for the version.** In
+  `editor/vscodium-server/Makefile`: `COMPONENT_VERSION` (the VSCodium tag,
+  1.143.17232), `VSCODE_VERSION` (1.143.1) and `VSCODE_COMMIT`
+  (e646868227c3e3a9e3f24277c8c7220be42c0be7). The archive names, the
+  product.json commit (`BUILD_SOURCEVERSION`) and the install path all come
+  from those three. The same holds for code-oss-server (`COMPONENT_VERSION`
+  + `VSCODE_COMMIT`) and ports/open-remote-ssh (`VERSION`).
+- **Patch sets per version that worked: in git, recorded in the table.**
+  oi-userland keeps one `patches/` directory per component (refresh-patches
+  rewrites it on update), so old sets are not kept as directories side by
+  side. Each row of the table above names the commit that holds the working
+  set. A rebase starts from the nearest row (`git show <commit>:<path>`).
+  The 1.146 set also stays live in editor/code-oss-server until
+  vscodium-server reaches 1.146.
+- **Module patches named by module version** (e.g.
+  `node-pty+1.2.0-beta.15.patch`), in a separate directory
+  (`npm-patches/`), because they apply to node_modules after `npm ci`, not to
+  the VS Code tree.
+
+### A2 plan (VSCodium + open-remote-ssh to OI)
+
+Facts checked 2026-11-14:
+- VSCodium's newest release is **1.143.17232** (upstream/stable.json:
+  VS Code 1.143.1, commit e646868). The client and server must come from the
+  same commit, so the 1.146 build cannot pair with it. The user chose
+  1.143 (the 1.146 work stays for the next update).
+- VS Code 1.143.1 still uses **npm** (package-lock.json, no
+  pnpm-workspace), Node 24.18.0 in .nvmrc. Our pnpm patchedDependencies
+  route does not apply; module patches go to node_modules after `npm ci`,
+  then `npm rebuild <module>` (the FreeBSD editors/vscode way).
+- VSCodium's build: `prepare_vscode.sh` (product.json via jq:
+  serverApplicationName codium-server, serverDataFolderName
+  .vscodium-server, Open VSX gallery; then patches/*.patch and
+  patches/linux/*.patch with `git apply`; `undo_telemetry.sh`; `npm ci`),
+  then `npm run gulp vscode-reh-<os>-<arch>-min` (build/linux/package_reh.sh
+  also applies patches/linux/reh/*). The OI component runs the same steps
+  from the pristine VSCodium tarball, with OS_NAME=linux for the shared
+  patches, then our sunos patches on top. jq, git, gpatch and gtar are on the
+  VM.
+- **open-remote-ssh 0.6.1** (Open VSX, jeanp413) fails on OI in three places:
+  `parseKernelName` knows Darwin/Linux/FreeBSD/DragonFly only (SunOS
+  throws); `parseMachineArch` gets `i86pc` from `uname -m` (throws; use
+  `isainfo -k` = amd64 on SunOS); `server-setup.sh` allows downloads only for
+  alpine|darwin|freebsd|linux. The rest of the script works on OI: bash,
+  base64, wget/curl, `ps -o pid,args -A`. flock is missing, but the script
+  falls back. `tar --strip-components` (illumos tar lacks it) matters only
+  for a download; pre-installing the server avoids it. Its own patch, upstream
+  target github.com/jeanp413/open-remote-ssh.
+- Server install for the test: pre-installed in
+  `~/.vscodium-server/bin/<commit>` from the package
+  (/usr/lib/vscodium-server), or through `remote.SSH.serverDownloadUrlTemplate`
+  pointing at a tarball of it.
+
+Layering checked on the VM (`try-layer.sh`, 2026-11-14 08:00). Pristine
+1.143.1, then our 01/04/05, then VSCodium's patches/*.json, *.patch and
+linux/*.patch with `git apply` (as prepare_vscode.sh does). Everything
+applies except VSCodium's 53-ext-copilot-remove-it, which conflicts with our
+Copilot gating in 01. VSCodium removes Copilot itself, so the
+vscodium-server 01 drops those hunks (sunos target, no bundled node, bin
+scripts and .moduleignore.sunos only). 04 and 05 apply unchanged. 02 must
+guard the two `git config` calls in 1.143's postinstall.ts (the tarball has
+no .git), without touching the lines 53 rewrites. 03 becomes
+`allowScripts` in build/package.json (npm 1.143 has no pnpm-workspace).
+VSCodium swaps in its own @vscodium/vsce-sign (00-vsce-use-custom-lib),
+which needs the same treatment. Order in the component: our patches/ by the
+standard oi-userland prep (so refresh-patches works), then VSCodium's
+series in COMPONENT_PREP_ACTION.
+
+open-remote-ssh port done: `ports/open-remote-ssh` (VERSION 0.6.1, pristine
+tag tarball sha256 3066caa8…, patches/0001-sunos.patch with the tests
+updated). The .vsix builds on the P52 (`gmake`); detect-platform tests pass
+30/30. The other 6 test files need Docker fixture images and fail without
+them, with or without the patch. It does not build on OI: @vscode/vsce-sign's
+postinstall rejects sunos, and vitest needs a native rolldown.
+
+Note (pnpm package): `cargo install --path pnpm/crates/cli` rebuilds the
+whole fat-LTO binary that `cargo build -p pnpm-cli` had just built (another
+35 min). The two resolve features differently. Fix later: install the built
+binary from target/release instead.
+
+Steps:
+1. Finish A1 packaging: developer/pnpm, then editor/code-oss-server
+   (sample-manifest, REQUIRED_PACKAGES), publish to oi-gnome.
+2. editor/vscodium-server 1.143.17232: Makefile with the version variables,
+   VSCodium prepare steps, rebased sunos patches (gulpfile.reh sunos target,
+   platform.ts, ps.ts, userDataPath, postinstall, MSAL, copilot gating as
+   needed in 1.143), npm-patches for node-pty beta.15 / watcher / kerberos /
+   deviceid. Build `vscode-reh-sunos-x64-min` and `vscode-reh-web-sunos-x64-min`.
+3. ports/open-remote-ssh 0.6.1: pristine tag + patch, vsix built on the VM
+   (node 24), copied to the P52.
+4. Test from the P52: VSCodium-linux-x64-1.143.17232.tar.gz (204 MB) user-local
+   under ~, inside Xvfb only, ssh to 192.168.0.236 only; checks: connect,
+   terminal, search, file watch, an Open VSX extension installs on the remote.
+5. Version table + notes updated; scratch removed.
+
+### What the 1.143 build needed (2026-11-14 morning)
+
+- **Component layout:** source 0 is the VSCodium tag (`*.patch`), source 1 is
+  VS Code (`*.patch_1`, applied by oi-userland's standard prep). The build
+  copies VS Code to `build/amd64/vscode` and runs VSCodium's own
+  `prepare_vscode.sh` (product.json, its patch series, npm ci) with
+  `npm_config_ignore_scripts=true`. Then come postinstall.ts (the other npm
+  roots, also without scripts), `npm-patches/`, `npm rebuild` in `.`,
+  `build` and `remote`, and finally `gulp vscode-reh-sunos-x64-min`.
+- **xpg_echo:** OI's bash has `xpg_echo` on, so VSCodium's
+  `echo "${jsonTmp}" > product.json` turned `\\.` into `\.` and wrote invalid
+  JSON. Patch 01 writes it with printf; worth sending to VSCodium.
+- **ripgrep:** undo_telemetry.sh ran @vscode/ripgrep's rg, which has no
+  binary on illumos. Patch 02 falls back to the system's rg.
+- **git apply inside the worktree:** the oi-userland build tree lies inside
+  the worktree's git repository. There `git apply` takes the patch paths as
+  relative to that repository and silently skips them all (exit 0), so none
+  of VSCodium's series was applied. `GIT_CEILING_DIRECTORIES=$(BUILD_DIR)`
+  stops the search. This is a trap for any oi-userland component that runs
+  `git apply`.
+- **tree-sitter:** 0.22.4 (in build/) needed `|| defined(__sun)` in its
+  portable/endian.h (illumos has <endian.h> with le16toh), as npm-patch
+  `tree-sitter+0.22.4.patch`.
+- **npm-patches naming:** `<scope>+<name>+<version>.patch` (as patch-package
+  names them). The Makefile patches every copy of that module whose
+  package.json version matches.
+- **npm timeouts:** postinstall's 8 parallel npm installs hit ETIMEDOUT on
+  the VM. Fixed with npm_config_maxsockets=4, fetch_retries=6 and
+  fetch_retry_maxtimeout=120000.
+- **File modes:** sample-manifest writes no modes, so executables come out
+  0444 (as with OI's corepack). pnpm 12.16.0 was first published that way
+  and was not executable. The p5m files now set mode=0555 on the binary and
+  the runtime scripts. Dev scripts (katex, jschardet) stay 0444, so
+  pkgdepend does not pull in python/perl for them.
+- **Rebuilds:** every Makefile edit makes oi-userland rebuild from scratch
+  (pnpm: 35–45 min of fat LTO each time). Run `gmake REQUIRED_PACKAGES`
+  before the long build, not after.
+- **pkglint reference:** ips.mk passes the lint cache (`-c $(WS_LINT_CACHE)`)
+  only when `CANONICAL_REPO` is set, and nothing sets it. Without it pkglint
+  has no reference repository: links to other packages (`node`, `rg`)
+  become "unresolvable", and the obsolete-dependency checks are skipped
+  (pnpm's warnings). Publish with
+  `CANONICAL_REPO=https://pkg.openindiana.org/hipster/
+  WS_LINT_CACHE=$HOME/src/lint-cache-hipster`. The 64-bit `.node` addons
+  under usr/lib get the standard `pkg.linted.userland.action001.2`
+  transform in the p5m.
+- **Publishing:** editor/vscodium-server 1.143.17232 is in oi-gnome
+  (20261114T110318Z), without lint errors or warnings.
+- **Copilot:** VSCodium's 53-ext-copilot-remove-it removes Copilot, so the
+  1.143 patch 11 has no Copilot gating.
+
+### Installs on the VM (2026-11-14, user's yes in this session)
+
+- `sudo -n pkg install runtime/nodejs-24 developer/lang/rustc text/ripgrep`
+  from openindiana.org: nodejs-24 24.22.2, rustc 1.99.0, ripgrep 15.2.0
+  (580 MB download). Done 07:00.
+- `sudo -n pkg install developer/pnpm` from oi-gnome (12.16.0, 10:25),
+  then `pkg update` to the build with mode=0555 (publish 20261114T101039Z;
+  the first publish, 20261114T092055Z, is still in ~/oi-repo).
+
 ## Status 2026-11-14 (overnight run, Track A1)
 
 The go-ahead to start came on 2026-11-13 at 22:50, relayed by the "Amiga

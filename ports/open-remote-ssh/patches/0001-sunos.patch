@@ -1,0 +1,105 @@
+Support SunOS (illumos, Solaris) remote hosts.
+
+uname -s is "SunOS" there, and uname -m is the hardware class (i86pc,
+sun4v), not the instruction set, so detection failed twice: "Platform not
+supported: SunOS", then "Architecture not supported: i86pc". Map SunOS to
+"sunos" (Node.js' process.platform there) and ask isainfo -k for the
+architecture (amd64, which maps to x64). server-setup.sh allows sunos, so a
+server found under serverDownloadUrlTemplate or pre-installed in
+~/.vscodium-server/bin/<commit> is used. The tests now use AIX as their
+unsupported kernel and check sunos/amd64.
+
+Upstream: https://github.com/jeanp413/open-remote-ssh (not sent yet)
+Tested: OpenIndiana Hipster 2026.10 (illumos-586678ac1b), VSCodium 1.143.
+
+--- a/src/scripts/server-setup.sh
++++ b/src/scripts/server-setup.sh
+@@ -158,7 +158,7 @@
+ # Check if server script is already installed
+ if [[ ! -f $SERVER_SCRIPT ]]; then
+   case "$PLATFORM" in
+-    alpine | darwin | freebsd | linux )
++    alpine | darwin | freebsd | linux | sunos )
+       ;;
+     *)
+       echo "Error: '$PLATFORM' needs manual installation of remote extension host"
+--- a/src/serverSetup.ts
++++ b/src/serverSetup.ts
+@@ -117,7 +117,7 @@
+ 
+ const DEFAULT_DOWNLOAD_URL_TEMPLATE = 'https://github.com/VSCodium/vscodium/releases/download/${version}.${release}/vscodium-reh-${os}-${arch}-${version}.${release}.tar.gz';
+ 
+-export type Platform = 'alpine' | 'darwin' | 'dragonfly' | 'freebsd' | 'linux' | 'windows';
++export type Platform = 'alpine' | 'darwin' | 'dragonfly' | 'freebsd' | 'linux' | 'sunos' | 'windows';
+ export type Architecture = 'arm64' | 'armhf' | 'loong64' | 'ppc64le' | 'riscv64' | 's390x' | 'x64';
+ export type Shell = 'cmd' | 'powershell' | 'bash';
+ 
+@@ -141,6 +141,9 @@
+             return 'freebsd';
+         case 'DragonFly':
+             return 'dragonfly';
++        case 'SunOS':
++            // illumos (OpenIndiana, OmniOS, SmartOS) and Solaris; Node.js calls it sunos.
++            return 'sunos';
+         default:
+             throw new ServerInstallError(`Platform not supported: ${stdout}`);
+     }
+@@ -212,7 +215,9 @@
+     if (detectedPlatform === 'windows') {
+         detectedArch = 'x64';
+     } else {
+-        const result = await conn.exec('echo "==$(uname -m)=="');
++        // On SunOS, uname -m gives the hardware class (i86pc, sun4v);
++        // isainfo -k gives the kernel's instruction set (amd64, sparcv9).
++        const result = await conn.exec(detectedPlatform === 'sunos' ? 'echo "==$(isainfo -k)=="' : 'echo "==$(uname -m)=="');
+         const uname = /==\s*(.+?)\s*==/.exec(result.stdout);
+ 
+         if (uname) {
+--- a/test/detect-platform.test.ts
++++ b/test/detect-platform.test.ts
+@@ -29,13 +29,14 @@
+         ['Linux', 'linux'],
+         ['FreeBSD', 'freebsd'],
+         ['DragonFly', 'dragonfly'],
++        ['SunOS', 'sunos'],
+     ])('maps %s to %s', (input, expected) => {
+         expect(parseKernelName(input)).to.eql(expected);
+     });
+ 
+     it('rejects unsupported kernels', () => {
+-        expect(() => parseKernelName('SunOS')).toThrow(ServerInstallError);
+-        expect(() => parseKernelName('SunOS')).toThrow('Platform not supported: SunOS');
++        expect(() => parseKernelName('AIX')).toThrow(ServerInstallError);
++        expect(() => parseKernelName('AIX')).toThrow('Platform not supported: AIX');
+     });
+ });
+ 
+@@ -104,13 +105,26 @@
+             expect(result.detectedArch).to.eql('x64');
+         });
+ 
+-        it('fails on an unsupported kernel', async () => {
++        it('detects sunos/amd64 with isainfo, not uname -m', async () => {
+             const conn = fakeConn({
+                 'echo %COMSPEC%~$PSHOME': out('%COMSPEC%~\n'),
+                 'echo "==$(uname -s)=="': out('==SunOS==\n'),
++                'echo "==$(isainfo -k)=="': out('==amd64==\n')
++            });
++
++            const result = await detectPlatform(conn, undefined, logger);
++
++            expect(result.detectedPlatform).to.eql('sunos');
++            expect(result.detectedArch).to.eql('x64');
++        });
++
++        it('fails on an unsupported kernel', async () => {
++            const conn = fakeConn({
++                'echo %COMSPEC%~$PSHOME': out('%COMSPEC%~\n'),
++                'echo "==$(uname -s)=="': out('==AIX==\n'),
+             });
+ 
+-            await expect(detectPlatform(conn, undefined, logger)).rejects.toThrow('Platform not supported: SunOS');
++            await expect(detectPlatform(conn, undefined, logger)).rejects.toThrow('Platform not supported: AIX');
+         });
+ 
+         it('fails on an unsupported architecture', async () => {

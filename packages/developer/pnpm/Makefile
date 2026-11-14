@@ -48,15 +48,24 @@ PNPM_LIBDIR = $(USRLIBDIR)/pnpm
 
 # The workspace root is virtual; the pnpm binary is the pnpm-cli crate.
 COMPONENT_BUILD_ARGS += --locked -p pnpm-cli --bin pnpm
-COMPONENT_INSTALL_ARGS := $(filter-out --path .,$(COMPONENT_INSTALL_ARGS))
+# cargo.mk installs into /usr; pnpm goes to /usr/lib/pnpm, next to the dist/
+# directory (the bundled node-gyp) it looks for beside its own binary.
+COMPONENT_INSTALL_ARGS := $(filter-out --path . --root $(PROTOUSRDIR),$(COMPONENT_INSTALL_ARGS))
 COMPONENT_INSTALL_ARGS += --path pnpm/crates/cli --bin pnpm
 COMPONENT_INSTALL_ARGS += --root $(PROTO_DIR)$(PNPM_LIBDIR)
 
 COMPONENT_POST_INSTALL_ACTION += \
 	$(MV) $(PROTO_DIR)$(PNPM_LIBDIR)/bin/pnpm $(PROTO_DIR)$(PNPM_LIBDIR)/pnpm && \
-	$(RMDIR) $(PROTO_DIR)$(PNPM_LIBDIR)/bin && \
-	$(CP) -rp $(SOURCE_DIR_1)/dist $(PROTO_DIR)$(PNPM_LIBDIR)/dist ;
+	$(RM) -r $(PROTO_DIR)$(PNPM_LIBDIR)/bin && \
+	$(RM) -r $(PROTO_DIR)$(PNPM_LIBDIR)/dist && \
+	$(CP) -rp $(SOURCE_DIR_1)/dist $(PROTO_DIR)$(PNPM_LIBDIR)/dist && \
+	$(MKDIR) $(PROTOUSRBINDIR) && \
+	$(RM) $(PROTOUSRBINDIR)/pnpm && \
+	$(SYMLINK) ../lib/pnpm/pnpm $(PROTOUSRBINDIR)/pnpm ;
 
+# Auto-generated dependencies
 REQUIRED_PACKAGES += $(GCC_RUNTIME_PKG)
+REQUIRED_PACKAGES += SUNWcs
+REQUIRED_PACKAGES += shell/ksh93
 REQUIRED_PACKAGES += system/library
 REQUIRED_PACKAGES += system/library/math

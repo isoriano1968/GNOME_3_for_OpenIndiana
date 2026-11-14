@@ -74,6 +74,8 @@ COMPONENT_BUILD_TARGETS =
 SERVER_BUILD =		$(BUILD_DIR)/vscode-reh-web-sunos-x64
 SERVER_DIR =		$(USRLIBDIR)/$(COMPONENT_NAME)
 
+# The bin scripts run $$ROOT/node: link it to the system's Node.js, and give
+# @vscode/ripgrep-universal the system's rg (it ships no illumos binary).
 COMPONENT_INSTALL_ACTION = \
 	$(RM) -r $(PROTO_DIR)$(SERVER_DIR) && \
 	$(MKDIR) $(PROTO_DIR)$(USRLIBDIR) && \
@@ -85,11 +87,18 @@ COMPONENT_INSTALL_ACTION = \
 	$(MKDIR) $(PROTO_DIR)$(SERVER_DIR)/node_modules/@vscode/ripgrep-universal/bin/sunos-x64 && \
 	$(SYMLINK) ../../../../../../../bin/rg $(PROTO_DIR)$(SERVER_DIR)/node_modules/@vscode/ripgrep-universal/bin/sunos-x64/rg && \
 	$(MKDIR) $(PROTO_DIR)$(USRBINDIR) && \
+	$(RM) $(PROTO_DIR)$(USRBINDIR)/code-server-oss && \
 	$(SYMLINK) ../lib/$(COMPONENT_NAME)/bin/code-server-oss $(PROTO_DIR)$(USRBINDIR)/code-server-oss ;
 
-# The bin scripts run $$ROOT/node: link it to the system's Node.js, and give
-# @vscode/ripgrep-universal the system's rg (it ships no illumos binary).
-
-# REQUIRED_PACKAGES: generate with `gmake REQUIRED_PACKAGES` after the first
-# build (runtime/nodejs-24, text/ripgrep, developer/pnpm and the libraries of
-# the native modules: gcc runtime, libgss, libkrb5).
+# Auto-generated dependencies
+REQUIRED_PACKAGES += $(GCC_RUNTIME_PKG)
+REQUIRED_PACKAGES += $(GXX_RUNTIME_PKG)
+REQUIRED_PACKAGES += SUNWcs
+REQUIRED_PACKAGES += runtime/nodejs-24
+REQUIRED_PACKAGES += service/security/kerberos-5
+REQUIRED_PACKAGES += shell/bash
+REQUIRED_PACKAGES += shell/ksh93
+REQUIRED_PACKAGES += system/library
+REQUIRED_PACKAGES += system/library/math
+REQUIRED_PACKAGES += system/library/security/gss
+REQUIRED_PACKAGES += text/ripgrep
