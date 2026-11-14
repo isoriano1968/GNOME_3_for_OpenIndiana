@@ -1,0 +1,99 @@
+.\" Copyright 2026 Ignacio Soriano. SPDX-License-Identifier: MIT
+.Dd November 13, 2026
+.Dt GLSLBENCH 1
+.Os
+.Sh NAME
+.Nm glslbench
+.Nd run and benchmark Shadertoy-style GLSL shaders locally
+.Sh SYNOPSIS
+.Nm
+.Op Fl -size Ar W Ns x Ns Ar H
+.Op Fl -seconds Ar N
+.Op Fl -no-vsync
+.Op Fl -finish
+.Ar file.conf
+.Sh DESCRIPTION
+.Nm
+renders shaders written for Shadertoy (a
+.Fn mainImage
+function) in an X11 window with an OpenGL 3.3 core context and prints the
+frame rate once a second (on standard error and in the window title) and
+a summary at the end.
+It needs no network access: shaders and their configuration are local files.
+.Pp
+The configuration lists the passes in execution order.
+The last pass draws to the window; every other pass renders into its own
+pair of RGBA32F buffers, which later passes read, and the pass itself reads
+one frame late:
+.Bd -literal -offset indent
+pass bufferA bufferA.glsl
+ch 0 noise 256 mipmap repeat
+ch 3 buffer bufferA linear clamp
+pass image image.glsl
+ch 0 buffer bufferA linear clamp
+.Ed
+.Pp
+A channel line is
+.Sy ch Ar n type arg filter wrap
+with
+.Ar n
+0 to 3,
+.Ar type
+.Sy noise
+(a procedural RGBA noise texture of
+.Ar arg
+by
+.Ar arg
+texels, a power of two, in Shadertoy's convention that G at (x, y) is R at
+(x\-37, y\-17)) or
+.Sy buffer
+(the output of the pass named
+.Ar arg ) ,
+.Ar filter
+.Sy nearest , linear
+or
+.Sy mipmap ,
+and
+.Ar wrap
+.Sy clamp
+or
+.Sy repeat .
+Shader file names are relative to the configuration file.
+The noise uses a fixed seed, so every run on every machine renders the same
+image.
+.Pp
+Each shader gets the uniforms
+.Va iResolution , iTime , iTimeDelta , iFrameRate , iFrame , iMouse ,
+.Va iDate , iChannelTime , iChannelResolution
+and
+.Va iChannel0
+to
+.Va iChannel3 .
+.Sh OPTIONS
+.Bl -tag -width "--seconds N"
+.It Fl -size Ar W Ns x Ns Ar H
+Window and buffer size, default 1280x720.
+.It Fl -seconds Ar N
+Stop after
+.Ar N
+seconds; without it
+.Nm
+runs until the window is closed or Escape is pressed.
+.It Fl -no-vsync
+Turn off synchronisation to the display refresh.
+.It Fl -finish
+Call
+.Fn glFinish
+after every frame, so frame times include the GPU work.
+Use it together with
+.Fl -no-vsync
+for measurements.
+.El
+.Sh EXAMPLES
+.Bd -literal -offset indent
+glslbench /usr/share/glslbench/examples/rings.conf
+glslbench --size 1920x1080 --seconds 30 --no-vsync --finish my.conf
+.Ed
+.Sh EXIT STATUS
+0 on success, 1 on errors (including shader compile errors, which are
+printed with their line numbers), 2 on usage errors.
