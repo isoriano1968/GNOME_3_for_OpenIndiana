@@ -36,6 +36,11 @@ $E "isoriano@$HOST" "test -f $DEST/make-rules/shared-macros.mk" ||
 # Idempotent; the only local change to the oi-userland tree.
 $E "isoriano@$HOST" "cd $DEST/tools && grep -q '^userland.manifest.allowed_pubs = .* oi-gnome' pkglintrc ||
 	sed -i 's/^\(userland.manifest.allowed_pubs = .*\)\$/\1 oi-gnome/' pkglintrc"
+# The same for the AMIX cross development packages (publisher amix,
+# ~/amix-repo): metapackages/amix-cross-dev and the toolchains depend on
+# developer/amix/sysroot.
+$E "isoriano@$HOST" "cd $DEST/tools && grep -q '^userland.manifest.allowed_pubs = .* amix\\(\$\\| \\)' pkglintrc ||
+	sed -i 's/^\(userland.manifest.allowed_pubs = .*\)\$/\1 amix/' pkglintrc"
 
 for c in "${comps[@]}"; do
 	c="${c#packages/}"; c="${c%/}"
