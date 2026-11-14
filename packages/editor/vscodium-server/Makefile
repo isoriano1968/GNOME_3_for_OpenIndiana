@@ -33,8 +33,8 @@ VSCODE_COMMIT =		e646868227c3e3a9e3f24277c8c7220be42c0be7
 VSCODIUM_COMMIT :=	$(shell echo $(COMPONENT_VERSION) | /usr/bin/sha1sum | cut -d' ' -f1)
 
 COMPONENT_NAME =	vscodium-server
-COMPONENT_SUMMARY =	VSCodium server: remote extension host for VSCodium clients, and the editor in a web browser
-COMPONENT_DESCRIPTION =	The server part of VSCodium (VS Code without Microsoft branding and telemetry, with the Open VSX extension gallery), built as the reh and reh-web targets. VSCodium clients connect to it over ssh (open-remote-ssh); it also serves the full editor to a browser. Runs on Node.js.
+COMPONENT_SUMMARY =	VSCodium server: the editor in a web browser, and remote host for VSCodium clients
+COMPONENT_DESCRIPTION =	The server part of VSCodium (VS Code without Microsoft branding and telemetry, with the Open VSX extension gallery), built as the reh-web target. It serves the full editor to a web browser (vscodium-web, the VS Code (OI) menu entry), and VSCodium clients connect to it over ssh (open-remote-ssh). Runs on Node.js.
 COMPONENT_PROJECT_URL =	https://vscodium.com/
 COMPONENT_FMRI =	editor/vscodium-server
 COMPONENT_CLASSIFICATION = Development/Integrated Development Environments
@@ -126,13 +126,16 @@ COMPONENT_PRE_BUILD_ACTION += \
 		( cd $(VSCODE_TREE)/$$d && $(NPM_ENV) npm rebuild --foreground-scripts ) || exit 1 ; \
 	done ;
 
+# reh-web: the remote host plus the web client, so one server does both.
 COMPONENT_BUILD_ACTION = \
-	cd $(VSCODE_TREE) && $(NPM_ENV) npm run gulp vscode-reh-sunos-x64-min
+	cd $(VSCODE_TREE) && $(NPM_ENV) npm run gulp vscode-reh-web-sunos-x64-min
 
 # The build writes the server next to the vscode tree.
-REH_BUILD =		$(BUILD_DIR_64)/vscode-reh-sunos-x64
+REH_BUILD =		$(BUILD_DIR_64)/vscode-reh-web-sunos-x64
 SERVER_DIR =		$(USRLIBDIR)/$(COMPONENT_NAME)
 
+# vscodium-web (files/) starts the user's server and opens the browser; the
+# .desktop entry "VS Code (OI)" runs it, with VSCodium's icon.
 # The bin script runs $ROOT/node: link it to the system's Node.js, and give
 # @vscode/ripgrep-universal the system's rg (it ships no illumos binary).
 # Left out: the Linux seccomp helpers of sandbox-runtime, js-debug's Windows
@@ -149,7 +152,12 @@ COMPONENT_INSTALL_ACTION = \
 	$(SYMLINK) ../../../../../../../bin/rg $(PROTO_DIR)$(SERVER_DIR)/node_modules/@vscode/ripgrep-universal/bin/sunos-x64/rg && \
 	$(MKDIR) $(PROTOUSRBINDIR) && \
 	$(RM) $(PROTOUSRBINDIR)/codium-server && \
-	$(SYMLINK) ../lib/$(COMPONENT_NAME)/bin/codium-server $(PROTOUSRBINDIR)/codium-server ;
+	$(SYMLINK) ../lib/$(COMPONENT_NAME)/bin/codium-server $(PROTOUSRBINDIR)/codium-server && \
+	$(INSTALL) -m 0555 $(COMPONENT_DIR)/files/vscodium-web $(PROTOUSRBINDIR)/vscodium-web && \
+	$(MKDIR) $(PROTOUSRSHAREDIR)/applications $(PROTOUSRSHAREDIR)/pixmaps $(PROTOUSRSHAREDIR)/icons/hicolor/512x512/apps && \
+	$(INSTALL) -m 0444 $(COMPONENT_DIR)/files/vscodium-web.desktop $(PROTOUSRSHAREDIR)/applications/vscodium-web.desktop && \
+	$(INSTALL) -m 0444 $(SOURCE_DIR)/src/stable/resources/linux/code.png $(PROTOUSRSHAREDIR)/pixmaps/vscodium-web.png && \
+	$(INSTALL) -m 0444 $(SOURCE_DIR)/src/stable/resources/server/code-512.png $(PROTOUSRSHAREDIR)/icons/hicolor/512x512/apps/vscodium-web.png ;
 
 # Build tools that VSCodium's scripts run (git apply, sha1sum, jq).
 REQUIRED_PACKAGES += developer/versioning/git

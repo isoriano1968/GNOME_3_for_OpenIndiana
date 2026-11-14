@@ -1,5 +1,102 @@
 # VS Code (Code - OSS / VSCodium) on OpenIndiana: the plan
 
+## 2026-11-14 15:45: vscodium-server is now reh-web (browser + Open VSX + AMIX)
+
+Asked through the Amiga 3000 session: a server the user can open in Firefox
+on the Mac Pro, with the Open VSX gallery, and the AMIX extension
+(amix-userland components/developer/vscode) working.
+- editor/vscodium-server now builds VSCodium's **reh-web** target. That is
+  the remote host plus the web client, so one package serves both the
+  browser and VSCodium desktop clients over ssh. product.json already has
+  Open VSX.
+- **vscodium-web** (/usr/bin) starts the user's own server on
+  127.0.0.1:8800 (VSCODIUM_WEB_PORT), or reuses a running one, with a
+  random connection token in ~/.vscodium-server/web-token (0600). It then
+  opens `${BROWSER:-firefox}` on it; `vscodium-web <folder>` opens a
+  folder. A menu entry **"VS Code (OI)"** (vscodium-web.desktop) runs it,
+  with VSCodium's icon.
+- **Tests, 2026-11-14 15:40, all passing:**
+  - Headless Firefox through a tunnel: the workbench loads; an extension
+    search ("python") lists Open VSX results; after "Trust" the AMIX
+    extension, installed with `codium-server --install-extension
+    vscode-amix-0.3.1.vsix`, activates on OI (status bar "AMIX gcc 2.7.2.3").
+    A .m68k file opens in "AMIX m68k Assembly" mode with its highlighting
+    (the DOM check missed it; the screenshot shows it).
+  - VSCodium 1.143.17232 desktop over ssh against the reh-web server: 5/5
+    again.
+  - A new folder opens in Restricted Mode, where no extensions run, until
+    the user clicks "Trust" once.
+- **Publishing:** published 20261114T143731Z without a rebuild. The
+  description's double quotes broke the shell in sample-manifest, so after
+  removing them `gmake -o Makefile` reused the build. Older publishes were
+  removed.
+- **For the Mac Pro:** p5p on the VM, ~/src/dist/vscodium-server-1.143.17232.p5p
+  (55.8 MB, sha256 1ecf534a…cedf), publisher oi-gnome.
+  - Dependencies: runtime/nodejs-24, text/ripgrep, shell/bash,
+    service/security/kerberos-5, system/library/security/gss,
+    gcc-14-runtime, g++-14-runtime, system/library(/math), SUNWcs,
+    shell/ksh93 (osnet at least 0.5.11-2026.0.0.23395).
+  - Firefox is not a package dependency, since the server also serves
+    remote clients without one.
+
+## Track B started 2026-11-14 afternoon: goal Chromium browser with WebRTC
+
+The user: "you do the shit!", then "i want the chromium browser with webrtc
+for OI!". The goal is now a Chromium browser (WebRTC for Teams/Meet) on OI
+first; Electron and desktop VSCodium come after it, on the same Chromium
+work. These are Phase 0 and Phase 1 of Track B below.
+
+**Versions (checked 2026-11-14):**
+- Electron 43.8.6 = Chromium 150.0.7871.250 (Node v24.22.1). Google
+  publishes no tarball for .250. The newest official one on that branch is
+  **150.0.7871.186** (5.83 GB, chromium-browser-official). It has the same
+  CLANG_REVISION (llvmorg-23-init-10931-g20b6ec66, sub 11) and
+  RUST_REVISION (4c4205163abc…, sub 5) as .250, so the browser work carries
+  over to Electron 43.
+- GN git_revision 3357c4f51b1a9e676378c695dd9c7e9911c35ee6; ninja 1.12.1
+  (OI has 1.13.2). libc++ 5abc7f8, libc++abi 8f11bb1, libunwind d6c7a21:
+  all in the tarball (use_custom_libcxx).
+- hipster has **developer/clang-23 23.1.5** (clang, llvm-ar/nm/objcopy).
+  It ships **no lld, no compiler-rt, no libc++**. Python: runtime/python-313
+  and -314 exist (the VM has 3.9 installed). Rust: rustc 1.99.0 stable is
+  installed; Chromium pins a nightly, so RUSTC_BOOTSTRAP=1 as FreeBSD does.
+
+**Disk:** the X7-2 host's / has 36 GB free (86 %), and the VM's VDI is at
+183 of 204.8 GB. On the user's word, the VM was cleaned up (Blender, fs-uae,
+ioquake3 and RTCW worktrees and packages), so rpool now has 62.4 GB free.
+Budget: tarball 5.8 GB (deleted once unpacked), source about 28 GB, lld
+build about 3 GB, out/ about 20–25 GB with symbol_level=0. That fits, but
+only one Chromium tree at a time. The host's FS-UAE HDFs (AMIGA_UNIX.hdf
+etc., 3 GB) are left alone and are the user's decision.
+
+**Phase 0 order (each step finalized before its long build):**
+1. Install developer/clang-23 and runtime/python-313 from hipster (logged
+   below).
+2. lld 23.1.5 from llvm-project-23.1.5.src (standalone against clang-23's
+   LLVM cmake, as in the 21.1.8 spike). Fix the illumos TLS local-exec
+   offset (the illumos ld.so.1 rounds the TLS block to its alignment;
+   lld 21 gave %fs:-4 where illumos ld gives -0x10). Test hello, C++
+   exceptions with --eh-frame-hdr, thread_local, and a shared library,
+   linked by lld and run on OI. Package later as developer/lld-23 (or add
+   it to clang-23's component).
+3. GN at 3357c4f, from source (gn's gen.py knows the solaris host).
+4. Chromium 150.0.7871.186: unpack and delete the tarball. Patch base:
+   FreeBSD devel/electron43's Chromium patches (same Chromium 150, BSD
+   layout) plus illumos arms. Build `//build/config` with `target_os`
+   linux plus `is_illumos` (the FreeBSD is_bsd approach: illumos takes the
+   Linux/POSIX paths, with exclusions), use_custom_libcxx (Chromium's own
+   libc++ with illumos fixes), use_lld, use_sysroot=false, clang_base_path
+   /usr/clang/23, symbol_level=0, is_official_build=false.
+5. Milestone: `base_unittests` builds and runs on OI. Measure time, peak
+   RAM and disk, then extrapolate to `chrome`. The user decides go/no-go on
+   Phase 1 with those numbers.
+
+WebRTC needs, for Phase 1: PulseAudio (OI has it) or ALSA (none on OI), so
+`use_pulseaudio=true`, `use_alsa=false`. Camera: V4L2 has no illumos
+equivalent, so WebRTC runs without a camera at first (mic, speakers, screen
+share through X11). OpenH264/ffmpeg are bundled
+(`proprietary_codecs`/`ffmpeg_branding="Chrome"` for H.264 in Teams).
+
 ## Status 2026-11-14 (day): A1 packaged, A2 works
 
 **A2 reached (14:15).** VSCodium 1.143.17232 (Linux, on the P52, in a private
