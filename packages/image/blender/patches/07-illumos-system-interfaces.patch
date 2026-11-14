@@ -1,0 +1,71 @@
+illumos (Solaris) system interfaces in blenlib and blenloader.
+
+- storage.cc: free disk space with statvfs(), as on the BSDs and Haiku.
+- fileops_c.cc: illumos has no d_type in struct dirent; use lstat() as
+  for Haiku.
+- BLI_mmap.cc: value-initialise struct sigaction ({}): its first member
+  is an int on illumos, so {{nullptr}} does not compile.
+- readfile.hh: do not poison off_t on illumos: its system headers declare
+  functions with off_t itself (glibc uses __off_t), so every later system
+  header failed. Linux builds still enforce the rule for Blender code.
+
+Upstream: https://projects.blender.org/blender/blender (to be submitted).
+
+diff --git a/source/blender/blenlib/intern/BLI_mmap.cc b/source/blender/blenlib/intern/BLI_mmap.cc
+index d7630e3..97bb665 100644
+--- a/source/blender/blenlib/intern/BLI_mmap.cc
++++ b/source/blender/blenlib/intern/BLI_mmap.cc
+@@ -333,7 +333,7 @@ static bool ensure_mmap_initialized()
+ 
+   std::unique_lock lock(mmap_mutex);
+   if (!initialized) {
+-    struct sigaction newact = {{nullptr}}, oldact = {{nullptr}};
++    struct sigaction newact = {}, oldact = {};
+ 
+     newact.sa_sigaction = sigbus_handler;
+     newact.sa_flags = SA_SIGINFO;
+diff --git a/source/blender/blenlib/intern/fileops_c.cc b/source/blender/blenlib/intern/fileops_c.cc
+index bc7af45..57784ac 100644
+--- a/source/blender/blenlib/intern/fileops_c.cc
++++ b/source/blender/blenlib/intern/fileops_c.cc
+@@ -1059,7 +1059,8 @@ static int recursive_operation_impl(StrBuf *src_buf,
+ 
+       bool is_dir;
+ 
+-#  ifdef __HAIKU__
++#  if defined(__HAIKU__) || defined(__sun)
++      /* No `d_type` in `struct dirent`. */
+       {
+         struct stat st_dir;
+         lstat(src_buf->str, &st_dir);
+diff --git a/source/blender/blenlib/intern/storage.cc b/source/blender/blenlib/intern/storage.cc
+index 13c4e1b..843f097 100644
+--- a/source/blender/blenlib/intern/storage.cc
++++ b/source/blender/blenlib/intern/storage.cc
+@@ -14,7 +14,8 @@
+ 
+ #include <sys/stat.h>
+ 
+-#if defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__) || defined(__HAIKU__)
++#if defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__) || \
++    defined(__HAIKU__) || defined(__sun)
+ /* Other modern unix OS's should probably use this also. */
+ #  include <sys/statvfs.h>
+ #  define USE_STATFS_STATVFS
+diff --git a/source/blender/blenloader/intern/readfile.hh b/source/blender/blenloader/intern/readfile.hh
+index 03c0d47..5e1a174 100644
+--- a/source/blender/blenloader/intern/readfile.hh
++++ b/source/blender/blenloader/intern/readfile.hh
+@@ -68,8 +68,10 @@ enum eFileDataFlag {
+ };
+ ENUM_OPERATORS(eFileDataFlag)
+ 
+-/* Disallow since it's 32bit on ms-windows. */
+-#ifdef __GNUC__
++/* Disallow since it's 32bit on ms-windows.
++ * Not on illumos/Solaris: their system headers declare functions with `off_t`
++ * itself (glibc uses `__off_t`), so no system header could follow. */
++#if defined(__GNUC__) && !defined(__sun)
+ #  pragma GCC poison off_t
+ #endif
+ 

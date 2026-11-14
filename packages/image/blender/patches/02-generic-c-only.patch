@@ -1,0 +1,88 @@
+Use the C11 _Generic type checks only when compiling C.
+
+GCC for Solaris/illumos defines __STDC_VERSION__ (201112L) also in C++
+mode, so the C11 branches with _Generic were taken in .cc files and
+failed to compile. Add !defined(__cplusplus); C++ gets the same
+branches as on Linux.
+
+Upstream: https://projects.blender.org/blender/blender (to be submitted).
+
+diff --git a/source/blender/blenlib/BLI_compiler_typecheck.h b/source/blender/blenlib/BLI_compiler_typecheck.h
+index 6660bb6..1f70f62 100644
+--- a/source/blender/blenlib/BLI_compiler_typecheck.h
++++ b/source/blender/blenlib/BLI_compiler_typecheck.h
+@@ -52,7 +52,7 @@
+ #endif
+ 
+ /* can be used in simple macros */
+-#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L)
++#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L) && !defined(__cplusplus)
+ #  define CHECK_TYPE_INLINE(val, type) \
+     (void)((void)(((type)0) != (0 ? (val) : ((type)0))), _Generic((val), type: 0, const type: 0))
+ /* NOTE: The NONCONST version is needed for scalar types on CLANG, to avoid warnings. */
+@@ -85,7 +85,7 @@
+  *     print("    ((void)_Generic((v), %s))" % (": 0, ".join(args) + ": 0"))
+  * \endcode
+  */
+-#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L)
++#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L) && !defined(__cplusplus)
+ /* Over wrapped args. */
+ /* clang-format off */
+ #define _VA_CHECK_TYPE_ANY2(v, a0) \
+diff --git a/source/blender/bmesh/bmesh_class.hh b/source/blender/bmesh/bmesh_class.hh
+index 3bfbe1e..8a2caed 100644
+--- a/source/blender/bmesh/bmesh_class.hh
++++ b/source/blender/bmesh/bmesh_class.hh
+@@ -593,7 +593,7 @@ using BMLoopPairFilterFunc = bool (*)(const BMLoop *, const BMLoop *, void *user
+ #define BM_ELEM_CD_GET_BOOL(ele, offset) \
+   (BLI_assert(offset != -1), *((bool *)((char *)(ele)->head.data + (offset))))
+ 
+-#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L)
++#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L) && !defined(__cplusplus)
+ #  define BM_ELEM_CD_GET_BOOL_P(ele, offset) \
+     (BLI_assert(offset != -1), \
+      _Generic(ele, \
+@@ -606,7 +606,7 @@ using BMLoopPairFilterFunc = bool (*)(const BMLoop *, const BMLoop *, void *user
+     (BLI_assert(offset != -1), (bool *)((char *)(ele)->head.data + (offset)))
+ #endif
+ 
+-#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L)
++#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L) && !defined(__cplusplus)
+ #  define BM_ELEM_CD_GET_VOID_P(ele, offset) \
+     (BLI_assert(offset != -1), \
+      _Generic(ele, \
+@@ -630,7 +630,7 @@ using BMLoopPairFilterFunc = bool (*)(const BMLoop *, const BMLoop *, void *user
+ #define BM_ELEM_CD_GET_FLOAT(ele, offset) \
+   (BLI_assert(offset != -1), *((float *)((char *)(ele)->head.data + (offset))))
+ 
+-#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L)
++#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L) && !defined(__cplusplus)
+ 
+ #  define BM_ELEM_CD_GET_FLOAT_P(ele, offset) \
+     (BLI_assert(offset != -1), \
+diff --git a/source/blender/gpu/GPU_matrix.hh b/source/blender/gpu/GPU_matrix.hh
+index b893bf8..a3a94bf 100644
+--- a/source/blender/gpu/GPU_matrix.hh
++++ b/source/blender/gpu/GPU_matrix.hh
+@@ -177,7 +177,7 @@ int GPU_matrix_stack_level_get_projection();
+ 
+ #ifndef SUPPRESS_GENERIC_MATRIX_API
+ 
+-#  if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L)
++#  if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L) && !defined(__cplusplus)
+ #    define _GPU_MAT3_CONST_CAST(x) \
+       (_Generic((x), \
+            void *: (const float (*)[3])(x), \
+diff --git a/source/blender/makesrna/intern/rna_internal.hh b/source/blender/makesrna/intern/rna_internal.hh
+index 56efeca..742960f 100644
+--- a/source/blender/makesrna/intern/rna_internal.hh
++++ b/source/blender/makesrna/intern/rna_internal.hh
+@@ -699,7 +699,7 @@ BlenderRNA rna_blender_rna_create();
+ #endif
+ 
+ /* C11 for compile time range checks */
+-#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L)
++#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L) && !defined(__cplusplus)
+ #  define USE_RNA_RANGE_CHECK
+ #  define TYPEOF_MAX(x) \
+     _Generic((x), \

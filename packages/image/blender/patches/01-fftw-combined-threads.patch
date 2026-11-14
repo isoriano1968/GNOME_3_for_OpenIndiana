@@ -1,0 +1,29 @@
+FindFftw3: accept FFTW built with --with-combined-threads.
+
+Such an FFTW (as on OpenIndiana) has fftwf_init_threads() in libfftw3f
+itself and installs no libfftw3f_threads; use libfftw3f for the threads
+library when it has the symbol.
+
+Upstream: https://projects.blender.org/blender/blender (to be submitted).
+
+diff --git a/build_files/cmake/Modules/FindFftw3.cmake b/build_files/cmake/Modules/FindFftw3.cmake
+index 34e289e..be011a2 100644
+--- a/build_files/cmake/Modules/FindFftw3.cmake
++++ b/build_files/cmake/Modules/FindFftw3.cmake
+@@ -66,6 +66,16 @@ find_library(FFTW3_LIBRARY_D
+     lib64 lib
+ )
+ 
++# FFTW configured with --with-combined-threads (e.g. on OpenIndiana) has the
++# threads API in libfftw3f itself and installs no libfftw3f_threads.
++if(NOT FFTW3_LIBRARY_THREADS_F AND FFTW3_LIBRARY_F)
++  include(CheckLibraryExists)
++  check_library_exists(${FFTW3_LIBRARY_F} fftwf_init_threads "" FFTW3_F_COMBINED_THREADS)
++  if(FFTW3_F_COMBINED_THREADS)
++    set(FFTW3_LIBRARY_THREADS_F ${FFTW3_LIBRARY_F})
++  endif()
++endif()
++
+ # handle the QUIETLY and REQUIRED arguments and set FFTW3_FOUND to TRUE if
+ # all listed variables are TRUE
+ include(FindPackageHandleStandardArgs)

@@ -1,0 +1,79 @@
+Portability fixes for illumos (Solaris).
+
+- alloca(): <stdlib.h>/<cstdlib> do not declare it on illumos; include
+  <alloca.h> there (BLI_alloca.h, curve_fit_nd).
+- Cycles system_console_width(): struct winsize and TIOCGWINSZ come from
+  <sys/termios.h> on illumos.
+
+Upstream: https://projects.blender.org/blender/blender (to be submitted).
+
+diff --git a/extern/curve_fit_nd/intern/curve_fit_corners_detect.c b/extern/curve_fit_nd/intern/curve_fit_corners_detect.c
+index a5bb091..e42980b 100644
+--- a/extern/curve_fit_nd/intern/curve_fit_corners_detect.c
++++ b/extern/curve_fit_nd/intern/curve_fit_corners_detect.c
+@@ -36,6 +36,9 @@
+ 
+ #include <string.h>
+ #include <stdlib.h>
++#ifdef __sun
++#  include <alloca.h> /* stdlib.h does not declare alloca() on illumos/Solaris. */
++#endif
+ 
+ #include "../curve_fit_nd.h"
+ 
+diff --git a/extern/curve_fit_nd/intern/curve_fit_cubic.c b/extern/curve_fit_nd/intern/curve_fit_cubic.c
+index 0cd7eb9..dd58d54 100644
+--- a/extern/curve_fit_nd/intern/curve_fit_cubic.c
++++ b/extern/curve_fit_nd/intern/curve_fit_cubic.c
+@@ -42,6 +42,9 @@
+ 
+ #include <string.h>
+ #include <stdlib.h>
++#ifdef __sun
++#  include <alloca.h> /* stdlib.h does not declare alloca() on illumos/Solaris. */
++#endif
+ 
+ #include "../curve_fit_nd.h"
+ 
+diff --git a/extern/curve_fit_nd/intern/curve_fit_cubic_refit.c b/extern/curve_fit_nd/intern/curve_fit_cubic_refit.c
+index 989ef00..9ada053 100644
+--- a/extern/curve_fit_nd/intern/curve_fit_cubic_refit.c
++++ b/extern/curve_fit_nd/intern/curve_fit_cubic_refit.c
+@@ -55,6 +55,9 @@
+ 
+ #include <string.h>
+ #include <stdlib.h>
++#ifdef __sun
++#  include <alloca.h> /* stdlib.h does not declare alloca() on illumos/Solaris. */
++#endif
+ 
+ typedef unsigned int uint;
+ 
+diff --git a/intern/cycles/util/system.cpp b/intern/cycles/util/system.cpp
+index 9d7a0e8..b2eb686 100644
+--- a/intern/cycles/util/system.cpp
++++ b/intern/cycles/util/system.cpp
+@@ -26,6 +26,9 @@
+ #  include <cstdint>
+ #  include <sys/ioctl.h>
+ #  include <sys/resource.h>
++#  ifdef __sun
++#    include <sys/termios.h> /* struct winsize, TIOCGWINSZ */
++#  endif
+ #  include <unistd.h>
+ #endif
+ 
+diff --git a/source/blender/blenlib/BLI_alloca.h b/source/blender/blenlib/BLI_alloca.h
+index 4370f41..0101324 100644
+--- a/source/blender/blenlib/BLI_alloca.h
++++ b/source/blender/blenlib/BLI_alloca.h
+@@ -13,6 +13,9 @@
+ /* BLI_array_alloca / alloca */
+ 
+ #include <cstdlib>
++#ifdef __sun
++#  include <alloca.h> /* cstdlib does not declare alloca() on illumos/Solaris. */
++#endif
+ #include <type_traits> /* IWYU pragma: keep */
+ 
+ #define BLI_array_alloca(arr, realsize) \

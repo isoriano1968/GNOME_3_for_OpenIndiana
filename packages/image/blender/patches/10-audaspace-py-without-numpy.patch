@@ -1,0 +1,28 @@
+Link audaspace-py only when the bundled audaspace builds it.
+
+extern/audaspace builds its Python binding (audaspace-py) only with NumPy
+(blender_config.cmake sets NUMPY_FOUND to WITH_PYTHON_NUMPY), but the
+dependency target always linked audaspace-py; without NumPy that is no
+target and becomes -laudaspace-py, so linking blender failed.
+Not illumos specific: any build with WITH_PYTHON_NUMPY=OFF.
+
+Upstream: https://projects.blender.org/blender/blender (to be submitted).
+
+diff --git a/build_files/cmake/platform/dependency_targets.cmake b/build_files/cmake/platform/dependency_targets.cmake
+index f711326..a3da5c1 100644
+--- a/build_files/cmake/platform/dependency_targets.cmake
++++ b/build_files/cmake/platform/dependency_targets.cmake
+@@ -427,7 +427,12 @@ if(WITH_AUDASPACE)
+   if(WITH_SYSTEM_AUDASPACE)
+     target_link_libraries(bf_deps_optional_audaspace INTERFACE ${AUDASPACE_LIBRARIES} ${AUDASPACE_PY_LIBRARIES})
+   else()
+-    target_link_libraries(bf_deps_optional_audaspace INTERFACE audaspace audaspace-py)
++    target_link_libraries(bf_deps_optional_audaspace INTERFACE audaspace)
++    # The bundled audaspace builds its Python binding only with NumPy
++    # (extern/audaspace/blender_config.cmake: NUMPY_FOUND = WITH_PYTHON_NUMPY).
++    if(WITH_PYTHON_NUMPY)
++      target_link_libraries(bf_deps_optional_audaspace INTERFACE audaspace-py)
++    endif()
+   endif()
+ endif()
+ 

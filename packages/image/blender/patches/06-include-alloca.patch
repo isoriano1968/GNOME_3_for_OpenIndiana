@@ -1,0 +1,199 @@
+Include BLI_alloca.h (or <alloca.h>) where alloca() is used.
+
+glibc, macOS and the BSDs declare alloca() in <stdlib.h>, so these files
+built without saying where it comes from. illumos declares it only in
+<alloca.h>. The .cc files now include Blender's BLI_alloca.h (which
+includes <alloca.h> on illumos, patch 04); the three headers that use
+alloca() in macros include <alloca.h> on illumos.
+
+Upstream: https://projects.blender.org/blender/blender (to be submitted).
+
+diff --git a/source/blender/animrig/intern/action.cc b/source/blender/animrig/intern/action.cc
+index 2675adc..d62b5a3 100644
+--- a/source/blender/animrig/intern/action.cc
++++ b/source/blender/animrig/intern/action.cc
+@@ -11,6 +11,7 @@
+ #include "DNA_array_utils.hh"
+ #include "DNA_scene_types.h"
+ 
++#include "BLI_alloca.h"
+ #include "BLI_listbase.h"
+ #include "BLI_map.hh"
+ #include "BLI_math_base.h"
+diff --git a/source/blender/blenkernel/intern/anim_sys.cc b/source/blender/blenkernel/intern/anim_sys.cc
+index 6b906cc..71ed532 100644
+--- a/source/blender/blenkernel/intern/anim_sys.cc
++++ b/source/blender/blenkernel/intern/anim_sys.cc
+@@ -14,6 +14,7 @@
+ 
+ #include "MEM_guardedalloc.h"
+ 
++#include "BLI_alloca.h"
+ #include "BLI_bit_vector.hh"
+ #include "BLI_listbase.h"
+ #include "BLI_listbase_wrapper.hh"
+diff --git a/source/blender/blenkernel/intern/curve_bevel.cc b/source/blender/blenkernel/intern/curve_bevel.cc
+index 9ec4d34..8f057f5 100644
+--- a/source/blender/blenkernel/intern/curve_bevel.cc
++++ b/source/blender/blenkernel/intern/curve_bevel.cc
+@@ -11,6 +11,7 @@
+ 
+ #include <cstring>
+ 
++#include "BLI_alloca.h"
+ #include "BLI_listbase.h"
+ #include "BLI_math_base.h" /* Needed with MSVC for M_PI & M_PI_2. */
+ 
+diff --git a/source/blender/blenkernel/intern/customdata.cc b/source/blender/blenkernel/intern/customdata.cc
+index 2146a0a..ac11ba7 100644
+--- a/source/blender/blenkernel/intern/customdata.cc
++++ b/source/blender/blenkernel/intern/customdata.cc
+@@ -23,6 +23,7 @@
+ #include "DNA_modifier_enums.h"
+ #include "DNA_userdef_types.h"
+ 
++#include "BLI_alloca.h"
+ #include "BLI_bit_vector.hh"
+ #include "BLI_bitmap.h"
+ #include "BLI_index_range.hh"
+diff --git a/source/blender/blenkernel/intern/fcurve.cc b/source/blender/blenkernel/intern/fcurve.cc
+index 5f4ce13..717440c 100644
+--- a/source/blender/blenkernel/intern/fcurve.cc
++++ b/source/blender/blenkernel/intern/fcurve.cc
+@@ -20,6 +20,7 @@
+ #include "DNA_anim_types.h"
+ #include "DNA_curve_types.h"
+ 
++#include "BLI_alloca.h"
+ #include "BLI_easing.h"
+ #include "BLI_ghash.h"
+ #include "BLI_listbase.h"
+diff --git a/source/blender/blenkernel/intern/lib_id.cc b/source/blender/blenkernel/intern/lib_id.cc
+index 7a4a94a..083fccd 100644
+--- a/source/blender/blenkernel/intern/lib_id.cc
++++ b/source/blender/blenkernel/intern/lib_id.cc
+@@ -29,6 +29,7 @@
+ #include "DNA_node_types.h"
+ #include "DNA_workspace_types.h"
+ 
++#include "BLI_alloca.h"
+ #include "BLI_listbase.h"
+ #include "BLI_utildefines.h"
+ 
+diff --git a/source/blender/blenlib/BLI_bitmap.h b/source/blender/blenlib/BLI_bitmap.h
+index 988e936..7e4e77f 100644
+--- a/source/blender/blenlib/BLI_bitmap.h
++++ b/source/blender/blenlib/BLI_bitmap.h
+@@ -10,6 +10,10 @@
+ 
+ #include "BLI_utildefines.h"
+ 
++#ifdef __sun
++#  include <alloca.h> /* alloca() used by the macros below */
++#endif
++
+ namespace blender {
+ 
+ typedef unsigned int BLI_bitmap;
+diff --git a/source/blender/blenlib/BLI_linklist.h b/source/blender/blenlib/BLI_linklist.h
+index 9b0ac42..dbf824a 100644
+--- a/source/blender/blenlib/BLI_linklist.h
++++ b/source/blender/blenlib/BLI_linklist.h
+@@ -10,6 +10,10 @@
+ 
+ #include "BLI_compiler_attrs.h"
+ 
++#ifdef __sun
++#  include <alloca.h> /* alloca() used by the macros below */
++#endif
++
+ namespace blender {
+ 
+ struct BLI_mempool;
+diff --git a/source/blender/blenlib/BLI_linklist_stack.h b/source/blender/blenlib/BLI_linklist_stack.h
+index 7fc7c67..901f38d 100644
+--- a/source/blender/blenlib/BLI_linklist_stack.h
++++ b/source/blender/blenlib/BLI_linklist_stack.h
+@@ -67,6 +67,10 @@
+ #include "BLI_linklist.h"
+ #include "BLI_mempool.h"
+ 
++#ifdef __sun
++#  include <alloca.h> /* alloca() used by the macros below */
++#endif
++
+ /** \} */
+ 
+ /* -------------------------------------------------------------------- */
+diff --git a/source/blender/blenlib/intern/string_utils.cc b/source/blender/blenlib/intern/string_utils.cc
+index 94fdcbe..dbd238e 100644
+--- a/source/blender/blenlib/intern/string_utils.cc
++++ b/source/blender/blenlib/intern/string_utils.cc
+@@ -16,6 +16,7 @@
+ 
+ #include "MEM_guardedalloc.h"
+ 
++#include "BLI_alloca.h"
+ #include "BLI_array.hh"
+ #include "BLI_listbase.h"
+ #include "BLI_string.h"
+diff --git a/source/blender/blenlib/intern/task_iterator.cc b/source/blender/blenlib/intern/task_iterator.cc
+index a2c3310..7afbd59 100644
+--- a/source/blender/blenlib/intern/task_iterator.cc
++++ b/source/blender/blenlib/intern/task_iterator.cc
+@@ -12,6 +12,7 @@
+ 
+ #include "MEM_guardedalloc.h"
+ 
++#include "BLI_alloca.h"
+ #include "BLI_mempool.h"
+ #include "BLI_mempool_private.h"
+ #include "BLI_task.h"
+diff --git a/source/blender/bmesh/intern/bmesh_interp.cc b/source/blender/bmesh/intern/bmesh_interp.cc
+index b513b71..1a07685 100644
+--- a/source/blender/bmesh/intern/bmesh_interp.cc
++++ b/source/blender/bmesh/intern/bmesh_interp.cc
+@@ -14,6 +14,7 @@
+ 
+ #include "DNA_meshdata_types.h"
+ 
++#include "BLI_alloca.h"
+ #include "BLI_array.hh"
+ #include "BLI_linklist.h"
+ #include "BLI_math_geom.h"
+diff --git a/source/blender/bmesh/operators/bmo_utils.cc b/source/blender/bmesh/operators/bmo_utils.cc
+index 6acd2b0..bf638e3 100644
+--- a/source/blender/bmesh/operators/bmo_utils.cc
++++ b/source/blender/bmesh/operators/bmo_utils.cc
+@@ -14,6 +14,7 @@
+ #include "DNA_mesh_types.h"
+ #include "DNA_meshdata_types.h"
+ 
++#include "BLI_alloca.h"
+ #include "BLI_array.hh"
+ #include "BLI_math_matrix.h"
+ #include "BLI_math_vector.h"
+diff --git a/source/blender/editors/armature/armature_naming.cc b/source/blender/editors/armature/armature_naming.cc
+index 0d7e161..6756773 100644
+--- a/source/blender/editors/armature/armature_naming.cc
++++ b/source/blender/editors/armature/armature_naming.cc
+@@ -16,6 +16,7 @@
+ #include "DNA_constraint_types.h"
+ #include "DNA_object_types.h"
+ 
++#include "BLI_alloca.h"
+ #include "BLI_ghash.h"
+ #include "BLI_listbase_wrapper.hh"
+ #include "BLI_string.h"
+diff --git a/source/blender/makesdna/intern/dna_genfile.cc b/source/blender/makesdna/intern/dna_genfile.cc
+index bfab280..558d86a 100644
+--- a/source/blender/makesdna/intern/dna_genfile.cc
++++ b/source/blender/makesdna/intern/dna_genfile.cc
+@@ -23,6 +23,7 @@
+ 
+ #include "MEM_guardedalloc.h"
+ 
++#include "BLI_alloca.h"
+ #include "BLI_ghash.h"
+ #include "BLI_index_range.hh"
+ #include "BLI_math_matrix_types.hh"

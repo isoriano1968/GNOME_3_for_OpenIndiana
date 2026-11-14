@@ -1,0 +1,26 @@
+diff --git a/components/python/requests/pkg5 b/components/python/requests/pkg5
+index 9bdb9ec5..f460ab68 100644
+--- a/components/python/requests/pkg5
++++ b/components/python/requests/pkg5
+@@ -1,14 +1,21 @@
+ {
+     "dependencies": [
++        "library/python/certifi-314",
+         "library/python/certifi-39",
++        "library/python/charset-normalizer-314",
+         "library/python/charset-normalizer-39",
++        "library/python/idna-314",
+         "library/python/idna-39",
++        "library/python/setuptools-314",
+         "library/python/setuptools-39",
++        "library/python/urllib3-314",
+         "library/python/urllib3-39",
++        "runtime/python-314",
+         "runtime/python-39"
+     ],
+     "fmris": [
+         "library/python/requests",
++        "library/python/requests-314",
+         "library/python/requests-39"
+     ],
+     "name": "requests"

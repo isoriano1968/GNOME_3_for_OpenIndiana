@@ -1,0 +1,117 @@
+#
+# This file and its contents are supplied under the terms of the
+# Common Development and Distribution License ("CDDL"), version 1.0.
+# You may only use this file in accordance with the terms of version
+# 1.0 of the CDDL.
+#
+# A full copy of the text of the CDDL should have accompanied this
+# source.  A copy of the CDDL is also available via the Internet at
+# http://www.illumos.org/license/CDDL.
+#
+
+#
+# Copyright 2026 Ignacio Soriano
+#
+
+set name=pkg.fmri value=pkg:/$(COMPONENT_FMRI)@$(IPS_COMPONENT_VERSION),$(BUILD_VERSION)
+set name=pkg.human-version value=$(HUMAN_VERSION)
+set name=pkg.summary value="$(COMPONENT_SUMMARY)"
+set name=info.classification value="$(COMPONENT_CLASSIFICATION)"
+set name=info.upstream-url value=$(COMPONENT_PROJECT_URL)
+set name=info.source-url value=$(COMPONENT_ARCHIVE_URL)
+set name=org.opensolaris.consolidation value=$(CONSOLIDATION)
+
+license $(COMPONENT_LICENSE_FILE) license='$(COMPONENT_LICENSE)'
+
+file path=usr/bin/iconvert
+file path=usr/bin/idiff
+file path=usr/bin/igrep
+file path=usr/bin/iinfo
+file path=usr/bin/maketx
+file path=usr/bin/oiiotool
+file path=usr/bin/testtex
+file path=usr/include/OpenImageIO/Imath.h
+file path=usr/include/OpenImageIO/argparse.h
+file path=usr/include/OpenImageIO/atomic.h
+file path=usr/include/OpenImageIO/attrdelegate.h
+file path=usr/include/OpenImageIO/benchmark.h
+file path=usr/include/OpenImageIO/bit.h
+file path=usr/include/OpenImageIO/color.h
+file path=usr/include/OpenImageIO/dassert.h
+file path=usr/include/OpenImageIO/deepdata.h
+file path=usr/include/OpenImageIO/detail/farmhash.h
+file path=usr/include/OpenImageIO/detail/fmt.h
+file path=usr/include/OpenImageIO/detail/fmt/base.h
+file path=usr/include/OpenImageIO/detail/fmt/chrono.h
+file path=usr/include/OpenImageIO/detail/fmt/core.h
+file path=usr/include/OpenImageIO/detail/fmt/format-inl.h
+file path=usr/include/OpenImageIO/detail/fmt/format.h
+file path=usr/include/OpenImageIO/detail/fmt/ostream.h
+file path=usr/include/OpenImageIO/detail/fmt/printf.h
+file path=usr/include/OpenImageIO/detail/fmt/std.h
+file path=usr/include/OpenImageIO/errorhandler.h
+file path=usr/include/OpenImageIO/export.h
+file path=usr/include/OpenImageIO/filesystem.h
+file path=usr/include/OpenImageIO/filter.h
+file path=usr/include/OpenImageIO/fmath.h
+file path=usr/include/OpenImageIO/fstream_mingw.h
+file path=usr/include/OpenImageIO/function_view.h
+file path=usr/include/OpenImageIO/half.h
+file path=usr/include/OpenImageIO/hash.h
+file path=usr/include/OpenImageIO/image_span.h
+file path=usr/include/OpenImageIO/image_view.h
+file path=usr/include/OpenImageIO/imagebuf.h
+file path=usr/include/OpenImageIO/imagebufalgo.h
+file path=usr/include/OpenImageIO/imagebufalgo_opencv.h
+file path=usr/include/OpenImageIO/imagebufalgo_util.h
+file path=usr/include/OpenImageIO/imagecache.h
+file path=usr/include/OpenImageIO/imageio.h
+file path=usr/include/OpenImageIO/memory.h
+file path=usr/include/OpenImageIO/nsversions.h
+file path=usr/include/OpenImageIO/oiioversion.h
+file path=usr/include/OpenImageIO/optparser.h
+file path=usr/include/OpenImageIO/parallel.h
+file path=usr/include/OpenImageIO/paramlist.h
+file path=usr/include/OpenImageIO/platform.h
+file path=usr/include/OpenImageIO/plugin.h
+file path=usr/include/OpenImageIO/refcnt.h
+file path=usr/include/OpenImageIO/simd.h
+file path=usr/include/OpenImageIO/span.h
+file path=usr/include/OpenImageIO/span_util.h
+file path=usr/include/OpenImageIO/strided_ptr.h
+file path=usr/include/OpenImageIO/string_view.h
+file path=usr/include/OpenImageIO/strongparam.h
+file path=usr/include/OpenImageIO/strutil.h
+file path=usr/include/OpenImageIO/sysutil.h
+file path=usr/include/OpenImageIO/texture.h
+file path=usr/include/OpenImageIO/thread.h
+file path=usr/include/OpenImageIO/tiffutils.h
+file path=usr/include/OpenImageIO/timer.h
+file path=usr/include/OpenImageIO/type_traits.h
+file path=usr/include/OpenImageIO/typedesc.h
+file path=usr/include/OpenImageIO/unittest.h
+file path=usr/include/OpenImageIO/unordered_map_concurrent.h
+file path=usr/include/OpenImageIO/ustring.h
+file path=usr/include/OpenImageIO/vecparam.h
+file path=usr/include/OpenImageIO/version.h
+file path=usr/lib/$(MACH64)/cmake/OpenImageIO/OpenImageIOConfig.cmake
+file path=usr/lib/$(MACH64)/cmake/OpenImageIO/OpenImageIOConfigVersion.cmake
+file path=usr/lib/$(MACH64)/cmake/OpenImageIO/OpenImageIOTargets-release.cmake
+file path=usr/lib/$(MACH64)/cmake/OpenImageIO/OpenImageIOTargets.cmake
+link path=usr/lib/$(MACH64)/libOpenImageIO.so target=libOpenImageIO.so.3.1
+link path=usr/lib/$(MACH64)/libOpenImageIO.so.3.1 \
+    target=libOpenImageIO.so.3.1.13
+file path=usr/lib/$(MACH64)/libOpenImageIO.so.3.1.13
+link path=usr/lib/$(MACH64)/libOpenImageIO_Util.so \
+    target=libOpenImageIO_Util.so.3.1
+link path=usr/lib/$(MACH64)/libOpenImageIO_Util.so.3.1 \
+    target=libOpenImageIO_Util.so.3.1.13
+file path=usr/lib/$(MACH64)/libOpenImageIO_Util.so.3.1.13
+file path=usr/lib/$(MACH64)/pkgconfig/OpenImageIO.pc
+file path=usr/share/fonts/OpenImageIO/DroidSans-Bold.ttf
+file path=usr/share/fonts/OpenImageIO/DroidSans.ttf
+file path=usr/share/fonts/OpenImageIO/DroidSansMono.ttf
+file path=usr/share/fonts/OpenImageIO/DroidSerif-Bold.ttf
+file path=usr/share/fonts/OpenImageIO/DroidSerif-BoldItalic.ttf
+file path=usr/share/fonts/OpenImageIO/DroidSerif-Italic.ttf
+file path=usr/share/fonts/OpenImageIO/DroidSerif.ttf

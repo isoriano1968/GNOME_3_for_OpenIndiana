@@ -1,0 +1,26 @@
+No -export-dynamic for Python on illumos (Solaris).
+
+The illumos link editor does not know -export-dynamic (it reads it as
+-e xport-dynamic, an entry point) and does not need it: an executable's
+global symbols are visible to the modules it loads (Python's own
+LINKFORSHARED is empty on illumos).
+
+Upstream: https://projects.blender.org/blender/blender (to be submitted).
+
+diff --git a/build_files/cmake/Modules/FindPythonLibsUnix.cmake b/build_files/cmake/Modules/FindPythonLibsUnix.cmake
+index 3c01d25..e5e9987 100644
+--- a/build_files/cmake/Modules/FindPythonLibsUnix.cmake
++++ b/build_files/cmake/Modules/FindPythonLibsUnix.cmake
+@@ -48,6 +48,12 @@ if(APPLE)
+   else()
+     set(PYTHON_LINKFLAGS "")
+   endif()
++elseif(CMAKE_SYSTEM_NAME STREQUAL "SunOS")
++  # The illumos/Solaris link editor exports an executable's global symbols to
++  # the modules it loads anyway (Python's own LINKFORSHARED is empty there);
++  # it does not know -export-dynamic (it reads it as -e xport-dynamic).
++  set(PYTHON_LINKFLAGS "" CACHE STRING "Linker flags for python")
++  mark_as_advanced(PYTHON_LINKFLAGS)
+ else()
+   # See: http://docs.python.org/extending/embedding.html#linking-requirements
+   set(PYTHON_LINKFLAGS "-Xlinker -export-dynamic" CACHE STRING "Linker flags for python")

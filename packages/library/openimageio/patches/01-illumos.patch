@@ -1,0 +1,175 @@
+Build OpenImageIO on illumos (Solaris).
+
+- strutil: illumos has tolower_l but no strcasecmp_l/strncasecmp_l; use
+  the NetBSD loops with the C locale.
+- sysutil: memory_used from /proc/self/psinfo, physical_memory from
+  sysconf, this_program_path from /proc/self/path/a.out, terminal size via
+  TIOCGWINSZ, put_in_background with daemon(3C).
+- The illumos link editor has no --exclude-libs: not on SunOS.
+
+Upstream: https://github.com/AcademySoftwareFoundation/OpenImageIO
+(to be submitted).
+
+diff --git a/src/cmake/pythonutils.cmake b/src/cmake/pythonutils.cmake
+index efab6ea..a663f15 100644
+--- a/src/cmake/pythonutils.cmake
++++ b/src/cmake/pythonutils.cmake
+@@ -100,8 +100,9 @@ macro (setup_python_module)
+                            PRIVATE ${lib_LIBS})
+ 
+     set (_module_LINK_FLAGS "${VISIBILITY_MAP_COMMAND} ${EXTRA_DSO_LINK_ARGS}")
+-    if (UNIX AND NOT APPLE)
++    if (UNIX AND NOT APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "SunOS")
+         # Hide symbols from any static dependent libraries embedded here.
++        # (The illumos and Solaris link editor has no --exclude-libs.)
+         set (_module_LINK_FLAGS "${_module_LINK_FLAGS} -Wl,--exclude-libs,ALL")
+     endif ()
+     set_target_properties (${target_name} PROPERTIES LINK_FLAGS ${_module_LINK_FLAGS})
+diff --git a/src/libOpenImageIO/CMakeLists.txt b/src/libOpenImageIO/CMakeLists.txt
+index f6dc55d..e0e6642 100644
+--- a/src/libOpenImageIO/CMakeLists.txt
++++ b/src/libOpenImageIO/CMakeLists.txt
+@@ -225,8 +225,9 @@ set_target_properties(OpenImageIO
+                      )
+ 
+ set (OpenImageIO_LINK_FLAGS "${VISIBILITY_MAP_COMMAND} ${EXTRA_DSO_LINK_ARGS}")
+-if (UNIX AND NOT APPLE)
++if (UNIX AND NOT APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "SunOS")
+     # Hide symbols from any static dependent libraries embedded here.
++    # (The illumos and Solaris link editor has no --exclude-libs.)
+     set (OpenImageIO_LINK_FLAGS "${OpenImageIO_LINK_FLAGS} -Wl,--exclude-libs,ALL")
+ endif ()
+ set_target_properties (OpenImageIO PROPERTIES LINK_FLAGS ${OpenImageIO_LINK_FLAGS})
+diff --git a/src/libutil/CMakeLists.txt b/src/libutil/CMakeLists.txt
+index 2a159e4..d59bde8 100644
+--- a/src/libutil/CMakeLists.txt
++++ b/src/libutil/CMakeLists.txt
+@@ -24,8 +24,9 @@ endif ()
+ 
+ 
+ set (OpenImageIO_Util_LINK_FLAGS "${VISIBILITY_MAP_COMMAND} ${EXTRA_DSO_LINK_ARGS}")
+-if (UNIX AND NOT APPLE)
++if (UNIX AND NOT APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "SunOS")
+     # Hide symbols from any static dependent libraries embedded here.
++    # (The illumos and Solaris link editor has no --exclude-libs.)
+     set (OpenImageIO_Util_LINK_FLAGS "${OpenImageIO_Util_LINK_FLAGS} -Wl,--exclude-libs,ALL")
+ endif ()
+ 
+diff --git a/src/libutil/strutil.cpp b/src/libutil/strutil.cpp
+index 844275c..42697dc 100644
+--- a/src/libutil/strutil.cpp
++++ b/src/libutil/strutil.cpp
+@@ -79,7 +79,7 @@ static std::mutex output_mutex;
+ // On systems that support it, get a location independent locale.
+ #if defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__) \
+     || defined(__FreeBSD_kernel__) || defined(__OpenBSD__)           \
+-    || defined(__GLIBC__) || defined(__NetBSD__)
++    || defined(__GLIBC__) || defined(__NetBSD__) || defined(__sun)
+ static locale_t c_loc = newlocale(LC_ALL_MASK, "C", nullptr);
+ #elif defined(_WIN32)
+ static _locale_t c_loc = _create_locale(LC_ALL, "C");
+@@ -531,7 +531,7 @@ strcasecmp(const char* a, const char* b)
+     return strcasecmp_l(a, b, c_loc);
+ #elif defined(_WIN32)
+     return _stricmp_l(a, b, c_loc);
+-#elif defined(__NetBSD__)
++#elif defined(__NetBSD__) || defined(__sun)
+     const unsigned char *us1 = (const unsigned char*)a,
+                         *us2 = (const unsigned char*)b;
+ 
+@@ -554,7 +554,7 @@ strncasecmp(const char* a, const char* b, size_t size)
+     return strncasecmp_l(a, b, size, c_loc);
+ #elif defined(_WIN32)
+     return _strnicmp_l(a, b, size, c_loc);
+-#elif defined(__NetBSD__)
++#elif defined(__NetBSD__) || defined(__sun)
+     if (size != 0) {
+         const unsigned char *us1 = (const unsigned char*)a,
+                             *us2 = (const unsigned char*)b;
+diff --git a/src/libutil/sysutil.cpp b/src/libutil/sysutil.cpp
+index 03e9127..5d42d12 100644
+--- a/src/libutil/sysutil.cpp
++++ b/src/libutil/sysutil.cpp
+@@ -22,6 +22,14 @@
+ #    include <unistd.h>
+ #endif
+ 
++#ifdef __sun
++#    include <fcntl.h>
++#    include <procfs.h>
++#    include <sys/ioctl.h>
++#    include <sys/termios.h>
++#    include <unistd.h>
++#endif
++
+ #if defined(__FreeBSD__) || defined(__FreeBSD_kernel__) || defined(__NetBSD__) \
+     || defined(__OpenBSD__)
+ #    include <sys/ioctl.h>
+@@ -118,6 +126,18 @@ Sysutil::memory_used(bool resident)
+     size_t size = (resident ? t_info.resident_size : t_info.virtual_size);
+     return size;
+ 
++#elif defined(__sun)
++    // illumos and Solaris: /proc/self/psinfo, sizes in KB.
++    size_t size = 0;
++    psinfo_t psi;
++    int fd = open("/proc/self/psinfo", O_RDONLY);
++    if (fd >= 0) {
++        if (read(fd, &psi, sizeof(psi)) == ssize_t(sizeof(psi)))
++            size = size_t(resident ? psi.pr_rssize : psi.pr_size) * 1024;
++        close(fd);
++    }
++    return size;
++
+ #elif defined(_WIN32)
+     // According to MSDN...
+     PROCESS_MEMORY_COUNTERS counters;
+@@ -169,6 +189,9 @@ Sysutil::physical_memory()
+     sysctl(mib, 2, &physical_memory, &length, NULL, 0);
+     return size_t(physical_memory);
+ 
++#elif defined(__sun)
++    return size_t(sysconf(_SC_PHYS_PAGES)) * size_t(sysconf(_SC_PAGESIZE));
++
+ #elif defined(_WIN32)
+     // According to MSDN
+     // (http://msdn.microsoft.com/en-us/library/windows/desktop/aa366589(v=vs.85).aspx
+@@ -246,6 +269,11 @@ Sysutil::this_program_path()
+     OIIO_ASSERT(r < int(size));
+     if (r > 0)
+         filename[r] = 0;  // readlink does not fill in the 0 byte
++#elif defined(__sun)
++    unsigned int size = sizeof(filename);
++    int r = readlink("/proc/self/path/a.out", filename, size - 1);
++    if (r > 0)
++        filename[r] = 0;
+ #elif defined(__APPLE__)
+     // For info:  'man 3 dyld'
+     unsigned int size = sizeof(filename);
+@@ -315,7 +343,7 @@ Sysutil::terminal_columns()
+ 
+ #if defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__) \
+     || defined(__FreeBSD_kernel__) || defined(__NetBSD__)            \
+-    || defined(__OpenBSD__) || defined(__GNU__)
++    || defined(__OpenBSD__) || defined(__GNU__) || defined(__sun)
+     struct winsize w;
+     ioctl(0, TIOCGWINSZ, &w);
+     columns = w.ws_col;
+@@ -340,7 +368,7 @@ Sysutil::terminal_rows()
+ 
+ #if defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__) \
+     || defined(__FreeBSD_kernel__) || defined(__NetBSD__)            \
+-    || defined(__OpenBSD__) || defined(__GNU__)
++    || defined(__OpenBSD__) || defined(__GNU__) || defined(__sun)
+     struct winsize w;
+     ioctl(0, TIOCGWINSZ, &w);
+     rows = w.ws_row;
+@@ -532,7 +560,7 @@ Term::ansi_bgcolor(int r, int g, int b)
+ bool
+ Sysutil::put_in_background()
+ {
+-#if defined(__linux__) || defined(__GLIBC__)
++#if defined(__linux__) || defined(__GLIBC__) || defined(__sun)
+     // Simplest case:
+     // daemon returns 0 if successful, thus return true if successful
+     return daemon(1, 1) == 0;

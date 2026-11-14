@@ -1,0 +1,28 @@
+{
+    "dependencies": [
+        "developer/fmt",
+        "image/library/libjpeg8-turbo",
+        "image/library/libpng16",
+        "image/library/libraw",
+        "image/library/libtiff",
+        "image/library/openjpeg",
+        "library/c++/robin-map",
+        "library/giflib",
+        "library/imath",
+        "library/onetbb",
+        "library/opencolorio",
+        "library/openexr",
+        "library/openjph",
+        "library/pugixml",
+        "library/zlib",
+        "system/library",
+        "system/library/freetype-2",
+        "system/library/g++-14-runtime",
+        "system/library/gcc-14-runtime",
+        "system/library/math"
+    ],
+    "fmris": [
+        "library/openimageio"
+    ],
+    "name": "OpenImageIO"
+}

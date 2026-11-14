@@ -1,0 +1,29 @@
+No GNU version script for the blender executable on illumos (Solaris).
+
+symbols_unix.map uses symbol patterns (Py*, _Py*, malloc*, ...), which
+the illumos link editor's mapfiles do not have, and it is passed with the
+GNU option --version-script. The map keeps statically linked libraries
+(LLVM, Boost) from clashing with plug-ins such as Mesa llvmpipe; on
+illumos Blender links shared system libraries only, so leave symbol
+hiding out there.
+
+Upstream: https://projects.blender.org/blender/blender (to be submitted).
+
+diff --git a/build_files/cmake/platform/platform_unix.cmake b/build_files/cmake/platform/platform_unix.cmake
+index 9852395..8c4768d 100644
+--- a/build_files/cmake/platform/platform_unix.cmake
++++ b/build_files/cmake/platform/platform_unix.cmake
+@@ -1042,7 +1042,12 @@ unset(_IS_LINKER_DEFAULT)
+ # Avoid conflicts with Mesa llvmpipe, Luxrender, and other plug-ins that may
+ # use the same libraries as Blender with a different version or build options.
+ set(PLATFORM_SYMBOLS_MAP ${CMAKE_SOURCE_DIR}/source/creator/symbols_unix.map)
+-set(PLATFORM_LINKFLAGS_SYMBOL_HIDING "-Wl,--version-script='${PLATFORM_SYMBOLS_MAP}'")
++# illumos/Solaris: the link editor takes mapfiles without symbol patterns
++# (Py*, malloc*, ...), so no symbol hiding there; Blender links only shared
++# system libraries on illumos (no static LLVM or Boost to hide).
++if(NOT CMAKE_SYSTEM_NAME STREQUAL "SunOS")
++  set(PLATFORM_LINKFLAGS_SYMBOL_HIDING "-Wl,--version-script='${PLATFORM_SYMBOLS_MAP}'")
++endif()
+ 
+ # Don't use position independent executable for portable install since file
+ # browsers can't properly detect blender as an executable then. Still enabled
