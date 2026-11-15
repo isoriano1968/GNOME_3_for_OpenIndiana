@@ -5,8 +5,14 @@ Not the old question draft toasterson-amdgpu.md (that one is never sent).
 Open before sending (the user decides each):
 - (done 2026-11-15) Mac Pro regression run passed: BE unified-a1, p5p
   d3b8f9b7 (console, VTs, DP audio, X/glamor, ~83 fps; VA-API + gpuburn +
-  Firefox WebGL with no resv waiters, no warnings). Still open: the
-  iMac14,1 run (i915n_smoke, the 0017 console line);
+  Firefox WebGL with no resv waiters, no warnings); the user checked
+  console, VTs and DP audio;
+- (done 2026-11-15) iMac14,1 run passed: BE unified-imac (clone of
+  accel-con + the six 0.0.2.2 packages from d3b8f9b7, one-time boot):
+  X-tiled console through fence 0, /dev/fb -> gfx0, console_user -> 7,
+  i915n_smoke 0xc0ffee42 OK (21.8 us per batch), Xorg modeset + glamor,
+  DRI2 i965, AIGLX, DP-3 1920x1080; no "dma_resv_init ... has one
+  already" warning any more (10 times on earlier boots);
 - (done 2026-11-15) branch pushed to github.com/isoriano1968/illumos-drm,
   series/iggi-amdgpu-20261115 at 431847d (with the resv fix);
 - whether the SI dpm diagnostic commits stay in (see "Commits" below);
