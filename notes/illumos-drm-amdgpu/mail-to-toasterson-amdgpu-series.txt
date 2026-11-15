@@ -1,31 +1,35 @@
-DRAFT 2026-11-15, NOT SENT. In the user's name, first person; the user sends
-it from iCloud Mail to cos@aopc.cloud, as the Haswell mail of 2026-11-11.
+SENT 2026-11-15 (evening) by the user from their own mail to cos@aopc.cloud:
+rev 2 as below (rev 1 was 12:25), with the libva passage in section 5
+reworded before sending (private prefix; libva-drm runpath to
+/usr/lib/xorg/amd64). In the user's name, first person.
+Pushed after sending, on the user's word (2026-11-15): isoriano1968/
+illumos-drm series/iggi-amdgpu-20261115 431847d..1b662f3 (8fcd677,
+03cde28, 1b662f3 = the swizzle commit) and isoriano1968/gfx-drm
+libdrm-amdgpu 833a431..9451985. Everything the text names is on GitHub.
 Not the old question draft toasterson-amdgpu.md (that one is never sent).
 
-Open before sending (the user decides each):
-- (done 2026-11-15) Mac Pro regression run passed: BE unified-a1, p5p
-  d3b8f9b7 (console, VTs, DP audio, X/glamor, ~83 fps; VA-API + gpuburn +
-  Firefox WebGL with no resv waiters, no warnings); the user checked
-  console, VTs and DP audio;
-- (done 2026-11-15) iMac14,1 run passed: BE unified-imac (clone of
-  accel-con + the six 0.0.2.2 packages from d3b8f9b7, one-time boot):
-  X-tiled console through fence 0, /dev/fb -> gfx0, console_user -> 7,
-  i915n_smoke 0xc0ffee42 OK (21.8 us per batch), Xorg modeset + glamor,
-  DRI2 i965, AIGLX, DP-3 1920x1080; no "dma_resv_init ... has one
-  already" warning any more (10 times on earlier boots);
-- (done 2026-11-15) branch pushed to github.com/isoriano1968/illumos-drm,
-  series/iggi-amdgpu-20261115 at 431847d (with the resv fix);
-- whether the SI dpm diagnostic commits stay in (see "Commits" below);
-- (done 2026-11-15) the VA-API deadlock on con9: diagnosed (TTM ghost
-  objects inherited a stale transaction record; leaked Raw locks), fixed
-  in LinuxKPI (431847d), gone in the Mac Pro run;
-- the user's OK on the text; attachments (boot messages, Xorg.0.log,
-  glxinfo, a screenshot) if wanted.
+Open at sending (the user decides each):
+- the user's confirmation of the iMac boot on BE unified-imac-f (console
+  not shifted while the drivers load, desktop draws with swizzling off);
+  then commit the swizzle fix on the series branch;
+- push 8fcd677, 03cde28 and the swizzle commit to
+  github.com/isoriano1968/illumos-drm (the fork has 431847d today), and
+  9451985 (amdgpu.ids) to isoriano1968/gfx-drm (the fork has 833a431);
+  the text assumes both pushes;
+- whether the SI dpm diagnostic commits stay in;
+- Mesa 26.2.7: the text says "waiting for its build slot"; change it to
+  what is true on the day of sending (built / tested on the iMac);
+- attachments (boot messages, Xorg.0.log, glxinfo, a screenshot) if wanted.
+
+Done since rev 1: Mac Pro regression passed (BE unified-a1, now the
+default BE); iMac14,1 regression passed (BE unified-imac); 431847d pushed;
+iMac HDMI audio and console fence/swizzle found and fixed (section 3);
+section 5 (userland) rewritten with branches, commits and states.
 
 ---
 
 To: cos@aopc.cloud
-Subject: illumos-drm: amdgpu (Southern Islands) as a gate series on your main, facade 2.2
+Subject: illumos-drm: amdgpu (SI) series on your main, facade 2.2; Haswell iMac fixes; userland
 
 Hi Toasterson,
 
@@ -38,7 +42,8 @@ the port changes as commits on them, and amdgpu as a dmake module.
 Branch: series/iggi-amdgpu-20261115
         https://github.com/isoriano1968/illumos-drm/tree/series/iggi-amdgpu-20261115
 Base:   main dae1bc8
-Size:   39 commits; outside usr/src/contrib/linux 177 files,
+Size:   39 commits up to 431847d, plus 3 for the iMac14,1 (section 3);
+        outside usr/src/contrib/linux 177 files,
         +7887 -207; the vendored import is 1387 files (most of them AMD's
         register headers).
 
@@ -103,6 +108,11 @@ a) Shared pieces, useful beyond amdgpu:
            dma_resv_init() to clear the record itself, since any C user of
            the public layout can copy a BO the same way.
 
+   For the Haswell iMac (section 3), on top:
+   8fcd677 i915: display audio power and CDCLK for audiohd on illumos
+   03cde28 i915n console: the firmware's fence kept through i915's init
+   (next)  i915: bit-6 swizzling stays off when the firmware left it off
+
 b) The vendored inputs:
    5c03de1 merge of linux-pristine-amdgpu (db8f0dd: the 1387 files at
            v7.2 8d3ae592, SOURCES records digests and classes)
@@ -137,7 +147,40 @@ dmake setup && dmake install && dmake package builds all eight packages
 virtio-gpu); the same tree runs i915n on my Haswell iMac.
 
 
-3. Your Radeon RX 9070
+3. The Haswell iMac (iMac14,1) on the same tree
+-----------------------------------------------
+
+The unified stack (i915n + amdgpu, facade 2.2, packages 0.0.2.2) passed
+the same regression on my iMac14,1 as on the Mac Pro: X-tiled console,
+VTs, i915n_smoke, Xorg modeset + glamor, DP-3 1920x1080, and no more
+"dma_resv_init ... has one already" warnings. Three things came out of
+it, each a small commit:
+
+- HDMI/DP audio (8fcd677). Haswell's display audio sits behind the
+  display power well, and its BCLK M/N depends on CDCLK; Linux does both
+  through the i915 audio component. On illumos, audiohd now asks i915n
+  through three functions (i915n_audio_power_get/put and
+  i915n_audio_cdclk_khz, looked up with ddi_modsym, so audiohd still
+  loads without i915n). With it the Intel HDMI codec answers (before, it
+  timed out on every verb): 3 converters, 3 pins, the monitor's ELD. The
+  audiohd side is three patches to illumos-gate's audiohd, which I will
+  send to illumos separately; one of them fixes an off-by-one in the
+  function group's node range that is not Intel-specific.
+- The console fence (03cde28). The firmware's GOP framebuffer is X-tiled
+  through fence 0. i915's fence init rewrote every fence, so the console
+  was garbage for a few seconds until it adopted its own fence. Fence 0
+  now stays off the LRU until the console takes it over; only the other
+  fences are cleared.
+- Swizzling (in test). The firmware leaves DISP_ARB_CTL's tile-surface
+  swizzle bit off (0x16661056); i915 detects the DIMM layout and turns it
+  on (0x16663056), and the firmware's tiled framebuffer is then read with
+  bit 6 swizzled: the boot console shifted sideways while the drivers
+  loaded. When a firmware fence was kept and swizzling was off, i915 now
+  keeps bit_6_swizzle NONE. I am checking that the desktop draws right
+  with it before I commit it.
+
+
+4. Your Radeon RX 9070
 ----------------------
 
 I believe you have a 9070 (Navi 48, RDNA 4, GFX12). Most of what it
@@ -157,33 +200,84 @@ would expect, at best, a headless attach:
 - render nodes and radeonsi/ACO offscreen through GBM/EGL, if that works.
 
 If you want to try it, the package has no aliases, so it does not take
-your GPU unless you bind it (update_drv -a -i '"pciex1002,7550"' amdgpu
-in a test BE; 7550 is the 9070, 9070 XT and 9070 GRE). On the userland
-side nothing is missing: libdrm 2.4.134's amdgpu.ids already names the
-9070, and Mesa 26's radeonsi/ACO support GFX12. I cannot test RDNA here; my next AMD target is Polaris
-(Radeon Pro 555/560/570/580 in iMacs and the MacBook Pro 2017, GFX8 with
-DCE 11.2, so again without DC). DC would be the big next step for both of
-us, and for your card the only way to a display: is it on your list, or
-would you like help with it?
+your GPU unless you bind it (update_drv -a -i '"pciex1002,7550"' amdgpu in
+a test BE; 7550 is the 9070, 9070 XT and 9070 GRE). On the userland side
+nothing is missing: libdrm 2.4.134's amdgpu.ids already names the 9070,
+and Mesa 26's radeonsi/ACO support GFX12. I cannot test RDNA here; my next
+AMD target is Polaris (Radeon Pro 555/560/570/580 in iMacs and the MacBook
+Pro 2017, GFX8 with DCE 11.2; Linux 7.2 no longer has dce_v11_0, so it
+needs DC as well). DC would be the big next step for both of us, and for
+your card the only way to a display: is it on your list, or would you like
+help with it?
 
 
-4. Questions
+5. Userland: libdrm, Mesa, Xorg
+------------------------------
+
+userland/ in the series has a README per piece with copies of the
+patches; the full changes are branches of my forks. They belong to
+OpenIndiana (gfx-drm and oi-userland), where I will open the PRs myself;
+in illumos-drm only the userland/ docs, so that the stack can be rebuilt
+from one place.
+
+- libdrm 2.4.134 (OpenIndiana gfx-drm; isoriano1968/gfx-drm branch
+  libdrm-amdgpu, on gfx-drm master e95220c; built, packaged as
+  x11/library/libdrm 2.4.134-2026.0.0.98, running on both Macs):
+  - 66d8bd4 libsync.h needs <sys/ioccom.h> for _IOWR();
+  - 833a431 amdgpu_bo_import() takes a dma-buf's size from
+    lseek(SEEK_END), which is 0 on illumos-drm's dma-buf fds; fallback to
+    GEM_OP_GET_GEM_CREATE_INFO. (The core could also answer SEEK_END with
+    the size, as Linux does. Would you take that? Then the patch goes.)
+  - 9451985 installs amdgpu.ids in /usr/share/libdrm, so marketing names
+    resolve (it already names your 9070).
+- Mesa (oi-userland components/x11/mesa; isoriano1968/oi-userland branch
+  mesa-26, on hipster 2cadaa12):
+  - 3679c445 26.2.6 with radeonsi: what runs on the Mac Pro today (GL 4.6,
+    ACO). The patch in this series' interest: util/u_screen.c reads the
+    dma-buf cap only on Linux/BSD.
+  - Next, local: 26.2.7 with crocus (Haswell) and iris next to radeonsi,
+    replacing OpenIndiana's Mesa 21.3 (i965) on the iMac. Mesa 26's Intel
+    drivers need mesa-clc, so two new oi-userland components come with
+    it, already built and published locally against OpenIndiana's LLVM 21
+    (/usr/clang/21): developer/llvm/spirv-llvm-translator-21 (21.1.13) and
+    developer/llvm/libclc-21 (21.1.8). 26.2.7 itself is waiting for its
+    build slot.
+  - VA-API: Mesa's radeonsi VA driver (gallium-va) and libva 2.22.0 are
+    a test build in a private prefix so far; the UVD numbers in section 1
+    come from it. libva-drm needs a runpath to /usr/lib/xorg/amd64, where
+    OpenIndiana's libdrm lives; without it no VA display opened ("No VA
+    display found"). OpenIndiana has no libva yet: it becomes its
+    own component first, then gallium-va goes into the Mesa component.
+- Xorg 21.1.25 (oi-userland components/x11/xorg-server;
+  isoriano1968/oi-userland branch xorg-server-21, on hipster ec782106;
+  built, running on the Mac Pro):
+  - 26ae85b0 21.1.25 with glamor and DRI3, from Oracle's Solaris 11.4
+    patches plus OpenIndiana's, including Oracle's backport
+    38-Xi-regressions and my 39-no-console-fb: without a console on the
+    display (a KMS driver owns it), the server no longer opens /dev/fb,
+    which devfsadm links to the GPU's DRM node and which made it DRM
+    master on the wrong file;
+  - 9f78bbfd, 3bdfde4c xf86-input-keyboard 1.9.0 and xf86-input-mouse
+    1.9.5 rebuilt for the 21.1 input ABI (the mouse with _REENTRANT for
+    the input thread);
+  - the iMac still runs OpenIndiana's Xorg 1.19.7 with a local patch for
+    the DRI2 driver name (from the PCI IDs, so AIGLX picks i965/crocus,
+    not i915); 21.1 does that itself, so the patch ends with the move to
+    21.1.25 + Mesa 26.2.7 there (glamor on crocus), which is next.
+- GPU firmware: no userland package. The Tahiti blobs from linux-firmware
+  are staged into driver/graphics/amdgpu by stage.sh (see the question
+  below).
+
+6. Questions
 ------------
 
 - Do you want it as one PR like #26, or split (a + b, then c + d)?
 - Firmware: a separate package for the blobs from linux-firmware, as
   FreeBSD's gpu-firmware-kmod, or within driver/graphics/amdgpu as now?
 - The dpm diagnostics: keep or drop?
+- The SEEK_END size on dma-buf fds (section 5): in the core, or keep the
+  libdrm fallback?
 
-
-Userland, for completeness (in userland/ and on my forks):
-- libdrm 2.4.134: amdgpu_bo_import() takes a dma-buf's size from
-  lseek(SEEK_END), which is 0 on illumos-drm's dma-buf fds; fallback to
-  GEM_OP_GET_GEM_CREATE_INFO. (The core could also answer SEEK_END with
-  the size, as Linux does. Would you take that?)
-- Mesa 26.2.6: util/u_screen.c reads the dma-buf cap only on Linux/BSD.
-- Xorg 21.1.25 with glamor (Oracle's Solaris 11.4 patches plus
-  OpenIndiana's), and 39-no-console-fb.
 
 Thanks again for illumos-drm.
 
