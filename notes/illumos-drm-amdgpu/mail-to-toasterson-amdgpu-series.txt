@@ -1,0 +1,169 @@
+DRAFT 2026-11-15, NOT SENT. In the user's name, first person; the user sends
+it from iCloud Mail to cos@aopc.cloud, as the Haswell mail of 2026-11-11.
+Not the old question draft toasterson-amdgpu.md (that one is never sent).
+
+Open before sending (the user decides each):
+- the Mac Pro regression run of this series (and the iMac14,1 one) passed;
+- (done 2026-11-15) branch pushed to github.com/isoriano1968/illumos-drm,
+  series/iggi-amdgpu-20261115 at 5562b4e; the link below works;
+- whether the SI dpm diagnostic commits stay in (see "Commits" below);
+- the user's OK on the text; attachments (boot messages, Xorg.0.log,
+  glxinfo, a screenshot) if wanted.
+
+---
+
+To: cos@aopc.cloud
+Subject: illumos-drm: amdgpu (Southern Islands) as a gate series on your main, facade 2.2
+
+Hi Toasterson,
+
+thank you for taking the Haswell series in (#26), and for the vendored
+tree and the dmake gate: they made this much easier. Here is the AMD side,
+rebased on your main of today (dae1bc8, after #33), in the same shape as
+your i915n work: the Linux inputs vendored under usr/src/contrib/linux,
+the port changes as commits on them, and amdgpu as a dmake module.
+
+Branch: series/iggi-amdgpu-20261115
+        https://github.com/isoriano1968/illumos-drm/tree/series/iggi-amdgpu-20261115
+Base:   main dae1bc8
+Size:   38 commits; outside usr/src/contrib/linux 177 files,
+        +7840 -207; the vendored import is 1387 files (most of them AMD's
+        register headers).
+
+
+1. What it is
+-------------
+
+Linux v7.2's amdgpu (with TTM, drm_sched and SI support; no DC) as the
+kernel module amdgpu on misc/linuxkpi, misc/drm_core, misc/drm_helpers and
+misc/drm_kms. It runs my Mac Pro 2013 (MacPro6,1, two FirePro D500,
+Tahiti LE, 1002:679e, GCN 1.0):
+
+- both GPUs attach (VBIOS from ACPI VFCT: Apple's GPUs serve none through
+  the ROM BAR), VRAM/GTT, rings, firmware, render nodes;
+- KMS on DCE6 through misc/drm_kms: 3840x2160@60 over DisplayPort;
+- the illumos console on the loader framebuffer (Apple's GOP), VTs,
+  restored after X and at panic; logindevperm hands the devices over;
+- Mesa 26.2.6 radeonsi (ACO, GL 4.6), Xorg 21.1.25 with glamor and DRI3,
+  GNOME 45 in daily use;
+- DisplayPort audio at the right rate (DCE6 audio DTO from the VBIOS
+  display clock) with the monitor name in the ELD;
+- both GPUs at the same time: the second one renders offscreen (EGL);
+- video decode on UVD 3.1 through VA-API (libva 2.22, Mesa's radeonsi
+  VA driver) on both GPUs: H.264 1080p at ~70 fps with a ninth of the
+  CPU time of software decoding (4K and HEVC are beyond UVD 3.1).
+
+Open: si_dpm runs stable but the SMC never leaves level 0 (SetForcedLevels
+answers 0xFF; ~80-85 fps in my GPU load test, 60-66 C). I have ruled out
+a long list (tables read back identical, SMC firmware, VR-hot, AC/DC,
+PowerTune, ...) and parked it. Detach is not safe yet (amdgpu.conf sets
+ddi-no-autodetach), VCE (encode) is not used, and the package ships no
+driver aliases: a test boot environment binds the GPUs with update_drv.
+
+
+2. Commits
+----------
+
+a) Shared pieces, useful beyond amdgpu:
+   8c26d15 check-licences: accept an SPDX expression whose top-level OR
+           offers MIT (kfd_sysfs.h is "(GPL-2.0 WITH Linux-syscall-note)
+           OR MIT")
+   d70a0d3 drm_helpers: export drm_mm_print, drm_memcpy_from_wc,
+           drm_need_swiotlb
+   596c938 linuxkpi: the Linux interfaces amdgpu (SI) needs
+   d5029d5 linuxkpi: pci_save_state/restore; hwmon registration returns
+           a device
+   c6592d0 drm core: facade 2.2 - GEM reservations in Linux's order (a
+           GEM object's reservation lives until the driver's
+           drm_gem_object_release(); TTM's delayed delete used it after
+           the core had freed it), dma_resv_replace_fences, PRIME
+           exports to other devices. Your 2.1 is untouched; 2.2 is a new
+           version node on top.
+
+b) The vendored inputs:
+   5c03de1 merge of linux-pristine-amdgpu (db8f0dd: the 1387 files at
+           v7.2 8d3ae592, SOURCES records digests and classes)
+   7ee2b23 MIT stand-in for amdgpu_vkms.h (GPL-only in Linux), the
+           seventh stand-in; verify-vendored.sh counts 7
+
+c) 26 port commits on usr/src/contrib/linux (e1aeb63 .. 21f5538): the
+   core owns the device file, GEM handles, fences, mmap offsets and user
+   mappings; VBIOS from VFCT; TTM with one DMA binding per tt; PRIME;
+   mode setting through drm_kms; the console framebuffer; DP audio; the
+   dpm level from /etc/system; VCE1 stop.
+
+   Five of them are SI dpm diagnostics from the level-0 hunt:
+   f3b2d76 (dpm switches in /etc/system), e5ab7ca, 0fda30c, f156ee1
+   (registers and SMC tables readable / read back) and 21f5538 (a timing
+   log). They are off by default; I can drop them if you would rather not
+   carry them.
+
+d) 1f96614 amdgpu: the driver in the gate (usr/src/uts/intel/io/amdgpu,
+           usr/src/uts/intel/amdgpu; tus.txt generated from Linux's
+           Kbuild, 409 TUs; licence gate before the link: 1442 files,
+           0 refused; links with -z defs)
+   a31aa0a packaging: driver/graphics/amdgpu; firmware checksums and
+           AMD's licence. The blobs are not in git: stage.sh refuses to
+           stage without every one the manifest names.
+   45dec82 docs: README section; userland/ with the libdrm, Mesa and
+           Xorg patches the stack needs (each keeps its own licence)
+   5562b4e pkg: 0.0.2.2 for facade 2.2
+
+dmake setup && dmake install && dmake package builds all eight packages
+(amdgpu, drm-core, drm-helpers, drm-kms, drmadm, i915n, linuxkpi,
+virtio-gpu); the same tree runs i915n on my Haswell iMac.
+
+
+3. Your Radeon RX 9070
+----------------------
+
+I believe you have a 9070 (Navi 48, RDNA 4, GFX12). Most of what it
+needs is already compiled: tus.txt follows Linux's Kbuild, so gfx_v12_0,
+soc24, psp_v14_0, smu_v14_0_2_ppt, mes_v12_0, sdma_v7_0 and vcn_v5_0_0
+are in the module. What it does not have is display: RDNA has no DCE,
+only DC/DCN (DCN 4.0.1 on your card), and DC is not built (it is large
+and needs kernel_fpu_begin/end for the DCN maths). So on your card I
+would expect, at best, a headless attach:
+
+- firmware through the PSP (psp_14_0_3_sos/ta, gc_12_0_1_*, sdma_7_0_1,
+  smu_14_0_3, vcn_5_0_0 from linux-firmware); the package carries only
+  the Tahiti blobs today;
+- the SMU 14 and MES 12 paths, which nobody has run on illumos yet, on a
+  GPU generation that is young in Linux itself (v7.2 has it, but GFX12
+  support kept changing through 6.x);
+- render nodes and radeonsi/ACO offscreen through GBM/EGL, if that works.
+
+If you want to try it, the package has no aliases, so it does not take
+your GPU unless you bind it (update_drv -a -i '"pciex1002,7550"' amdgpu
+in a test BE; 7550 is the 9070, 9070 XT and 9070 GRE). On the userland
+side nothing is missing: libdrm 2.4.134's amdgpu.ids already names the
+9070, and Mesa 26's radeonsi/ACO support GFX12. I cannot test RDNA here; my next AMD target is Polaris
+(Radeon Pro 555/560/570/580 in iMacs and the MacBook Pro 2017, GFX8 with
+DCE 11.2, so again without DC). DC would be the big next step for both of
+us, and for your card the only way to a display: is it on your list, or
+would you like help with it?
+
+
+4. Questions
+------------
+
+- Do you want it as one PR like #26, or split (a + b, then c + d)?
+- Firmware: a separate package for the blobs from linux-firmware, as
+  FreeBSD's gpu-firmware-kmod, or within driver/graphics/amdgpu as now?
+- The dpm diagnostics: keep or drop?
+
+
+Userland, for completeness (in userland/ and on my forks):
+- libdrm 2.4.134: amdgpu_bo_import() takes a dma-buf's size from
+  lseek(SEEK_END), which is 0 on illumos-drm's dma-buf fds; fallback to
+  GEM_OP_GET_GEM_CREATE_INFO. (The core could also answer SEEK_END with
+  the size, as Linux does. Would you take that?)
+- Mesa 26.2.6: util/u_screen.c reads the dma-buf cap only on Linux/BSD.
+- Xorg 21.1.25 with glamor (Oracle's Solaris 11.4 patches plus
+  OpenIndiana's), and 39-no-console-fb.
+
+Thanks again for illumos-drm.
+
+Best regards,
+Iggi
+(Ignacio Soriano)
