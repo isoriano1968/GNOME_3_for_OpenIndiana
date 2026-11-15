@@ -3,10 +3,16 @@ it from iCloud Mail to cos@aopc.cloud, as the Haswell mail of 2026-11-11.
 Not the old question draft toasterson-amdgpu.md (that one is never sent).
 
 Open before sending (the user decides each):
-- the Mac Pro regression run of this series (and the iMac14,1 one) passed;
+- (done 2026-11-15) Mac Pro regression run passed: BE unified-a1, p5p
+  d3b8f9b7 (console, VTs, DP audio, X/glamor, ~83 fps; VA-API + gpuburn +
+  Firefox WebGL with no resv waiters, no warnings). Still open: the
+  iMac14,1 run (i915n_smoke, the 0017 console line);
 - (done 2026-11-15) branch pushed to github.com/isoriano1968/illumos-drm,
-  series/iggi-amdgpu-20261115 at 5562b4e; the link below works;
+  series/iggi-amdgpu-20261115 at 431847d (with the resv fix);
 - whether the SI dpm diagnostic commits stay in (see "Commits" below);
+- (done 2026-11-15) the VA-API deadlock on con9: diagnosed (TTM ghost
+  objects inherited a stale transaction record; leaked Raw locks), fixed
+  in LinuxKPI (431847d), gone in the Mac Pro run;
 - the user's OK on the text; attachments (boot messages, Xorg.0.log,
   glxinfo, a screenshot) if wanted.
 
@@ -26,8 +32,8 @@ the port changes as commits on them, and amdgpu as a dmake module.
 Branch: series/iggi-amdgpu-20261115
         https://github.com/isoriano1968/illumos-drm/tree/series/iggi-amdgpu-20261115
 Base:   main dae1bc8
-Size:   38 commits; outside usr/src/contrib/linux 177 files,
-        +7840 -207; the vendored import is 1387 files (most of them AMD's
+Size:   39 commits; outside usr/src/contrib/linux 177 files,
+        +7887 -207; the vendored import is 1387 files (most of them AMD's
         register headers).
 
 
@@ -79,6 +85,17 @@ a) Shared pieces, useful beyond amdgpu:
            the core had freed it), dma_resv_replace_fences, PRIME
            exports to other devices. Your 2.1 is untouched; 2.2 is a new
            version node on top.
+   431847d linuxkpi: a reservation's transaction record starts empty.
+           TTM's ghost objects (ttm_buffer_object_transfer(): fbo->base =
+           *bo) copied _resv.lock.ctx while a transaction held the
+           original; dma_resv_init() kept it (Linux's ww_mutex_init()
+           clears it), so the ghost's unlock went down the transaction
+           path, the core refused, and the ghost stayed locked behind a
+           thread back in user space. Delayed-delete workers and eviction
+           walks then hung (an unkillable ffmpeg VA-API decode here). The
+           fix is in LinuxKPI only; you may prefer the facade's
+           dma_resv_init() to clear the record itself, since any C user of
+           the public layout can copy a BO the same way.
 
 b) The vendored inputs:
    5c03de1 merge of linux-pristine-amdgpu (db8f0dd: the 1387 files at
