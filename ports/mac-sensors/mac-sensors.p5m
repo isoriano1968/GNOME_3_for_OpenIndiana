@@ -16,16 +16,27 @@
 set name=pkg.fmri value=pkg:/desktop/system-monitor/mac-sensors@$(PKG_VERSION)
 set name=pkg.summary value="Mac Sensors: temperatures and fans"
 set name=pkg.description \
-    value="GTK 4 application that shows the temperatures and fans of an Intel Mac (Apple SMC, applesmc(4D)) and the illumos ksensors of any machine on a drawing of the machine, and sets the fan presets Auto, Cool, Cooler and Max with smcfan(8)"
+    value="GTK 4 application that shows the temperatures and fans of an Intel Mac (Apple SMC, applesmc(4D)) and the illumos ksensors of any machine (through a helper with the rights profile Mac Sensors) on a drawing of the machine, and sets the fan presets Auto, Cool, Cooler and Max with smcfan(8)"
 set name=pkg.human-version value=$(COMPONENT_VERSION)
 set name=info.classification \
     value="org.opensolaris.category.2008:Applications/System Utilities"
 set name=org.opensolaris.consolidation value=userland
 set name=variant.arch value=i386
 
+dir path=etc group=sys mode=0755 owner=root
+dir path=etc/security group=sys mode=0755 owner=root
+dir path=etc/security/exec_attr.d group=sys mode=0755 owner=root
+file path=etc/security/exec_attr.d/mac-sensors group=sys mode=0444 \
+    owner=root restart_fmri=svc:/system/rbac:default
+dir path=etc/security/prof_attr.d group=sys mode=0755 owner=root
+file path=etc/security/prof_attr.d/mac-sensors group=sys mode=0444 \
+    owner=root restart_fmri=svc:/system/rbac:default
 dir path=usr group=sys mode=0755 owner=root
 dir path=usr/bin group=bin mode=0755 owner=root
 file path=usr/bin/mac-sensors group=bin mode=0555 owner=root
+dir path=usr/lib group=bin mode=0755 owner=root
+dir path=usr/lib/mac-sensors group=bin mode=0755 owner=root
+file path=usr/lib/mac-sensors/ksensor-read group=bin mode=0555 owner=root
 dir path=usr/share group=sys mode=0755 owner=root
 dir path=usr/share/applications group=other mode=0755 owner=root
 file path=usr/share/applications/$(APP_ID).desktop group=bin mode=0444 \
@@ -45,6 +56,8 @@ depend type=require fmri=pkg:/runtime/python-39
 depend type=require fmri=pkg:/library/python/pygobject-39
 depend type=require fmri=pkg:/library/python/pycairo-39
 depend type=require fmri=pkg:/library/desktop/gtk4
+# ksensor-read (libc)
+depend type=require fmri=pkg:/system/library
 # the data sources: the Apple SMC (Macs only) and the CPU/chipset ksensors;
 # the fan presets need smcfan(8), new in applesmc 0.5.11-2026.0.0.3
 depend type=optional fmri=pkg:/driver/sensor/applesmc@0.5.11-2026.0.0.3

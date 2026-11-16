@@ -1,5 +1,43 @@
 # VS Code (Code - OSS / VSCodium) on OpenIndiana: the plan
 
+## 2026-11-15: webviews from the local server (vscodium-server revision 1)
+
+- Symptom (Mac Pro): extension details pages (AMIX) and other webviews stayed
+  empty. Cause: the browser client loads webviews from product.json's
+  webviewContentExternalBaseUrlTemplate, on VSCodium
+  `https://{{uuid}}.vscode-cdn.net/insider/ef65ac1b…/…/pre/`, an old Microsoft
+  build whose service worker does not match ("Found unexpected service worker
+  version. Found: 4. Expected: 6"). Offline it cannot load at all.
+- Fix: patches/16-webview-local.patch_1 (server passes webviewEndpoint on its
+  /static route; client makes it absolute; pre/index.html accepts the same
+  origin, CSP hash updated; as code-server does). COMPONENT_REVISION = 1.
+  Tested in headless Firefox (BiDi, scratch wv-test.mjs): before, details empty;
+  after, the AMIX readme and the Markdown preview show. The user confirmed it on
+  the Mac Pro (pkg 1.143.17232-2026.0.0.1:20261115T055621Z, p5p sha256
+  a7ae2cfb…7c96127).
+- Trap after an update: an old server still on 127.0.0.1:8800 makes the new one
+  die with EADDRINUSE, and the browser keeps talking to the old code. Kill the
+  old server first (pid in ~/.vscodium-server/web-server.pid). To do with the
+  next rebuild: vscodium-web should notice a running server whose build differs
+  from /usr/lib/vscodium-server (or a port held by a stale server) and restart
+  it. Not done now: any files/ change rebuilds VSCodium.
+- Build time trap: the rebuild took 10 h (normally about 1 h) because a parallel
+  gcc-14 build with an unlimited -j exhausted VM memory; the VM did not answer
+  ssh from about 21:00 to 06:35. Start long builds with nohup on the VM.
+- clang-23 with lld (Track B): published to oi-gnome as
+  developer/clang-23@23.1.5-2026.0.0.1:20261114T195741Z (patches 01 clang
+  Solaris -fuse-ld=lld, 02 lld *_sol2 emulation, default PT_INTERP, illumos
+  static TLS offset; 32 lld paths added to clang.p5m). The proto clang links
+  with -fuse-ld=lld and the TLS test passes (normal and PIE). Build: 4 h 10 min
+  at -j36, VM unreachable during it.
+  Installed on the OI VM 2026-11-15 08:18 (user's yes): the userland
+  incorporation locks clang-23 to 2026.0.0.0, so first
+  `pkg change-facet version-lock.developer/clang-23=false
+  version-lock.runtime/clang-23=false` (as for the GNOME/libdrm rebuilds), then
+  `pkg update pkg://oi-gnome/{developer,runtime}/clang-23@23.1.5-2026.0.0.1`
+  (backup BEs hipster-20261113-backup-5/-6). The installed
+  /usr/clang/23/bin/clang -fuse-ld=lld passes the TLS test (normal and PIE).
+
 ## 2026-11-14 15:45: vscodium-server is now reh-web (browser + Open VSX + AMIX)
 
 Asked through the Amiga 3000 session: a server the user can open in Firefox
@@ -38,6 +76,88 @@ on the Mac Pro, with the Open VSX gallery, and the AMIX extension
     shell/ksh93 (osnet at least 0.5.11-2026.0.0.23395).
   - Firefox is not a package dependency, since the server also serves
     remote clients without one.
+
+## Track B, Chromium Phase 0 progress (2026-11-15)
+
+Work dir on the OI VM: ~/src/chromium-work (chromium-150.0.7871.186 unpacked,
+24.6 GB, without third_party/blink/web_tests for disk space; stub BUILD.gn
+there with the 4 referenced groups; tarball deleted after the unpack).
+
+- GN 3357c4f (~/src/chromium-work/gn): `python3 build/gen.py` (sunos ->
+  solaris is known), built with clang-23 + lld as PIE, 809/809 gn_unittests.
+  Trap: lld rejects non-PIE executables that take the address of a libc
+  function ("cannot preempt symbol: pthread_once"): illumos libc exports
+  protected symbols; GNU ld and the Solaris ld accept it. PIE avoids it
+  (Chromium is PIE anyway).
+- FreeBSD electron43 patches: 1,597 of 1,614 apply to Chromium 150.0.7871.186
+  (list ~/src/chromium-work/fbsd-applied.txt); the 17 failures are Electron's
+  node/rollup parts and 7 files Electron itself patches (fbsd-fail.txt).
+- illumos as a GN platform: ports/chromium/illumos-gn.py (current_os
+  "solaris", is_linux + is_solaris as FreeBSD does with is_bsd, toolchain
+  //build/toolchain/solaris:clang_x64, OI paths for the FreeBSD ${LOCALBASE}
+  placeholders, Rust triple x86_64-unknown-illumos, Rust std libs, modules,
+  WebUI NTP). C++ side: build_config.h already has IS_SOLARIS for __sun.
+- args (out/p0): FreeBSD-like (use_lld, use_custom_libcxx, no sysroot, no
+  partition-alloc malloc / allocator shim / BRP, enable_rust with
+  rust_sysroot_absolute=/usr and RUSTC_BOOTSTRAP=1, clang_base_path
+  /usr/clang/23, enable_remoting=false; glib, gio and dbus on).
+  `gn gen`: 30,711 targets, 6.4 min.
+- bindgen: new component components/rust/bindgen-cli (bindgen-cli 0.72.1 =
+  the release Chromium pins, d874de8d), FMRI developer/rust/bindgen in
+  oi-gnome; depends on runtime/clang-23 for libclang.so (loaded at run time;
+  a p5m depend line, with pkg.linted manifest1001.1 because lint resolves it
+  against this image's oi-gnome clang). Installed on the VM (user's yes).
+- Missing inputs met one by one (ninja will not start with any missing):
+  bindgen; clang_rt.builtins (OI clang has no compiler-rt: skipped as on the
+  BSDs, libgcc via the driver); `ar` as a ninja input (toolchain now names
+  /usr/clang/23/bin/llvm-ar etc.); third_party/test_fonts (DEPS gcs object
+  9c07d19d…, sha256 f0e9628f…, from storage.googleapis.com/chromium-fonts,
+  archive paths are ./ so extract into test_fonts/test_fonts).
+- GN regeneration trap: GN on illumos took its own path from getexecname()
+  (relative), so every ninja-started regeneration recorded a longer, wrong
+  path. Fix: ports/chromium/gn-0001-exe-path-illumos.patch
+  (/proc/self/path/a.out first). Could go upstream (gn.googlesource.com).
+- The big one: Chromium passed --target=x86_64-unknown-linux-gnu, so clang
+  defined __linux__ against illumos headers (2,386 of 3,280 steps failed).
+  Now -m64 as on the BSDs (clang's native x86_64-pc-solaris2.11).
+- libc++ on illumos (ports/chromium/libcxx-illumos.py; upstream dropped
+  Solaris support at LLVM 17): <sys/ccompile.h> __sentinel(n) macro vs
+  libc++ classes (added to _LIBCPP_PUSH_MACROS/__undef_macros); ctype masks
+  from <iso/ctype_iso.h> (__regex_word 0x10000, since _ISPRINT is 0x8000) and
+  classic_table() = __ctype_mask; illumos <iso/stdlib_iso.h> and
+  <iso/math_iso.h> already define std::div(long,long), the floating abs()
+  (skipped via _CXX_ABS_FLOAT_DEFINED) and float/long double overloads of
+  the 22 C90 math functions (libc++'s copies left out on __sun__, illumos'
+  hoisted into the global namespace in libc++'s math.h).
+- 2026-11-15 19:14: **base_unittests links** (54 MB, first complete Chromium
+  executable on illumos); StringUtilTest 52/52 pass. Rounds after libc++:
+  perfetto as LINUX+BSD with __sun exclusions; -D_XOPEN_SOURCE=700
+  -D__EXTENSIONS__ (not _XPG4_2: breaks libc++ <wchar.h>); gcc-14 runpath
+  for host tools; rust-linker.sh (-z ignore/record -> --as-needed; real fix:
+  lld patch at the next clang rebuild); pkg-config.py knows sunos; python3.13
+  first in PATH (Chromium scripts need >= 3.10); use_vaapi=false,
+  enable_nocompile_tests=false; base: process/sys_info/thread files
+  *_solaris.cc (ports/chromium/files), FreeBSD's IS_BSD branches extended to
+  illumos file by file (bsd_like() in chromium-illumos-src.py), kqueue kept
+  off. Stubs to replace later: file watcher (event ports), thread priorities
+  (scheduling classes), process creation time, /proc/self/maps symbolization.
+  The three scripts in ports/chromium apply in order: illumos-gn.py,
+  libcxx-illumos.py, chromium-illumos-src.py.
+- 2026-11-15 19:59: **Phase 0 result: GO.** base_unittests, 12 jobs,
+  44.6 min: 7,854 run, **7,410 passed (94.3%)**, 0 failed, 19 crashed,
+  38 timed out, 387 skipped (log ~/src/chromium-work/p0-tests.log; the JSON
+  summary was not written because I stopped the launcher at the very end).
+  Crashes/timeouts are mostly PartitionAlloc (AlternateTestParams*,
+  ThreadCache, AddressPoolManager.TooLargePool: huge address-space
+  reservations; illumos reserves swap for them), then thread pool/task
+  environment timing, SysInfo, DriveInfo, GLib pump, hardening death tests.
+  Trap: illumos pgrep -f sees only the first 80 chars of args (PRARGSZ).
+  Disk: VM free space fell to 4.6 GB during the run, from builds in
+  /export/home and 23 GB of backup-BE snapshots on /var (the graphics session
+  removed backup-1..-4 with the user's yes); the test run itself writes only
+  to /tmp (swap) and a small log.
+  Next: the browser (chrome target, ~50k steps, several GB more output) needs
+  disk the VM does not have while staying above 20 GB free.
 
 ## Track B started 2026-11-14 afternoon: goal Chromium browser with WebRTC
 
@@ -90,6 +210,32 @@ etc., 3 GB) are left alone and are the user's decision.
 5. Milestone: `base_unittests` builds and runs on OI. Measure time, peak
    RAM and disk, then extrapolate to `chrome`. The user decides go/no-go on
    Phase 1 with those numbers.
+
+**Progress 2026-11-14 afternoon:**
+- Installed from hipster on the user's yes: developer/clang-23 23.1.5,
+  runtime/python-313 3.13.16. Downloaded on the VM to ~/src/chromium-work/dl:
+  chromium-150.0.7871.186.tar.xz (sha256 aea4fe88… matches Google's
+  .hashes) and llvm-project-23.1.5.src.tar.xz.
+- **lld on illumos, solved:** three problems, fixed in two patches for the
+  oi-userland clang-23 component (worktree ~/src/oi-userland-chromium,
+  branch chromium-toolchain):
+  1. clang's Solaris driver refused `-fuse-ld=lld` (patch 01). lld now gets
+     the GNU-ld command line, the same one as with -fuse-ld=gld:
+     `-m elf_x86_64_sol2 --eh-frame-hdr`. ld.lld is looked up next to clang.
+  2. lld did not know the `*_sol2` emulations, and set no interpreter
+     (patch 02). The executable had no PT_INTERP, so the kernel ran it
+     without ld.so.1 and killed it. Now the emulation sets
+     ELFOSABI_SOLARIS and defaults to /usr/lib/amd64/ld.so.1.
+  3. TLS local-exec (patch 02): illumos ld.so.1 rounds the static TLS block
+     to M_TLSSTATALIGN (16 on amd64), whatever p_align is (rtld tls.c:172).
+     For Solaris, lld now uses TP - roundup(p_memsz, 16).
+- **Test** (standalone patched lld, linked with clang's exact GNU-mode
+  command line): thread_local of 1/4/8 bytes, a 64-byte-aligned one, a
+  thread_local std::string, a second thread, `__thread` in a shared
+  library, and C++ exceptions all pass, as PIE (ET_DYN) and as ET_EXEC.
+- clang-23 component: LLVM_ENABLE_PROJECTS="clang;lld", COMPONENT_REVISION=1
+  (supersedes hipster's 23.1.5), patches/01 and 02. `gmake prep` applies
+  them. The full build runs alone.
 
 WebRTC needs, for Phase 1: PulseAudio (OI has it) or ALSA (none on OI), so
 `use_pulseaudio=true`, `use_alsa=false`. Camera: V4L2 has no illumos

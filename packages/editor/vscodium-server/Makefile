@@ -24,6 +24,7 @@ include ../../../make-rules/shared-macros.mk
 # three and the two hashes, then rebase patches/ (see the version table in
 # notes/vscode-on-oi.md for the nearest working patch set).
 COMPONENT_VERSION =	1.143.17232
+COMPONENT_REVISION =	1
 VSCODE_VERSION =	1.143.1
 VSCODE_COMMIT =		e646868227c3e3a9e3f24277c8c7220be42c0be7
 

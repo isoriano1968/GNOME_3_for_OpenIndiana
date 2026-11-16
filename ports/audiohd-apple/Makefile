@@ -18,7 +18,11 @@
 # MacBook, Mac mini, Mac Pro Late 2013), and HDMI/DisplayPort output on the
 # GPU codecs' digital pins (patches/0002, 0003: e.g. DP audio on the Mac
 # Pro), output only on GPU HDMI/DP controllers (patches/0004), the
-# connected monitor's name and presence (patches/0005).
+# connected monitor's name and presence (patches/0005), the Haswell/Broadwell
+# display audio powered and clocked by i915n (patches/0006), no node past the
+# end of a function group (patches/0007), and all converters and pins of
+# Intel's Haswell..Kaby Lake HDMI codecs (patches/0008): HDMI audio on the
+# iMac14,1.
 # See notes/imac2019-network.md ("Sound").
 #
 # Pristine source: the illumos-gate snapshot the iMac's kernel was built
@@ -141,8 +145,11 @@ OSNET_VERSION=	0.5.11-2026.0.0.23395
 # .4 HDMI setup on ATI/AMD codecs (0003) without the log; .5 HDMI/DP output
 # only on GPU controllers without streams in GCAP (0004: O_RDWR was silent);
 # .6 monitor name and presence of HDMI/DP outputs (0005, hdmi-connected);
-# .7 0005 with "HDMI: "/"DisplayPort: " before each name
-PKG_VERSION=	$(OSNET_VERSION).7
+# .7 0005 with "HDMI: "/"DisplayPort: " before each name;
+# .8 Haswell/Broadwell display audio: i915n's power and CDCLK (0006), the
+# function group's node range without a node past its end (0007), all
+# converters and pins of Intel's Haswell..Kaby Lake HDMI codecs, in D0 (0008)
+PKG_VERSION=	$(OSNET_VERSION).8
 GATE_SHORT=	$(shell echo $(GATE_COMMIT) | cut -c1-10)
 REPO?=		$(HOME)/oi-repo
 PUBLISHER?=	oi-gnome

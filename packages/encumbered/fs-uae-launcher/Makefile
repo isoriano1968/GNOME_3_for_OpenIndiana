@@ -20,6 +20,9 @@
 # $(prefix)/share/fs-uae-launcher and links $(prefix)/bin/fs-uae-launcher to
 # it.  It calls python3, which is 3.9 on OpenIndiana -- the only Python with
 # PyQt5 here (library/python/pyqt5-39), so the launcher is a 3.9 package.
+# 3.2.35 prefers PyQt6 and falls back to PyQt5; it imports PyOpenGL at
+# startup (packages/python/PyOpenGL, with an illumos libGL fix).  It no
+# longer uses pkg_resources, so the 3.1.70 patch is gone.
 #
 
 BUILD_BITS =		NO_ARCH
@@ -28,16 +31,15 @@ BUILD_STYLE =		justmake
 include ../../../make-rules/shared-macros.mk
 
 COMPONENT_NAME =	fs-uae-launcher
-COMPONENT_VERSION =	3.1.70
-COMPONENT_REVISION =	1
+COMPONENT_VERSION =	3.2.35
 COMPONENT_SUMMARY =	FS-UAE Launcher, the configuration front end of FS-UAE
 COMPONENT_PROJECT_URL =	https://fs-uae.net/
 COMPONENT_FMRI =	emulators/fs-uae-launcher
 COMPONENT_CLASSIFICATION = Applications/System Utilities
 COMPONENT_SRC =		$(COMPONENT_NAME)-$(COMPONENT_VERSION)
 COMPONENT_ARCHIVE =	$(COMPONENT_SRC).tar.xz
-COMPONENT_ARCHIVE_URL =	https://fs-uae.net/files/FS-UAE-Launcher/Stable/$(COMPONENT_VERSION)/$(COMPONENT_ARCHIVE)
-COMPONENT_ARCHIVE_HASH = sha256:caf27cb1ae38575dd211427a0bd4a04be3766451f9fb6d134cbd88098f40dfa7
+COMPONENT_ARCHIVE_URL =	https://github.com/FrodeSolheim/fs-uae-launcher/releases/download/v$(COMPONENT_VERSION)/$(COMPONENT_ARCHIVE)
+COMPONENT_ARCHIVE_HASH = sha256:cdfd74cd99281931a904340d414c7ebc44ddbdd0d0d599b3eb9818d58105dc25
 COMPONENT_LICENSE =	GPLv2
 COMPONENT_LICENSE_FILE = fs-uae-launcher.license
 
@@ -64,9 +66,10 @@ COMPONENT_POST_INSTALL_ACTION += \
 
 TEST_TARGET =		$(NO_TESTS)
 
-# PyQt5 and requests are needed only at run time; the manifest names them
-# with explicit depend actions (requests-39 is not needed to build, so it is
-# not listed here, where prep would install it).
+# PyOpenGL, PyQt5 and requests are needed only at run time; the manifest
+# names them with explicit depend actions (pyopengl-39 and requests-39 are
+# not needed to build, so they are not listed here, where prep would install
+# them).
 REQUIRED_PACKAGES += library/python/pyqt5-39
 REQUIRED_PACKAGES += runtime/python-39
 REQUIRED_PACKAGES += text/gnu-gettext

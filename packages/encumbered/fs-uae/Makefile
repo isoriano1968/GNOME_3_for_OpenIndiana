@@ -13,16 +13,16 @@
 # Copyright 2022 Till Wegmueller
 #
 
-# OpenIndiana project: the same as our oi-userland branch fs-uae-update
-# (notes/oi-userland-pr-fs-uae.md): 3.2.35 with the 68k JIT compiler on
-# (oi-userland builds --disable-jit).  The JIT needs one illumos fix,
-# patches/jit-exception-handler-regset.patch (<sys/regset.h> for the
-# REG_RAX... gregs indices).  patches/serial-select-nfds.patch: select(fd + 1)
-# instead of select(FD_SETSIZE = 65536) once per scanline in readseravail();
+# OpenIndiana project: the same as OpenIndiana/oi-userland#28320 (branch
+# fs-uae-3.2.35, notes/oi-userland-pr-fs-uae.md): 3.2.35 with the 68k JIT
+# compiler on.  patches/illumos-build.patch is FrodeSolheim/fs-uae#397
+# (configure finds libsocket/libnsl, <sys/regset.h> for the JIT, ...);
+# patches/serial-select-nfds.patch is FrodeSolheim/fs-uae#396: select(fd + 1)
+# instead of select(FD_SETSIZE = 65536) once per scanline in readseravail(),
 # 12% faster with the JIT on the iMac (tools/fsuae-bench, 2026-11-09).
 # Published to the amix repository next to emulators/fs-uae-launcher.
 
-BUILD_BITS=64 # for binaries or 32_and_64 for libraries
+USE_PARALLEL_BUILD=	yes
 include ../../../make-rules/shared-macros.mk
 
 COMPONENT_NAME=		fs-uae
@@ -38,19 +38,15 @@ COMPONENT_ARCHIVE_HASH=	sha256:f3d3cb8d3df34b0b0125c45a5a3e187ff71050be5dc8455cc
 COMPONENT_LICENSE=	GPLv2
 COMPONENT_LICENSE_FILE=	fs-uae.txt
 
-USE_PARALLEL_BUILD=	yes
 TEST_TARGET=$(NO_TESTS) # if no testsuite enabled
 include $(WS_MAKE_RULES)/encumbered.mk
 include $(WS_MAKE_RULES)/common.mk
 
-COMPONENT_PRE_CONFIGURE_ACTION = mkdir $(SOURCE_DIR)/dist/solaris; cp -r files/* $(SOURCE_DIR)/dist/solaris; cd $(SOURCE_DIR); autoreconf -fi
+# The patches change configure.ac and Makefile.am
+COMPONENT_PREP_ACTION += ( cd $(@D) && PATH="$(PATH)" $(AUTORECONF) -fi ) ;
 
-LDFLAGS += -lsocket -lnsl
-
-CONFIGURE_ENV += "LDFLAGS=$(LDFLAGS)"
-
-# The 68k JIT compiler (x86-64); patches/jit-exception-handler-regset.patch
-# makes it build on illumos.
+# The 68k JIT compiler (x86-64); patches/illumos-build.patch makes it build
+# on illumos.
 CONFIGURE_OPTIONS += --enable-jit
 
 # Auto-generated dependencies

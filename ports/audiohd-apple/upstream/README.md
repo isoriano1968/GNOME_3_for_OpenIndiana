@@ -5,7 +5,7 @@ user's steps, from their own accounts. Nothing has been posted.
 
 | File | What |
 |---|---|
-| `0001-NNNNN-audiohd-Apple-iMac-MacBook-CS4206-speakers-sil.patch` | the change, `git format-patch` against illumos-gate master b1c424a261 (2026-11-08); author isoriano1968, no trailers |
+| `0001-NNNNN-audiohd-Apple-iMac-MacBook-CS4206-speakers-sil.patch` | the change, `git format-patch` against illumos-gate master b1c424a261 (2026-11-08); author isoriano1968, no trailers. Applies unchanged to master 1a97ad9a71 (2026-11-10): see notes/audiohd-apple-upstream.md |
 | `issue.md` | text for the illumos-gate issue (symptom, cause, Linux references, hardware) |
 | `testing.md` | what was built and tested, and the exact tests still to do |
 

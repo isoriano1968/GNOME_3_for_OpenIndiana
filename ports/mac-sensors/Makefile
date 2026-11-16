@@ -18,6 +18,10 @@
 # of any machine (illumos ksensors) on a drawing of the machine, and the fan
 # presets Auto / Cool / Cooler / Max through smcfan(8) (pfexec, rights profile
 # "Apple SMC Fan Control", both from driver/sensor/applesmc 0.0.3 on).
+# The illumos ksensors (root 0600, ksensor_open() wants sys_devices) are
+# read by the helper ksensor-read through pfexec and the rights profile
+# "Mac Sensors" (file_dac_read, sys_devices), which prof_attr.d adds to
+# "Console User".
 #
 # This project's own code: the source is this directory (no upstream
 # archive).  Installed as an application with a desktop file and a hicolor
@@ -39,16 +43,28 @@ BUILD_DIR=		$(CURDIR)/build
 PROTO=			$(BUILD_DIR)/proto
 REPO?=			$(HOME)/oi-repo
 # branch version: year.0.0.revision, as oi-userland
-PKG_VERSION=		$(COMPONENT_VERSION)-2026.0.0.0
+PKG_VERSION=		$(COMPONENT_VERSION)-2026.0.0.1
 
 all: $(BUILD_DIR)/.built
 
-$(BUILD_DIR)/.built: mac-sensors.py $(APP_ID).desktop $(APP_ID).svg
+CC=			/usr/bin/gcc
+CFLAGS=			-m64 -O2 -Wall -Wextra -Werror
+
+$(BUILD_DIR)/.built: mac-sensors.py ksensor-read.c mac-sensors.exec_attr \
+    mac-sensors.prof_attr $(APP_ID).desktop $(APP_ID).svg
 	rm -rf $(PROTO)
-	mkdir -p $(PROTO)/usr/bin $(PROTO)/usr/share/applications \
-	    $(PROTO)/usr/share/icons/hicolor/scalable/apps
-	sed -e '1s|^#!.*|#!$(PYTHON)|' mac-sensors.py > $(PROTO)/usr/bin/mac-sensors
+	mkdir -p $(PROTO)/usr/bin $(PROTO)/usr/lib/mac-sensors \
+	    $(PROTO)/usr/share/applications \
+	    $(PROTO)/usr/share/icons/hicolor/scalable/apps \
+	    $(PROTO)/etc/security/exec_attr.d $(PROTO)/etc/security/prof_attr.d
+	sed -e '1s|^#!.*|#!$(PYTHON)|' -e 's|@LIBDIR@|/usr/lib|' \
+	    mac-sensors.py > $(PROTO)/usr/bin/mac-sensors
 	chmod 0555 $(PROTO)/usr/bin/mac-sensors
+	$(CC) $(CFLAGS) -o $(PROTO)/usr/lib/mac-sensors/ksensor-read ksensor-read.c
+	chmod 0555 $(PROTO)/usr/lib/mac-sensors/ksensor-read
+	sed -e 's|@LIBDIR@|/usr/lib|' mac-sensors.exec_attr \
+	    > $(PROTO)/etc/security/exec_attr.d/mac-sensors
+	cp mac-sensors.prof_attr $(PROTO)/etc/security/prof_attr.d/mac-sensors
 	cp $(APP_ID).desktop $(PROTO)/usr/share/applications/
 	cp $(APP_ID).svg $(PROTO)/usr/share/icons/hicolor/scalable/apps/
 	touch $@

@@ -40,6 +40,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, Gdk, GLib, Gio  # noqa: E402
 
 APP_ID = "org.openindiana.MacSensors"
+VERSION = "1.3"
 REFRESH_S = 2
 HISTORY = 300			# samples: 10 minutes at 2 s
 
@@ -97,7 +98,53 @@ SENSOR_IOCTL_SCALAR = ((ord('s') << 24) | (ord('e') << 16) |
 SCALAR_FMT = "=IiIIq"		# unit, gran, prec, pad, value (sys/sensors.h)
 
 
+KSENSOR_READ = "@LIBDIR@/mac-sensors/ksensor-read"
+SENSOR_PROFILE = "Mac Sensors"
+
+
+def _ksensor_value(unit, gran, value):
+    """Degrees C from a ksensor scalar, None for other units."""
+    if unit != 1 or gran == 0:		# SENSOR_UNIT_CELSIUS
+        return None
+    return value / gran if gran > 0 else value * -gran
+
+
+def _ksensors_by_helper():
+    """The ksensors through ksensor-read, run with pfexec(1): the nodes are
+    root 0600 and ksensor_open() wants sys_devices, which the "Mac Sensors"
+    rights profile grants that helper (the console user has it through
+    "Console User"). Empty when the helper or the profile is missing."""
+    if not os.access(KSENSOR_READ, os.X_OK):
+        return {}
+    try:
+        res = subprocess.run([PFEXEC, KSENSOR_READ], capture_output=True,
+                             text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    out = {}
+    for line in res.stdout.splitlines():
+        parts = line.split()
+        if len(parts) != 4 or parts[0].startswith("smc/"):
+            continue		# SMC values come through smcstat
+        try:
+            v = _ksensor_value(int(parts[1]), int(parts[2]), int(parts[3]))
+        except ValueError:
+            continue
+        if v is not None:
+            out[parts[0]] = v
+    return out
+
+
+_use_helper = False
+
+
 def read_ksensors():
+    """The kernel temperature sensors, {"<class>/<name>": degrees C}: read
+    directly where the nodes are open to the user (root), else through
+    the privileged helper."""
+    global _use_helper
+    if _use_helper:
+        return _ksensors_by_helper()
     out = {}
     base = "/dev/sensors/temperature"
     if not os.path.isdir(base):
@@ -114,12 +161,15 @@ def read_ksensors():
                     fcntl.ioctl(fd, SENSOR_IOCTL_SCALAR, buf)
                 finally:
                     os.close(fd)
+            except PermissionError:
+                _use_helper = True
+                return _ksensors_by_helper()
             except OSError:
                 continue
             unit, gran, _p, _x, value = struct.unpack(SCALAR_FMT, buf)
-            if unit != 1 or gran == 0:
-                continue
-            out["%s/%s" % (cls, name)] = value / gran if gran > 0 else value * -gran
+            v = _ksensor_value(unit, gran, value)
+            if v is not None:
+                out["%s/%s" % (cls, name)] = v
     return out
 
 
