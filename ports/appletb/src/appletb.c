@@ -387,6 +387,36 @@ appletb_disconnect(dev_info_t *dip)
 	return (USB_SUCCESS);
 }
 
+/*
+ * 05ac:1281 is Apple's recovery-mode (DFU) device.  "CPID:8002" in its
+ * serial string makes it the T1.  The T1 has no firmware of its own: the
+ * Mac's boot firmware loads it (EFI/APPLE/EMBEDDEDOS on the internal disk's
+ * EFI partition) at every power-on.  When that is missing, for instance
+ * after the partition was recreated, the T1 stays in recovery mode and
+ * offers no Touch Bar, camera or light sensor.
+ */
+#define	APPLETB_VID		0x05ac
+#define	APPLETB_PID_RECOVERY	0x1281
+
+static boolean_t
+appletb_t1_recovery(usb_client_dev_data_t *dd)
+{
+	usb_dev_descr_t *d = dd->dev_descr;
+
+	return (d != NULL && d->idVendor == APPLETB_VID &&
+	    d->idProduct == APPLETB_PID_RECOVERY && dd->dev_serial != NULL &&
+	    strstr(dd->dev_serial, "CPID:8002") != NULL);
+}
+
+static boolean_t
+appletb_is_recovery(usb_client_dev_data_t *dd)
+{
+	usb_dev_descr_t *d = dd->dev_descr;
+
+	return (d != NULL && d->idVendor == APPLETB_VID &&
+	    d->idProduct == APPLETB_PID_RECOVERY);
+}
+
 static int
 appletb_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
 {
@@ -422,6 +452,20 @@ appletb_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
 		ddi_soft_state_free(appletb_statep, instance);
 		return (DDI_FAILURE);
 	}
+	/*
+	 * A device in recovery mode: nothing to drive.  Say so for the T1
+	 * (once per attach attempt), stay silent for any other Apple device
+	 * in recovery mode, and do not attach.
+	 */
+	if (appletb_is_recovery(atb->atb_dev_data)) {
+		if (appletb_t1_recovery(atb->atb_dev_data))
+			dev_err(dip, CE_WARN, "T1 in recovery mode: Touch Bar "
+			    "firmware not running");
+		usb_client_detach(dip, atb->atb_dev_data);
+		ddi_soft_state_free(appletb_statep, instance);
+		return (DDI_FAILURE);
+	}
+
 	mutex_init(&atb->atb_lock, NULL, MUTEX_DRIVER,
 	    atb->atb_dev_data->dev_iblock_cookie);
 	atb->atb_own_if = atb->atb_dev_data->dev_curr_if;

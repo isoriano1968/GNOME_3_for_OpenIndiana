@@ -34,7 +34,7 @@ COMPONENT_LICENSE=	CDDL-1.0
 COMPONENT_LICENSE_FILE=	$(COMPONENT_NAME).license
 # Built against the OS's own headers (sys/usb/usba.h is in system/header).
 OSNET_VERSION=		0.5.11-2026.0.0.23344
-PKG_VERSION=		0.5.11-2026.0.0.1
+PKG_VERSION=		0.5.11-2026.0.0.2
 REPO?=			$(HOME)/oi-repo
 
 # The iBridge's light-sensor interface in configuration 1.  Assumed 3

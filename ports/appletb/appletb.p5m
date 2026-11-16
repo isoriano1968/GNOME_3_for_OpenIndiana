@@ -32,7 +32,10 @@ dir path=kernel/drv/amd64 group=sys mode=0755 owner=root \
 file appletb path=kernel/drv/amd64/appletb group=sys mode=0755 owner=root \
     reboot-needed=true variant.opensolaris.zone=global
 
-driver name=appletb alias=usbif5ac,8600.config1.$(ALS_IF) \
+# usb5ac,1281: Apple's recovery-mode device.  appletb does not attach to
+# it; for the T1 (CPID:8002) it says, when it probes the device, that the Touch Bar
+# firmware is not running.
+driver name=appletb alias=usbif5ac,8600.config1.$(ALS_IF) alias=usb5ac,1281 \
     variant.opensolaris.zone=global
 
 license appletb.license license="$(COMPONENT_LICENSE)"
