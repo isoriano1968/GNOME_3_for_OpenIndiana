@@ -237,6 +237,29 @@ atopcase_kbd_report(atopcase_t *sc, const uint8_t *rep, uint16_t len)
 	mutex_exit(&kb->ak_lock);
 }
 
+/*
+ * Whether a key or modifier is down (from the last report).  While one is,
+ * the worker polls instead of waiting for the GPE, so that a release whose
+ * GPE was lost does not leave kbtrans repeating the key.
+ */
+boolean_t
+atopcase_kbd_held(atopcase_t *sc)
+{
+	atopcase_kbd_t *kb = &sc->as_kbd;
+	boolean_t held = B_FALSE;
+	int i;
+
+	mutex_enter(&kb->ak_lock);
+	if (kb->ak_last_mods != 0)
+		held = B_TRUE;
+	for (i = 0; i < ATOPCASE_KBD_NKEYS && !held; i++) {
+		if (kb->ak_last_raw[i] != 0)
+			held = B_TRUE;
+	}
+	mutex_exit(&kb->ak_lock);
+	return (held);
+}
+
 /* kbtrans LED_* bits to the HID output report bits */
 int
 atopcase_kbd_leds_to_hid(int leds)

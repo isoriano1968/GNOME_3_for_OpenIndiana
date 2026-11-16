@@ -235,7 +235,7 @@ static void
 atopcase_worker(void *arg)
 {
 	atopcase_t *sc = arg;
-	boolean_t busy = B_FALSE, gpe, led;
+	boolean_t busy = B_FALSE, held = B_FALSE, gpe, led;
 	clock_t ticks;
 	uint8_t ledrep[2];
 	int leds, n, err;
@@ -243,10 +243,15 @@ atopcase_worker(void *arg)
 	mutex_enter(&sc->as_lock);
 	while (!sc->as_stop) {
 		if (!sc->as_led_pending && !sc->as_gpe_pending) {
-			if (sc->as_use_gpe)
+			/*
+			 * With the GPE: sleep until it fires (1 s safety
+			 * poll), but poll at the busy rate while a key is
+			 * held, so that its release is never late.
+			 */
+			if (sc->as_use_gpe && !held)
 				ticks = drv_usectohz(1000000);
 			else
-				ticks = drv_usectohz(1000 * (busy ?
+				ticks = drv_usectohz(1000 * (busy || held ?
 				    atopcase_busy_poll_ms :
 				    atopcase_idle_poll_ms));
 			(void) cv_reltimedwait(&sc->as_cv, &sc->as_lock,
@@ -276,8 +281,22 @@ atopcase_worker(void *arg)
 		}
 		busy = (n > 0);
 
-		if (gpe && sc->as_use_gpe)
+		if (gpe && sc->as_use_gpe) {
 			(void) AcpiFinishGpe(NULL, sc->as_gpe);
+			/*
+			 * A packet that arrived after the last read but
+			 * before the GPE was re-armed may raise no new GPE
+			 * (a lost key release: the key repeats).  Read once
+			 * more now that the GPE is armed again.
+			 */
+			for (n = 0; n < 16; n++) {
+				if (atopcase_receive_packet(sc) == EAGAIN)
+					break;
+			}
+			if (n > 0)
+				busy = B_TRUE;
+		}
+		held = atopcase_kbd_held(sc);
 
 		mutex_enter(&sc->as_lock);
 	}

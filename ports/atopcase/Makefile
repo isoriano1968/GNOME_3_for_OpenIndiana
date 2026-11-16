@@ -56,7 +56,7 @@ SRC=			$(CURDIR)/src
 
 # As ports/applesmc: 0.5.11 like the osnet drivers, branch part = year,
 # our revision; built against (and incorporated with) osnet 23344.
-PKG_VERSION=		0.5.11-2026.0.0.2
+PKG_VERSION=		0.5.11-2026.0.0.3
 REPO?=			$(HOME)/oi-repo
 PROTO=			$(BUILD_DIR)/proto
 
