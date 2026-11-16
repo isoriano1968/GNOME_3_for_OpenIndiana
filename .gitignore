@@ -23,3 +23,7 @@ notes/macpro-2013/VFCT.bin
 notes/macpro-2013/acpi-tables/
 notes/macpro-2013/linux-*.txt
 notes/macpro-2013/dpm6/dpm6-boot-messages.txt
+
+# non-public files and directories carry .local in their name: never committed
+*.local
+*.local.*
