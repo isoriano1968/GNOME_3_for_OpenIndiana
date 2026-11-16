@@ -1,0 +1,12 @@
+#
+# This file and its contents are supplied under the terms of the
+# Common Development and Distribution License ("CDDL"), version 1.0.
+#
+# Copyright 2026 Ignacio Soriano
+#
+# applesmc-fancurve is a shell script: any SUNWcs and bash will do.
+# pkgdepend resolve pins both to the build machine's versions, which a
+# system on an older osnet (the MacBook's 23344) cannot satisfy; drop the
+# versions after the resolve step (FINAL_TRANSFORMS).
+<transform depend fmri=(pkg:/)?SUNWcs@.* -> edit fmri @.*$ "">
+<transform depend fmri=(pkg:/)?shell/bash@.* -> edit fmri @.*$ "">

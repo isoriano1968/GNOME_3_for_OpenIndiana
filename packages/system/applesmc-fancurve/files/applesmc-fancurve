@@ -11,7 +11,8 @@
 # on top of smcfan(8): every INTERVAL seconds the hottest memory, CPU, GPU and
 # chipset sensors (smcstat's temperature table) give a fan floor between the SMC's own minimum
 # and the maximum; smcfan -m sets it.  The SMC only ever raises the fan
-# above that floor.  Up at once, down by at most STEP rpm per interval.
+# above that floor.  The first floor is set at once; after that up at once,
+# down by at most STEP rpm per interval.
 # Unreadable sensors: maximum.  On exit: back to the SMC (smcfan -s auto).
 #
 # Curves (start = minimum fan, full = maximum fan), in degrees C:
@@ -29,7 +30,7 @@
 #
 PATH=/usr/sbin:/usr/bin
 INTERVAL=${INTERVAL:-5}
-STEP=${STEP:-50}
+STEP=${STEP:-100}
 LOG=${LOG:-}
 
 restore() { smcfan -s auto >/dev/null 2>&1; exit 0; }
@@ -42,7 +43,9 @@ read -r FMIN FMAX < <(smcfan | awk '$1 ~ /^F[0-9]+$/ {
 	END { if (lo != "") print lo, hi }')
 [ -n "$FMIN" ] && [ -n "$FMAX" ] || { FMIN=790; FMAX=1900; }
 
-cur=$FMAX
+# No ramp down from the maximum at start: on a MacBook Pro (about
+# 2000-6000 rpm) that kept the fans above 4000 rpm for minutes after boot.
+cur=0
 while :; do
 	want=$(smcstat 2>/dev/null | awk -v lo="$FMIN" -v hi="$FMAX" '
 	function lvl(t, a, b) { if (t <= a) return 0; if (t >= b) return 1; return (t - a) / (b - a) }

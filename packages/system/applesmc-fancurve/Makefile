@@ -24,6 +24,7 @@ include ../../../make-rules/shared-macros.mk
 
 COMPONENT_NAME =	applesmc-fancurve
 COMPONENT_VERSION =	1.1
+COMPONENT_REVISION =	2
 COMPONENT_SUMMARY =	Fan temperature curve for Intel Macs (Apple SMC)
 COMPONENT_PROJECT_URL =	https://github.com/isoriano1968
 COMPONENT_FMRI =	system/applesmc-fancurve
@@ -32,6 +33,9 @@ COMPONENT_LICENSE =	CDDL
 COMPONENT_LICENSE_FILE = applesmc-fancurve.license
 
 include $(WS_MAKE_RULES)/common.mk
+
+# Unversioned SUNWcs and bash dependencies (see applesmc-fancurve.mog).
+FINAL_TRANSFORMS +=	$(COMPONENT_DIR)/applesmc-fancurve.mog
 
 
 # driver/sensor/applesmc (smcfan) is a manual dependency in the manifest:
