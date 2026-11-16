@@ -76,3 +76,40 @@ would only hide it, so the first patch makes the hang say where it is.
 The per-boot kmdb switches from 5e stay valid as quick cross-checks:
 `tsc_master_slave_sync_needed/W 0`, `idle_cpu_prefer_mwait/W 0`,
 `apix_enable/W 0`. They are tests, not the fix.
+
+## 5. 2026-11-16: all 8 CPUs with the patched unix — not yet a fix
+
+With the test medium (notes/macbookpro-test-medium.md), the default
+entry brought up all 8 CPUs on the MacBookPro14,3, from the stick and on
+the system installed from it (user). No WARNING appeared, so no step
+stalled for 5 s. This must not be taken as a fix; the patch is meant as
+a diagnostic only.
+
+What differs from the hang boots:
+- **Patch timing, control CPU only.** In `tsc_sync_master()` both spin
+  loops (interrupts off) now run `tsc_sync_check()`, which calls
+  `tsc_read()` before it looks at `mp_startup_report`, so even with
+  reporting off they spin slower. `mp_startup_wait_target()` calls
+  `gethrtime()` each spin while `mp_startup_report > 0`. The target CPU
+  only gained a few byte stores.
+- **Boot environment before the APs start.** `main()` runs `consconfig()`
+  and `i_ddi_forceattach_drivers()` before `start_other_cpus()`. Then: a
+  USB keyboard through an adapter that looped on "Connecting device on port
+  2 failed" (xHCI resets and interrupts while cpu0 ran the handshakes).
+  Now: the internal keyboard (atopcase), and atopcase, applesmc and
+  applegmux attach first.
+- **Console font** 32x64 instead of 16x32 (little output in a normal
+  boot; least likely).
+- Same: kernel commit, microcode files, firmware.
+
+The TSC ping-pong has no race visible in the source, so the environment
+(the USB reconnect loop) ranks first, the patch timing second.
+
+Experiments (one boot each, all CPUs, the user's OK for each):
+| | boot | tells |
+|---|---|---|
+| E0 | the same system, 3 more boots | whether 8 CPUs are reproducible |
+| E1 | `boot -kd`, `mp_startup_report/Z 0`, `:c` | the gethrtime spins out (the TSC-sync rdtsc stays) |
+| E2 | a BE with a unix carrying only the boot_fb fix (no AP-start patch) | 8 CPUs every time: the patch is innocent, the environment changed; a hang: the patch's timing hides the bug, and the real fix belongs in the handshake |
+| E3 | E2 + the old USB keyboard through the adapter at boot | whether the reconnect loop brings the hang back |
+| E4 | E2 with `exclude: drv/atopcase` in /etc/system (USB-C keyboard direct) | whether atopcase's early attach matters |
