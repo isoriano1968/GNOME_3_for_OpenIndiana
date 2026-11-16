@@ -482,6 +482,38 @@ code, not into a permanent tunable.
 
 ### 4. Touch Bar (research only)
 
+**2026-11-16, on the machine: the T1 is in recovery mode.** `cfgadm -lv`
+shows usb1/3 as "Apple Mobile Device (Recovery Mode)", CPID 8002 (the T1),
+and no 05ac:8600 iBridge; prtconf has no iBridge node. So there is no
+Touch Bar, camera or light-sensor interface for appletb to bind to.
+- Cause: the T1 has no firmware in ROM. At every power-on, the Mac's boot
+  firmware loads its OS from the internal disk's EFI partition,
+  `EFI/APPLE/EMBEDDEDOS/` (`combined.memboot`, about 30 MB; personalised
+  to the chip). The OI whole-disk install (`zpool create -B`) made a new,
+  empty ESP, so that folder is gone; we then put FAT16 and the loader
+  there (notes/illumos-esp-4kn). The Linux T1 projects report the same
+  after whole-disk installs.
+- Not fixable from a driver, a USB reset or a cold power-off.
+- Ways back (each the user's decision; none tested here):
+  1. macOS (Internet Recovery, Cmd-Option-R) installing macOS writes
+     `EFI/APPLE` back. It needs room on the internal disk, i.e. a
+     repartition, so not without a plan for the OI pool.
+  2. `t1-revive` (Linux, github.com/niconistal/t1-revive): has the T1
+     fetch its Apple-signed data from Apple's servers and rebuilds the
+     folder, from Linux alone. Needs a live Linux with network, mains
+     power, about 5 min. Reported working on a 14,3 and others; one 14,3
+     report says the firmware did not load from the ESP afterwards.
+  3. A copy of `EFI/APPLE` from this machine, if one exists (it is
+     personalised, so not from another Mac).
+  Whether Apple's firmware reads `EMBEDDEDOS` from a FAT16 ESP with
+  4096-byte sectors is open (it boots our loader from it).
+- appletb 0.5.11-2026.0.0.2 also binds `usb5ac,1281`: it does not
+  attach, and for CPID:8002 it says "T1 in recovery mode: Touch Bar
+  firmware not running" (other Apple devices in recovery: silent).
+- Installer lesson (OI-Apple installer): on T1 (and T2) Macs the ESP's
+  `EFI/APPLE` must survive the install: back it up before the pool is
+  created, restore it into the new ESP after installboot.
+
 - The T1 (iBridge, USB 05ac:8600) only shows Esc/F-keys once a driver
   sets its mode (Linux apple-ib-tb, GPL, reference only: a HID feature
   report for the mode and one for the display).
