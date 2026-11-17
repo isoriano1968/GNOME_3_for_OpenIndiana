@@ -1418,6 +1418,10 @@ run 7 (5,925 steps) building without failures at 10:40. Fixes of note:
   no RLIMIT_NPROC; 32-bit thread ids.
 - Runpaths: NSS (/usr/lib/mps), libdrm (/usr/lib/xorg) and Mesa
   (/usr/lib/mesa) via the toolchain's -R (pkg-config gives only -L).
+  Trap: any change to the toolchain's link flags relinks protoc, and then
+  every generated .pb/.gen.h is "older than protoc", so ~13,000 steps
+  (perfetto, base, net...) rebuild although the outputs are identical (the
+  proto actions have no restat). Get link flags right before a long build.
 - The scripts write a file only when its content changes (they rewrote
   everything before, so each rerun made ninja rebuild 278 files'
   dependents).
@@ -1426,6 +1430,37 @@ run 7 (5,925 steps) building without failures at 10:40. Fixes of note:
   ARC plus 24 clang jobs swapped sshd out for an hour.
 - Next: link, then ports/chromium/smoke-chrome.sh (headless, no window,
   no network).
+- **WebRTC needs camera and microphone (user, 2026-11-17).** Microphone and
+  speakers: use_pulseaudio = true (Linux audio manager, PulseAudio 17 over
+  audiohd/usb_ac). Camera: Chromium's V4L2 capture (media/capture/video/linux)
+  on illumos usbvc(4D), which today does QUERYCAP, ENUM_FMT, G/S_FMT,
+  REQBUFS/QUERYBUF/QBUF/DQBUF (mmap), STREAMON/OFF, inputs, controls and
+  G/S_PARM, but only YUYV and NV12 (no MJPEG, which most USB 2 webcams need
+  for 720p30) and no VIDIOC_ENUM_FRAMESIZES/ENUM_FRAMEINTERVALS (Chromium
+  enumerates sizes and rates with them); sys/videodev2.h is an old V4L2
+  subset without those structs. Work: usbvc gets MJPEG and the two
+  enumeration ioctls (the UVC frame descriptors are already parsed), plus
+  the newer videodev2.h definitions; Chromium's linux capture code builds
+  for illumos against sys/videodev2.h. Built-in cameras: Mac Pro 2013 has
+  none (USB UVC webcam); the late-2013 iMacs' FaceTime HD is PCIe
+  (Broadcom 1570, only a reverse-engineered GPL Linux driver), so a USB UVC
+  webcam is the dependable path there too. The user's choice: a USB
+  audio/video webcam (UVC camera on usbvc, UAC microphone on usb_ac).
+  Driver: illumos-gate branch usbvc-v4l2 (b676f0ef; enumeration ioctls,
+  poll(2) which Chromium needs before every DQBUF, frame-based formats;
+  notes/usbvc-v4l2-webcam.md). Chromium side (2026-11-17, applied after
+  run 8): the camera stubs are gone, illumos takes FreeBSD's V4L2 branches;
+  illumos-gn.py puts a <linux/videodev2.h> shim (includes <sys/videodev2.h>)
+  and the branch's sys/videodev2.h (ports/chromium/files/include/sys, until
+  OI ships it) into the toolchain's -isystem dir. On the VM tree, first
+  restore create_video_capture_device_factory.cc,
+  video_capture_buffer_tracker_factory_impl.cc and media/capture/BUILD.gn
+  from .illumos-orig.
+- Source pin for the component: the FreeBSD set is freebsd-ports
+  9d136dd8c7f497580f5db8dc54f3b90e0c4b937b (2026-11-14, "devel/electron43:
+  Update to 43.8.10 and use inotify-based file watcher"),
+  devel/electron43/files/patch-* without patch-electron_* (1,614 of 1,729
+  files; all 1,614 identical by git blob hash to what the VM build used).
 
 ## 8. Packages (oi-userland components)
 

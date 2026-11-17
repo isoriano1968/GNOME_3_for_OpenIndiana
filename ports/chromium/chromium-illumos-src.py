@@ -319,8 +319,6 @@ def fbsd_partial():
 
 
 CXX_BSD_KEEP = {
-    # cameras: edited below (no V4L2)
-    "media/capture/video/create_video_capture_device_factory.cc",
     # stack bounds: FreeBSD's pthread_attr_get_np (below), no <pthread_np.h>
     "third_party/blink/renderer/platform/wtf/stack_util.cc",
 }
@@ -476,14 +474,8 @@ edit("services/device/usb/usb_service.cc", [
     ("#elif (BUILDFLAG(IS_BSD) || BUILDFLAG(IS_SOLARIS))\n  return base::WrapUnique(new UsbServiceImpl());",
      "#elif BUILDFLAG(IS_BSD)\n  return base::WrapUnique(new UsbServiceImpl());"),
 ])
-# Cameras: no V4L2 on illumos; a factory without devices.
-edit("media/capture/video/create_video_capture_device_factory.cc", [
-    ("#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_BSD)\n  return std::make_unique<VideoCaptureDeviceFactoryLinux>(ui_task_runner);",
-     "#if BUILDFLAG(IS_SOLARIS)\n  // No camera interface on illumos yet (no V4L2): a factory without devices.\n"
-     "  auto factory = std::make_unique<FakeVideoCaptureDeviceFactory>();\n"
-     "  factory->SetToCustomDevicesConfig({});\n  return factory;\n"
-     "#elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_BSD)\n  return std::make_unique<VideoCaptureDeviceFactoryLinux>(ui_task_runner);"),
-])
+# Cameras: V4L2 on usbvc(4D) through the BSD branches (illumos-gn.py adds
+# <linux/videodev2.h>).
 # v8: the out-of-bounds signal (the trap handler itself stays off: not in
 # V8_TRAP_HANDLER_SUPPORTED for illumos).
 edit("v8/src/trap-handler/handler-inside-posix.h", [
@@ -759,6 +751,26 @@ for rel in ("base/process/launch.h", "base/process/kill.h", "base/process/kill_p
     edit(rel, [("#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_BSD)\n",
                 "#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_BSD) || \\\n"
                 "    BUILDFLAG(IS_SOLARIS)\n")])
+def edit_n(rel, old, new, n):
+    """Replaces all n occurrences of old (done when new is already there)."""
+    p = os.path.join(root, rel)
+    s = open(p).read()
+    if new in s:
+        return
+    if s.count(old) != n:
+        sys.exit("%s: found %d times, expected %d: %r" % (rel, s.count(old), n, old[:70]))
+    if not os.path.exists(p + ".illumos-orig"):
+        shutil.copy2(p, p + ".illumos-orig")
+    put(p, s.replace(old, new))
+
+
+# Link (run 7): BSD branches whose implementation illumos does not build.
+# Dawn on Vulkan images: Vulkan is off on illumos (illumos-gn.py leaves
+# external_vk_image_dawn_representation.cc out).
+edit_n("gpu/command_buffer/service/shared_image/external_vk_image_backing.cc",
+       "#if (BUILDFLAG(IS_LINUX) || (BUILDFLAG(IS_BSD) || BUILDFLAG(IS_SOLARIS))) && BUILDFLAG(USE_DAWN)\n",
+       "#if (BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_BSD)) && BUILDFLAG(USE_DAWN)\n", 2)
+
 # FreeBSD patches skipped whole (fbsd-fail.txt), the parts illumos needs.
 # Not needed: dns_config_service_posix.cc (OpenBSD pledge), gtk_compat.cc
 # (OI has the Linux sonames, libgtk-3.so.0 etc.), select_file_dialog.h

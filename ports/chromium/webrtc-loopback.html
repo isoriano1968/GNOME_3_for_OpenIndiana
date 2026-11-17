@@ -1,0 +1,45 @@
+<!doctype html>
+<!-- WebRTC loopback test for the OI Chromium: camera + microphone through two
+     RTCPeerConnections in one page (no network, no server). Results go into
+     <pre id=r>, which webrtc-test.sh reads with --dump-dom. With
+     --use-fake-device-for-media-stream it tests the WebRTC stack; without it,
+     the real devices (V4L2/usbvc camera, PulseAudio microphone). -->
+<title>webrtc-loopback</title>
+<pre id=r>running</pre>
+<script>
+const out = [];
+const log = (s) => { out.push(s); document.getElementById('r').textContent = out.join('\n'); };
+(async () => {
+  try {
+    const devs = await navigator.mediaDevices.enumerateDevices();
+    log('devices: ' + devs.map(d => d.kind + ':' + (d.label || '?')).join(', '));
+    const s = await navigator.mediaDevices.getUserMedia({
+      video: {width: 640, height: 480}, audio: true});
+    for (const t of s.getTracks())
+      log('track ' + t.kind + ' "' + t.label + '" ' + JSON.stringify(t.getSettings()));
+    const a = new RTCPeerConnection(), b = new RTCPeerConnection();
+    a.onicecandidate = e => e.candidate && b.addIceCandidate(e.candidate);
+    b.onicecandidate = e => e.candidate && a.addIceCandidate(e.candidate);
+    const got = new Promise(res => { const k = new Set();
+      b.ontrack = e => { k.add(e.track.kind); if (k.size === 2) res(); }; });
+    s.getTracks().forEach(t => a.addTrack(t, s));
+    await a.setLocalDescription(await a.createOffer());
+    await b.setRemoteDescription(a.localDescription);
+    await b.setLocalDescription(await b.createAnswer());
+    await a.setRemoteDescription(b.localDescription);
+    await got;
+    log('ice: ' + a.iceConnectionState + '/' + b.iceConnectionState);
+    await new Promise(r => setTimeout(r, 5000));
+    const st = await b.getStats();
+    st.forEach(x => {
+      if (x.type === 'inbound-rtp')
+        log('inbound ' + x.kind + ': packets=' + x.packetsReceived + ' bytes=' + x.bytesReceived +
+            (x.kind === 'video' ? ' frames=' + x.framesDecoded + ' ' + x.frameWidth + 'x' + x.frameHeight : '') +
+            ' codec=' + (st.get(x.codecId) || {}).mimeType);
+    });
+    log('RESULT: ' + ([...st.values()].filter(x => x.type === 'inbound-rtp' && x.packetsReceived > 0).length === 2 ? 'PASS' : 'FAIL'));
+  } catch (e) {
+    log('RESULT: ERROR ' + e.name + ': ' + e.message);
+  }
+})();
+</script>
