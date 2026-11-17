@@ -12,7 +12,7 @@
 set name=pkg.fmri value=pkg:/$(COMPONENT_FMRI)@$(IPS_COMPONENT_VERSION),$(BUILD_VERSION)
 set name=pkg.summary value="Kernel driver kits for the AMIX Installer: /dev/va2000 (major 68) for the MNT VA2000 RTG card, built from asokero's va2000-amix (MIT) plus amix-gate patches; va2000 for the stock 68030 kernel (Zorro II), va2000-040 for the 68040/68060 port kernels. No AMIX kernel is included."
 set name=pkg.description \
-    value="hydra kernel driver kit for the AMIX Installer (Hydra Systems AmigaNet Ethernet): /dev/hya0, major 47: the Hydra Systems AmigaNet Ethernet (STREAMS) on the stock AMIX kernel."
+    value="va2000 kernel driver kits for the AMIX Installer: /dev/va2000, major 68, the MNT VA2000 RTG graphics card (Zorro II), for the stock 68030 kernel (va2000) and the 68040/68060 port kernels (va2000-040)."
 set name=info.classification value="$(COMPONENT_CLASSIFICATION)"
 set name=info.upstream-url value=$(COMPONENT_PROJECT_URL)
 set name=info.source-url value=$(COMPONENT_ARCHIVE_URL)

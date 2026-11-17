@@ -28,6 +28,7 @@ include ../../../make-rules/shared-macros.mk
 
 COMPONENT_NAME =	amix-xsurf100-kit
 COMPONENT_VERSION =	0.1
+COMPONENT_REVISION =	1
 COMPONENT_SUMMARY =	xsurf100 kernel driver kit for the AMIX Installer
 COMPONENT_PROJECT_URL =	https://github.com/isoriano1968/amix-gate
 COMPONENT_FMRI =	developer/amix/xsurf100-kit

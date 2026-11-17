@@ -28,6 +28,7 @@ include ../../../make-rules/shared-macros.mk
 
 COMPONENT_NAME =	amix-zz9000eth-kit
 COMPONENT_VERSION =	0.1
+COMPONENT_REVISION =	1
 COMPONENT_SUMMARY =	zz9000eth kernel driver kit for the AMIX Installer
 COMPONENT_PROJECT_URL =	https://github.com/isoriano1968/amix-gate
 COMPONENT_FMRI =	developer/amix/zz9000eth-kit

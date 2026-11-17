@@ -28,6 +28,7 @@ include ../../../make-rules/shared-macros.mk
 
 COMPONENT_NAME =	amix-va2000-kit
 COMPONENT_VERSION =	0.2
+COMPONENT_REVISION =	1
 COMPONENT_SUMMARY =	va2000 kernel driver kits for the AMIX Installer (MNT VA2000)
 COMPONENT_PROJECT_URL =	https://github.com/isoriano1968/amix-gate
 COMPONENT_FMRI =	developer/amix/va2000-kit

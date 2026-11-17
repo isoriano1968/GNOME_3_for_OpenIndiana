@@ -12,7 +12,7 @@
 set name=pkg.fmri value=pkg:/$(COMPONENT_FMRI)@$(IPS_COMPONENT_VERSION),$(BUILD_VERSION)
 set name=pkg.summary value="Kernel driver kit(s) for the AMIX Installer: ZZ9000 Ethernet (/dev/zz0, major 52), derived from z3660eth. No AMIX kernel is included."
 set name=pkg.description \
-    value="hydra kernel driver kit for the AMIX Installer (Hydra Systems AmigaNet Ethernet): /dev/hya0, major 47: the Hydra Systems AmigaNet Ethernet (STREAMS) on the stock AMIX kernel."
+    value="zz9000eth kernel driver kit for the AMIX Installer: /dev/zz0, major 52, the MNT ZZ9000 Ethernet (STREAMS/DLPI), derived from the Z3660 Ethernet driver."
 set name=info.classification value="$(COMPONENT_CLASSIFICATION)"
 set name=info.upstream-url value=$(COMPONENT_PROJECT_URL)
 set name=info.source-url value=$(COMPONENT_ARCHIVE_URL)
