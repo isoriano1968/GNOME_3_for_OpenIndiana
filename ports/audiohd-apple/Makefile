@@ -22,7 +22,8 @@
 # display audio powered and clocked by i915n (patches/0006), no node past the
 # end of a function group (patches/0007), and all converters and pins of
 # Intel's Haswell..Kaby Lake HDMI codecs (patches/0008): HDMI audio on the
-# iMac14,1.
+# iMac14,1; and the MacBook Pro 14,3's speakers and headphones behind its
+# Cirrus CS8409 bridge (patches/0009, notes/audiohd-macbookpro-cs8409.md).
 # See notes/imac2019-network.md ("Sound").
 #
 # Pristine source: the illumos-gate snapshot the iMac's kernel was built
@@ -149,7 +150,9 @@ OSNET_VERSION=	0.5.11-2026.0.0.23395
 # .8 Haswell/Broadwell display audio: i915n's power and CDCLK (0006), the
 # function group's node range without a node past its end (0007), all
 # converters and pins of Intel's Haswell..Kaby Lake HDMI codecs, in D0 (0008)
-PKG_VERSION=	$(OSNET_VERSION).8
+# .9 MacBook Pro 14,3: Cirrus CS8409 bridge, MAX98706 amplifiers, CS42L83
+# headphones, 44.1 kHz/24 bit (0009; speakers play on the machine, final6)
+PKG_VERSION=	$(OSNET_VERSION).9
 GATE_SHORT=	$(shell echo $(GATE_COMMIT) | cut -c1-10)
 REPO?=		$(HOME)/oi-repo
 PUBLISHER?=	oi-gnome

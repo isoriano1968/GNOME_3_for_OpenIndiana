@@ -1,0 +1,1820 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: isoriano1968 <81116077+isoriano1968@users.noreply.github.com>
+Date: Tue, 17 Nov 2026 17:42:51 +0100
+Subject: [PATCH] NNNNN audiohd: MacBook Pro 14,3 speakers and headphones
+ (Cirrus CS8409)
+
+The analog codec of the MacBook Pro 14,3 (15", 2017; codec subsystem
+0x106b3900) is a Cirrus CS8409 HDA bridge (0x10138409, "Unknown HD
+codec" so far). It passes the HD audio streams as TDM to four Maxim
+MAX98706 speaker amplifiers (serial port ASP1) and to a Cirrus CS42L83
+headphone codec (ASP2), and has an I2C master that the host drives with
+vendor coefficients of its vendor widget (0x47). Plain HD audio set-up
+plays into the bridge without a sound: its serial ports, the amplifiers
+and the CS42L83 must be programmed, as macOS does.
+
+audiohd now knows the codec and picks the board by the function group's
+subsystem ID: only the MacBook Pro 14,3 is driven; other Apple boards
+with this bridge are named in a warning and stay as before. For that
+board it:
+
+- at attach and resume sets the bridge up (power, I2C master, all
+  serial port slots unused), resets and sets up the CS42L83, powers and
+  resets the amplifiers, using the values macOS writes on this board; the
+  bridge's GPIOs are set by this code, not by the generic GPIO set-up;
+- runs the controller at 44.1 kHz with 24 bits (32-bit slots), as
+  macOS; the buffer sizes no longer scale 44.1 kHz into fragments of
+  partial frames (1024 frames per fragment are kept at 44.1 kHz);
+- sets the output path up at each start of the output engine and takes
+  it down at its stop, as macOS does: for the speakers the two
+  converters, the serial port's clocks and slots, the amplifiers and the
+  converters' TDM sync; for headphones the converter, the second serial
+  port and the CS42L83's output; everything off at suspend and detach
+  (quiesce cuts the amplifiers' power with one GPIO write);
+- switches between speakers and headphones (read from the CS42L83's
+  detect status 1, bit 7, as macOS; its tip-sense status reads inverted on
+  this board) when the CS42L83 reports a plug or unplug (an unsolicited
+  response of the function group, handled by a task queue, as reading
+  the jack needs I2C), and reads the jack once a second, since audiohd's
+  verb loops can drop unsolicited responses;
+- starts at low levels: amplifier attenuation -24 dB, headphone codec
+  attenuation -16 dB (properties cs8409-amp-atten, cs8409-hp-atten);
+  PCM volume is the framework's soft volume as before.
+
+The tunable audiohd_cs8409_enable (0 in /etc/system) or the property
+cs8409-disable=1 in audiohd.conf leaves the board as before;
+cs8409-amp-mask selects the amplifiers by TDM slot for tests;
+cs8409-debug=1 (or audiohd_cs8409_debug) writes register dumps of the
+bridge, the amplifiers and the CS42L83 to the system log. The values
+are interface facts of the hardware, taken from the Apple sequences
+documented by the snd_hda_macbookpro project and Cirrus' coefficient
+names; the code is written new.
+---
+ .../uts/common/io/audio/drv/audiohd/audiohd.c | 1416 ++++++++++++++++-
+ .../common/io/audio/drv/audiohd/audiohd.conf  |   18 +
+ .../uts/common/io/audio/drv/audiohd/audiohd.h |  133 ++
+ 3 files changed, 1559 insertions(+), 8 deletions(-)
+
+diff --git a/usr/src/uts/common/io/audio/drv/audiohd/audiohd.c b/usr/src/uts/common/io/audio/drv/audiohd/audiohd.c
+index c6d930f..4ac6d66 100644
+--- a/usr/src/uts/common/io/audio/drv/audiohd/audiohd.c
++++ b/usr/src/uts/common/io/audio/drv/audiohd/audiohd.c
+@@ -93,6 +93,16 @@ static void audiohd_set_beep_volume(audiohd_state_t *);
+ static int audiohd_set_beep(void *, uint64_t);
+ static void audiohd_pin_sense(audiohd_state_t *, uint32_t, uint32_t);
+ static void audiohd_hdmi_refresh(audiohd_state_t *);
++static void audiohd_cs8409_probe(audiohd_state_t *, hda_codec_t *);
++static boolean_t audiohd_cs8409_owns(audiohd_state_t *, hda_codec_t *);
++static void audiohd_cs8409_init(audiohd_state_t *);
++static void audiohd_cs8409_play(audiohd_state_t *, boolean_t);
++static void audiohd_cs8409_off(audiohd_state_t *);
++static void audiohd_cs8409_quiesce(audiohd_state_t *);
++static void audiohd_cs8409_unsol(audiohd_state_t *);
++static void audiohd_cs8409_poll_start(audiohd_state_t *);
++static void audiohd_cs8409_poll_stop(audiohd_state_t *);
++static void audiohd_cs8409_fini(audiohd_state_t *);
+ 
+ static	int	audiohd_beep;
+ static	int	audiohd_beep_divider;
+@@ -135,6 +145,7 @@ static audiohd_codec_info_t audiohd_codecs[] = {
+ 	{0x10134206, "Cirrus CS4206", (APPLE_AMP_GPIO)},
+ 	{0x10134207, "Cirrus CS4207", (APPLE_AMP_GPIO)},
+ 	{0x10134208, "Cirrus CS4208", (APPLE_AMP_GPIO)},
++	{0x10138409, "Cirrus CS8409", (CS8409_BRIDGE)},
+ 	{0x10de0002, "nVidia MCP78 HDMI", 0x0},
+ 	{0x10de0003, "nVidia MCP78 HDMI", 0x0},
+ 	{0x10de0006, "nVidia MCP78 HDMI", 0x0},
+@@ -382,6 +393,8 @@ audiohd_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
+ 		goto error;
+ 	}
+ 	audiohd_init_path(statep);
++	if (statep->cs8409 != NULL)
++		audiohd_cs8409_init(statep);
+ 	/* set up kernel statistics */
+ 	if ((statep->hda_ksp = kstat_create(DRVNAME, instance,
+ 	    DRVNAME, "controller", KSTAT_TYPE_INTR, 1,
+@@ -405,6 +418,7 @@ audiohd_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
+ 	ddi_report_dev(dip);
+ 
+ 	mutex_exit(&statep->hda_mutex);
++	audiohd_cs8409_poll_start(statep);
+ 	return (DDI_SUCCESS);
+ error:
+ 	mutex_exit(&statep->hda_mutex);
+@@ -545,6 +559,12 @@ audiohd_free_path(audiohd_state_t *statep)
+ static void
+ audiohd_destroy(audiohd_state_t *statep)
+ {
++	if (statep->cs8409 != NULL) {
++		audiohd_cs8409_poll_stop(statep);
++		mutex_enter(&statep->hda_mutex);
++		audiohd_cs8409_off(statep);
++		mutex_exit(&statep->hda_mutex);
++	}
+ 	mutex_enter(&statep->hda_mutex);
+ 	audiohd_stop_dma(statep);
+ 	if (statep->hda_ksp)
+@@ -558,6 +578,7 @@ audiohd_destroy(audiohd_state_t *statep)
+ 	mutex_exit(&statep->hda_mutex);
+ 	mutex_destroy(&statep->hda_mutex);
+ 	audiohd_i915n_release(statep);
++	audiohd_cs8409_fini(statep);
+ 	if (statep->adev)
+ 		audio_dev_free(statep->adev);
+ 	kmem_free(statep, sizeof (*statep));
+@@ -1049,6 +1070,9 @@ audiohd_engine_start(void *arg)
+ 		mutex_exit(&statep->hda_mutex);
+ 		return (rv);
+ 	}
++	/* CS8409: speaker amplifiers on before the stream starts */
++	if (statep->cs8409 != NULL && port == statep->port[PORT_DAC])
++		audiohd_cs8409_play(statep, B_TRUE);
+ 	/* Start DMA */
+ 	AUDIOHD_REG_SET8(port->regoff + AUDIOHD_SDREG_OFFSET_CTL,
+ 	    AUDIOHDR_SD_CTL_SRUN);
+@@ -1065,6 +1089,8 @@ audiohd_engine_stop(void *arg)
+ 
+ 	mutex_enter(&statep->hda_mutex);
+ 	AUDIOHD_REG_SET8(port->regoff + AUDIOHD_SDREG_OFFSET_CTL, 0);
++	if (statep->cs8409 != NULL && port == statep->port[PORT_DAC])
++		audiohd_cs8409_play(statep, B_FALSE);
+ 	mutex_exit(&statep->hda_mutex);
+ }
+ 
+@@ -1126,7 +1152,17 @@ audiohd_update_port(audiohd_port_t *port)
+ 				statep->hda_rirb_rp =
+ 				    AUDIOHD_REG_GET16(AUDIOHD_REG_RIRBWP) &
+ 				    AUDIOHD_RIRB_WPMASK;
+-				audiohd_pin_sense(statep, resp, respex);
++				/*
++				 * The CS8409's jack is its headphone codec's,
++				 * read over I2C by the CS8409 task; its pins'
++				 * presence means nothing.
++				 */
++				if (statep->cs8409 != NULL &&
++				    (respex & AUDIOHD_RIRB_CODEC_MASK) ==
++				    statep->cs8409->codec->index)
++					audiohd_cs8409_unsol(statep);
++				else
++					audiohd_pin_sense(statep, resp, respex);
+ 				break;
+ 			}
+ 		}
+@@ -2237,6 +2273,8 @@ audiohd_quiesce(dev_info_t *dip)
+ 
+ 	mutex_enter(&statep->hda_mutex);
+ 	audiohd_stop_dma(statep);
++	if (statep->cs8409 != NULL)
++		audiohd_cs8409_quiesce(statep);
+ 	mutex_exit(&statep->hda_mutex);
+ 
+ 	return (DDI_SUCCESS);
+@@ -3272,8 +3310,13 @@ audiohd_create_codec(audiohd_state_t *statep)
+ 		}
+ 		audio_dev_add_info(statep->adev, buf);
+ 
++		/* Apple's CS8409 boards: GPIOs are set by the CS8409 code */
++		if ((codec->codec_info->flags & CS8409_BRIDGE) != 0)
++			audiohd_cs8409_probe(statep, codec);
++
+ 		/* work around for Sony VAIO laptop with specific codec */
+-		if ((codec->codec_info->flags & NO_GPIO) == 0) {
++		if ((codec->codec_info->flags & NO_GPIO) == 0 &&
++		    !audiohd_cs8409_owns(statep, codec)) {
+ 			/*
+ 			 * GPIO controls which are laptop specific workarounds
+ 			 * and might be changed. Some laptops use GPIO,
+@@ -3396,6 +3439,16 @@ audiohd_create_codec(audiohd_state_t *statep)
+ 		}
+ 	}
+ 
++	/*
++	 * The CS8409's serial ports, amplifiers and headphone codec run at
++	 * 44.1 kHz with 24 bits (in 32-bit slots), as macOS uses them; for
++	 * every codec of this controller, whatever audiohd.conf says.
++	 */
++	if (statep->cs8409 != NULL) {
++		statep->sample_rate = 44100;
++		statep->sample_bit_depth = AUDIOHD_BIT_DEPTH24;
++	}
++
+ 	return (DDI_SUCCESS);
+ 
+ }	/* audiohd_create_codec() */
+@@ -5285,6 +5338,7 @@ audiohd_allocate_port(audiohd_state_t *statep)
+ 	sd_bdle_t		*entry;
+ 	uint16_t		gcap;
+ 	size_t			real_size;
++	unsigned		fragframes;
+ 
+ 	adev = statep->adev;
+ 	dip = statep->hda_dip;
+@@ -5342,6 +5396,9 @@ audiohd_allocate_port(audiohd_state_t *statep)
+ 		case 96000:
+ 			port->format = 0x08 << 4;
+ 			break;
++		case 44100:
++			port->format = 0x40 << 4;	/* 44.1 kHz base */
++			break;
+ 		case 48000:
+ 		default: /* 48kHz is default */
+ 			port->format = 0x00;
+@@ -5360,11 +5417,19 @@ audiohd_allocate_port(audiohd_state_t *statep)
+ 			break;
+ 		}
+ 
+-		port->nframes = 1024 * AUDIOHD_BDLE_NUMS *
+-		    statep->sample_rate / 48000;
+-		port->fragsize = 1024 * port->nchan *
+-		    statep->sample_packed_bytes *
+-		    statep->sample_rate / 48000;
++		/*
++		 * 1024 frames per fragment at 48 kHz, scaled for its
++		 * multiples.  44.1 kHz keeps 1024: scaled, a fragment would
++		 * not hold whole frames, and the buffer would not be the
++		 * fragments' sum.
++		 */
++		if (statep->sample_rate % 48000 == 0)
++			fragframes = 1024 * (statep->sample_rate / 48000);
++		else
++			fragframes = 1024;
++		port->nframes = fragframes * AUDIOHD_BDLE_NUMS;
++		port->fragsize = fragframes * port->nchan *
++		    statep->sample_packed_bytes;
+ 		port->bufsize = port->nframes * port->nchan *
+ 		    statep->sample_packed_bytes;
+ 
+@@ -5661,7 +5726,8 @@ audiohd_restore_codec_gpio(audiohd_state_t *statep)
+ 		    AUDIOHDC_VERB_SET_POWER_STATE, AUDIOHD_PW_D0);
+ 
+ 		/* work around for Sony VAIO laptop with specific codec */
+-		if ((codec->codec_info->flags & NO_GPIO) == 0) {
++		if ((codec->codec_info->flags & NO_GPIO) == 0 &&
++		    !audiohd_cs8409_owns(statep, codec)) {
+ 			/*
+ 			 * GPIO controls which are laptop specific workarounds
+ 			 * and might be changed. Some laptops use GPIO,
+@@ -5710,7 +5776,10 @@ audiohd_resume(audiohd_state_t *statep)
+ 	audiohd_configure_input(statep);
+ 	if (statep->ctrls[CTL_HDMI].ctrl != NULL)
+ 		audiohd_hdmi_refresh(statep);
++	if (statep->cs8409 != NULL)
++		audiohd_cs8409_init(statep);
+ 	mutex_exit(&statep->hda_mutex);
++	audiohd_cs8409_poll_start(statep);
+ 
+ 	audio_dev_resume(statep->adev);
+ 
+@@ -5723,9 +5792,12 @@ audiohd_resume(audiohd_state_t *statep)
+ static int
+ audiohd_suspend(audiohd_state_t *statep)
+ {
++	audiohd_cs8409_poll_stop(statep);
+ 	audio_dev_suspend(statep->adev);
+ 
+ 	mutex_enter(&statep->hda_mutex);
++	if (statep->cs8409 != NULL)
++		audiohd_cs8409_off(statep);
+ 	statep->suspended = B_TRUE;
+ 
+ 	/* set widget power to D2 */
+@@ -6404,3 +6476,1331 @@ audioha_codec_4bit_verb_get(void *arg, uint8_t caddr, uint8_t wid,
+ 	return ((uint32_t)(-1));
+ 
+ }	/* audioha_codec_4bit_verb_get() */
++
++/*
++ * Cirrus CS8409 HDA bridge on Apple boards.
++ *
++ * On the MacBook Pro 14,3 (15", 2017) the analog codec is a CS8409 bridge:
++ * it passes the HD audio streams as TDM to four Maxim MAX98706 speaker
++ * amplifiers (serial port ASP1, one TDM slot each) and to a Cirrus CS42L83
++ * headphone codec (ASP2).  Nothing is heard until the host programs the
++ * bridge's serial ports, then the amplifiers and the CS42L83 over the
++ * bridge's I2C master (coefficients of the vendor widget).  The values are
++ * the ones macOS writes on this board.
++ *
++ * The stream runs at 44.1 kHz, 24 bits in 32-bit slots, stereo: both
++ * speaker converters read stream channels 0 and 1, so each side has a
++ * tweeter and a woofer amplifier (slots 0 and 2 left, 1 and 3 right).  As
++ * on macOS, the output path is set up at each start of the output engine
++ * and taken down at its stop: for the speakers the converters, ASP1's
++ * clocks and slots, the amplifiers and the converter sync; for headphones
++ * the converter, ASP2 and the CS42L83's output.  Attach only resets and
++ * prepares the parts.  The CS42L83 reports headphones plugged in or out
++ * through the bridge's GPIO0 (an unsolicited response of the function
++ * group).  Those responses can be lost (the verb loops skip them), so the
++ * jack is also read once a second.
++ *
++ * Only the board below marked supported is driven; on the other Apple
++ * boards with this bridge audiohd stays as it was.  The tunable
++ * audiohd_cs8409_enable (0 in /etc/system) or the property cs8409-disable
++ * (audiohd.conf) leaves every board as it was.  Initial levels are low:
++ * amplifier attenuation cs8409-amp-atten (0.5 dB steps), headphone codec
++ * attenuation cs8409-hp-atten (1 dB steps); cs8409-amp-mask selects the
++ * amplifiers by TDM slot (bits 0-3) for tests.
++ */
++int audiohd_cs8409_enable = 1;
++int audiohd_cs8409_debug = 0;	/* register dumps to the system log */
++
++static const audiohd_cs8409_board_t audiohd_cs8409_boards[] = {
++	/* ssid, model, amplifier, supported, amplifiers by slot, CS42L83 */
++	{ 0x106b3900, "MacBookPro14,3", "MAX98706", B_TRUE,
++	    { 0x64, 0x74, 0x62, 0x72 }, 0x90, 0x01, 0x02, 0x04, 0x20, 0xc0 },
++	{ 0x106b3300, "MacBookPro13,x/14,1", "SSM3515", B_FALSE },
++	{ 0x106b3600, "MacBookPro14,2", "SSM3515", B_FALSE },
++	{ 0x106b0e00, "iMac18,1", "TAS5764L", B_FALSE },
++	{ 0x106b0f00, "iMac18,2", "TAS5764L", B_FALSE },
++	{ 0x106b1000, "iMac18,3/19,1", "TAS5764L", B_FALSE },
++};
++
++/* operations of the I2C sequences */
++enum {
++	CS_W = 1,	/* write val */
++	CS_R,		/* read, value unused (status reads clear) */
++	CS_RW,		/* read and write the value back */
++	CS_SET,		/* read, set the bits of val, write */
++	CS_CLR,		/* read, clear the bits of val, write */
++	CS_SLOT,	/* write the amplifier's TDM slot */
++	CS_SLOT_BIT,	/* write 1 << slot */
++	CS_AMP_VOL,	/* write the amplifier attenuation */
++	CS_HP_VOL	/* write the headphone codec attenuation */
++};
++
++/*
++ * MAX98706 (registers as in Maxim's MAX98372 data sheet): DC blocking
++ * filter, 256 bit clocks per frame, TDM with 32-bit slots, receive its own
++ * slot, volume, path gain, speaker on, limiter, 44.1 kHz, interrupt
++ * clears, then the global enable.
++ */
++static const audiohd_cs8409_op_t cs8409_amp_on[] = {
++	{ CS_W, 0x1c, 0x01 }, { CS_W, 0x10, 0x08 }, { CS_W, 0x14, 0xe4 },
++	{ CS_SLOT_BIT, 0x15, 0 }, { CS_W, 0x16, 0x00 }, { CS_SLOT, 0x18, 0 },
++	{ CS_W, 0x19, 0x00 }, { CS_AMP_VOL, 0x2d, 0 }, { CS_W, 0x2e, 0x05 },
++	{ CS_W, 0x4a, 0x21 }, { CS_W, 0x4d, 0x07 }, { CS_W, 0x55, 0x34 },
++	{ CS_R, 0x11, 0 }, { CS_W, 0x11, 0x07 }, { CS_W, 0x09, 0x3f },
++	{ CS_W, 0x0a, 0x7f }, { CS_W, 0x0f, 0x0e }, { CS_W, 0x50, 0x01 },
++};
++
++/* global enable off, then read the interrupt and state registers */
++static const audiohd_cs8409_op_t cs8409_amp_off[] = {
++	{ CS_W, 0x50, 0x00 }, { CS_R, 0x03, 0 }, { CS_R, 0x04, 0 },
++	{ CS_R, 0x0c, 0 },
++};
++
++/* software reset */
++static const audiohd_cs8409_op_t cs8409_amp_reset[] = {
++	{ CS_W, 0x51, 0x01 },
++};
++
++/* CS42L83 (CS42L42 register map): interrupt status, cleared by reading */
++static const audiohd_cs8409_op_t cs8409_hp_status[] = {
++	{ CS_R, 0x1301, 0 }, { CS_R, 0x1302, 0 }, { CS_R, 0x1303, 0 },
++	{ CS_R, 0x1304, 0 }, { CS_R, 0x1305, 0 }, { CS_R, 0x1308, 0 },
++	{ CS_R, 0x130b, 0 }, { CS_R, 0x130d, 0 }, { CS_R, 0x130e, 0 },
++	{ CS_R, 0x130f, 0 }, { CS_R, 0x1b7b, 0 },
++};
++
++/* CS42L83 basic set-up and interrupt masks after its reset */
++static const audiohd_cs8409_op_t cs8409_hp_setup[] = {
++	{ CS_W, 0x1103, 0x22 }, { CS_W, 0x1129, 0x01 }, { CS_W, 0x1320, 0x0f },
++	{ CS_W, 0x131b, 0x03 }, { CS_W, 0x2302, 0x3f }, { CS_W, 0x1f01, 0x00 },
++	{ CS_W, 0x1121, 0xa6 }, { CS_W, 0x1316, 0x00 }, { CS_W, 0x1317, 0x00 },
++	{ CS_W, 0x1318, 0x00 }, { CS_W, 0x1319, 0x00 }, { CS_W, 0x131a, 0x00 },
++	{ CS_W, 0x131c, 0x1a }, { CS_W, 0x131e, 0x00 }, { CS_W, 0x131f, 0x00 },
++};
++
++/* core on with outputs off, standby off (tip sense written separately) */
++static const audiohd_cs8409_op_t cs8409_hp_core[] = {
++	{ CS_W, 0x1101, 0xfe }, { CS_W, 0x1b75, 0x9f }, { CS_W, 0x1b75, 0x9f },
++};
++
++/*
++ * CS42L83 headphone path, left muted: internal MCLK from its PLL, clocks
++ * on, serial port, 44.1 kHz input rate, DAC and headphone output with
++ * both mixer channels at the headphone attenuation, serial port receive.
++ */
++static const audiohd_cs8409_op_t cs8409_hp_path[] = {
++	{ CS_W, 0x1007, 0x10 }, { CS_W, 0x1009, 0x02 }, { CS_W, 0x120c, 0x02 },
++	{ CS_W, 0x1502, 0xff }, { CS_W, 0x1503, 0x9c }, { CS_W, 0x1504, 0x70 },
++	{ CS_W, 0x1505, 0x2e }, { CS_W, 0x151b, 0x03 }, { CS_W, 0x150a, 0x5d },
++	{ CS_W, 0x1508, 0x10 }, { CS_W, 0x1501, 0x01 }, { CS_W, 0x1205, 0xff },
++	{ CS_W, 0x1206, 0x00 }, { CS_W, 0x1201, 0x00 }, { CS_W, 0x1208, 0x00 },
++
++	{ CS_W, 0x1207, 0x20 }, { CS_W, 0x1501, 0x01 }, { CS_W, 0x1107, 0x01 },
++
++	{ CS_W, 0x2505, 0x05 }, { CS_W, 0x2502, 0x05 }, { CS_W, 0x2503, 0x8a },
++	{ CS_W, 0x2506, 0xca }, { CS_W, 0x1208, 0x02 },
++
++	{ CS_W, 0x2601, 0x4a }, { CS_W, 0x2503, 0x8a }, { CS_W, 0x120a, 0x00 },
++	{ CS_RW, 0x1209, 0 },
++
++	{ CS_W, 0x1f06, 0x02 }, { CS_W, 0x2001, 0x0d }, { CS_W, 0x2a04, 0x00 },
++	{ CS_W, 0x2a07, 0x20 }, { CS_HP_VOL, 0x2301, 0 },
++	{ CS_HP_VOL, 0x2303, 0 }, { CS_W, 0x2a02, 0x02 },
++	{ CS_W, 0x2a05, 0x02 }, { CS_W, 0x100b, 0x00 },
++
++	{ CS_W, 0x2a01, 0x0c },
++};
++
++/* headphones plugged: DAC and headphone amplifier on, enable, unmute */
++static const audiohd_cs8409_op_t cs8409_hpc_on[] = {
++	{ CS_W, 0x1101, 0x9e }, { CS_R, 0x130b, 0 }, { CS_W, 0x1101, 0x96 },
++	{ CS_W, 0x107e, 0x99 }, { CS_W, 0x1b08, 0x30 }, { CS_W, 0x2102, 0x00 },
++	{ CS_W, 0x107e, 0x00 }, { CS_CLR, 0x2001, 0x0c },
++};
++
++/* headphone output off: mute, receive off, outputs off, PLL off */
++static const audiohd_cs8409_op_t cs8409_hpc_off[] = {
++	{ CS_SET, 0x2001, 0x0c }, { CS_W, 0x2a01, 0x00 },
++	{ CS_W, 0x1101, 0xfe }, { CS_W, 0x1107, 0x00 }, { CS_W, 0x1501, 0x00 },
++};
++
++/* detach and suspend: mute, receive off, all power off, PLL off */
++static const audiohd_cs8409_op_t cs8409_hp_down[] = {
++	{ CS_SET, 0x2001, 0x0c }, { CS_W, 0x2a01, 0x00 },
++	{ CS_W, 0x1101, 0xff }, { CS_W, 0x1107, 0x00 }, { CS_W, 0x1501, 0x00 },
++};
++
++#define	CS8409_NOPS(t)	(sizeof (t) / sizeof ((t)[0]))
++
++/*
++ * Sleep for longer waits: every caller (attach, resume, engine start and
++ * stop, the jack task) may block; short waits spin as elsewhere in audiohd.
++ */
++static void
++cs8409_wait_ms(int ms)
++{
++	if (ms <= 2)
++		drv_usecwait(ms * 1000);
++	else
++		delay(drv_usectohz(ms * 1000));
++}
++
++static uint32_t
++cs8409_verb(audiohd_state_t *statep, wid_t wid, uint16_t verb, uint8_t param)
++{
++	return (audioha_codec_verb_get(statep, statep->cs8409->codec->index,
++	    wid, verb, param));
++}
++
++/*
++ * Vendor coefficients: index set, then read or write the value (16 bits).
++ * AUDIOHD_CODEC_FAILURE when the bridge does not answer.
++ */
++static uint32_t
++cs8409_coef_get(audiohd_state_t *statep, uint16_t idx)
++{
++	uint8_t		caddr = statep->cs8409->codec->index;
++	uint32_t	v;
++
++	if (audioha_codec_4bit_verb_get(statep, caddr, CS8409_NID_VENDOR,
++	    AUDIOHDC_VERB_SET_COEF_INDEX, idx) == AUDIOHD_CODEC_FAILURE)
++		return (AUDIOHD_CODEC_FAILURE);
++	v = audioha_codec_verb_get(statep, caddr, CS8409_NID_VENDOR,
++	    AUDIOHDC_VERB_GET_PROC_COEF, 0);
++	if (v == AUDIOHD_CODEC_FAILURE)
++		return (v);
++	return (v & 0xffff);
++}
++
++static int
++cs8409_coef_set(audiohd_state_t *statep, uint16_t idx, uint16_t val)
++{
++	uint8_t		caddr = statep->cs8409->codec->index;
++
++	if (audioha_codec_4bit_verb_get(statep, caddr, CS8409_NID_VENDOR,
++	    AUDIOHDC_VERB_SET_COEF_INDEX, idx) == AUDIOHD_CODEC_FAILURE ||
++	    audioha_codec_4bit_verb_get(statep, caddr, CS8409_NID_VENDOR,
++	    AUDIOHDC_VERB_SET_PROC_COEF, val) == AUDIOHD_CODEC_FAILURE)
++		return (-1);
++	return (0);
++}
++
++/* the bits of mask set to those of val, the others kept */
++static int
++cs8409_coef_update(audiohd_state_t *statep, uint16_t idx, uint16_t mask,
++    uint16_t val)
++{
++	uint32_t	old;
++
++	old = cs8409_coef_get(statep, idx);
++	if (old == AUDIOHD_CODEC_FAILURE)
++		return (-1);
++	return (cs8409_coef_set(statep, idx,
++	    (uint16_t)((old & ~mask) | (val & mask))));
++}
++
++/*
++ * I2C through the bridge.  The I2C clock is turned on by the first
++ * transfer and off by cs8409_i2c_done() at the end of each sequence.
++ */
++static void
++cs8409_i2c_clock(audiohd_state_t *statep, boolean_t on)
++{
++	audiohd_cs8409_t	*cs = statep->cs8409;
++
++	if (cs->i2c_clk == on)
++		return;
++	(void) cs8409_coef_update(statep, CS8409_CIR_DEV_CFG1,
++	    CS8409_CFG1_I2C_CLK, on ? CS8409_CFG1_I2C_CLK : 0);
++	cs->i2c_clk = on;
++}
++
++static void
++cs8409_i2c_done(audiohd_state_t *statep)
++{
++	cs8409_i2c_clock(statep, B_FALSE);
++}
++
++static int
++cs8409_i2c_wait(audiohd_state_t *statep)
++{
++	uint32_t	sts;
++	int		i;
++
++	for (i = 0; i < CS8409_I2C_POLLS; i++) {
++		sts = cs8409_coef_get(statep, CS8409_CIR_I2C_STS);
++		if (sts == AUDIOHD_CODEC_FAILURE)
++			return (-1);
++		if ((sts & CS8409_I2C_STS_DONE) != 0)
++			return (0);
++		drv_usecwait(CS8409_I2C_POLL_USEC);
++	}
++	return (-1);
++}
++
++static void
++cs8409_i2c_error(audiohd_state_t *statep, const char *what, uint8_t addr,
++    uint16_t reg)
++{
++	audiohd_cs8409_t	*cs = statep->cs8409;
++
++	/* forget what the bridge and the device may have lost */
++	cs->i2c_addr = -1;
++	cs->page_addr = -1;
++	if (cs->dumping)
++		return;
++	if (cs->i2c_errors++ < CS8409_I2C_WARN_MAX) {
++		audio_dev_warn(statep->adev, "CS8409: I2C %s of device 0x%02x "
++		    "register 0x%04x failed", what, addr, reg);
++	}
++}
++
++/*
++ * Select the device and, for a 16-bit register (the CS42L83's page in the
++ * high byte), its page.
++ */
++static int
++cs8409_i2c_select(audiohd_state_t *statep, uint8_t addr, uint16_t reg)
++{
++	audiohd_cs8409_t	*cs = statep->cs8409;
++	int			page = reg >> 8;
++
++	cs8409_i2c_clock(statep, B_TRUE);
++	if (cs->i2c_addr != addr) {
++		if (cs8409_coef_set(statep, CS8409_CIR_I2C_ADDR, addr) != 0)
++			return (-1);
++		cs->i2c_addr = addr;
++	}
++	if (reg <= 0xff || (cs->page_addr == addr && cs->page == page))
++		return (0);
++	if (cs8409_coef_set(statep, CS8409_CIR_I2C_QWRITE,
++	    (uint16_t)page) != 0 || cs8409_i2c_wait(statep) != 0)
++		return (-1);
++	cs->page_addr = addr;
++	cs->page = page;
++	return (0);
++}
++
++static int
++cs8409_i2c_write(audiohd_state_t *statep, uint8_t addr, uint16_t reg,
++    uint8_t val)
++{
++	if (cs8409_i2c_select(statep, addr, reg) != 0 ||
++	    cs8409_coef_set(statep, CS8409_CIR_I2C_QWRITE,
++	    (uint16_t)(((reg & 0xff) << 8) | val)) != 0 ||
++	    cs8409_i2c_wait(statep) != 0) {
++		cs8409_i2c_error(statep, "write", addr, reg);
++		return (-1);
++	}
++	return (0);
++}
++
++/* the register's value, or -1 */
++static int
++cs8409_i2c_read(audiohd_state_t *statep, uint8_t addr, uint16_t reg)
++{
++	uint32_t	v;
++
++	if (cs8409_i2c_select(statep, addr, reg) != 0 ||
++	    cs8409_coef_set(statep, CS8409_CIR_I2C_QREAD,
++	    (uint16_t)((reg & 0xff) << 8)) != 0 ||
++	    cs8409_i2c_wait(statep) != 0 ||
++	    (v = cs8409_coef_get(statep, CS8409_CIR_I2C_QREAD)) ==
++	    AUDIOHD_CODEC_FAILURE) {
++		cs8409_i2c_error(statep, "read", addr, reg);
++		return (-1);
++	}
++	return (v & 0xff);
++}
++
++/* run a sequence on one device; the number of failed operations */
++static int
++cs8409_i2c_run(audiohd_state_t *statep, uint8_t addr,
++    const audiohd_cs8409_op_t *ops, int nops, int slot)
++{
++	audiohd_cs8409_t	*cs = statep->cs8409;
++	int			i, v, err = 0;
++
++	for (i = 0; i < nops; i++) {
++		const audiohd_cs8409_op_t *op = &ops[i];
++
++		switch (op->op) {
++		case CS_W:
++			v = cs8409_i2c_write(statep, addr, op->reg, op->val);
++			break;
++		case CS_R:
++			v = cs8409_i2c_read(statep, addr, op->reg);
++			break;
++		case CS_RW:
++		case CS_SET:
++		case CS_CLR:
++			v = cs8409_i2c_read(statep, addr, op->reg);
++			if (v < 0)
++				break;
++			if (op->op == CS_SET)
++				v |= op->val;
++			else if (op->op == CS_CLR)
++				v &= ~op->val;
++			v = cs8409_i2c_write(statep, addr, op->reg, (uint8_t)v);
++			break;
++		case CS_SLOT:
++			v = cs8409_i2c_write(statep, addr, op->reg,
++			    (uint8_t)slot);
++			break;
++		case CS_SLOT_BIT:
++			v = cs8409_i2c_write(statep, addr, op->reg,
++			    (uint8_t)(1 << slot));
++			break;
++		case CS_AMP_VOL:
++			v = cs8409_i2c_write(statep, addr, op->reg,
++			    cs->amp_atten);
++			break;
++		case CS_HP_VOL:
++			v = cs8409_i2c_write(statep, addr, op->reg,
++			    cs->hp_atten);
++			break;
++		default:
++			v = -1;
++			break;
++		}
++		if (v < 0)
++			err++;
++	}
++	return (err);
++}
++
++static void
++cs8409_gpio(audiohd_state_t *statep, uint8_t mask, uint8_t dir, uint8_t data)
++{
++	wid_t	afg = statep->cs8409->codec->wid_afg;
++
++	(void) cs8409_verb(statep, afg, AUDIOHDC_VERB_SET_GPIO_DIREC, dir);
++	(void) cs8409_verb(statep, afg, AUDIOHDC_VERB_SET_GPIO_DATA, data);
++	(void) cs8409_verb(statep, afg, AUDIOHDC_VERB_SET_GPIO_MASK, mask);
++}
++
++/* the GPIOs used on the board, and those driven (outputs) */
++#define	CS8409_GPIO_USED(b)	\
++	((b)->gpio_int | (b)->gpio_hp_run | (b)->gpio_spk_id | (b)->gpio_amp)
++#define	CS8409_GPIO_OUT(b)	((b)->gpio_hp_run | (b)->gpio_amp)
++
++/* a converter on the output stream (channel 0, stereo), or off (stream 0) */
++static void
++cs8409_converter(audiohd_state_t *statep, wid_t cvt, boolean_t on)
++{
++	audiohd_port_t	*port = statep->port[PORT_DAC];
++	uint8_t		caddr = statep->cs8409->codec->index;
++
++	if (on && port != NULL) {
++		(void) audioha_codec_verb_get(statep, caddr, cvt,
++		    AUDIOHDC_VERB_SET_STREAM_CHANN,
++		    port->index << AUDIOHD_PLAY_TAG_OFF);
++		(void) audioha_codec_4bit_verb_get(statep, caddr, cvt,
++		    AUDIOHDC_VERB_SET_CONV_FMT, port->format << 4 | 1);
++	} else {
++		(void) audioha_codec_verb_get(statep, caddr, cvt,
++		    AUDIOHDC_VERB_SET_STREAM_CHANN, 0);
++		(void) audioha_codec_4bit_verb_get(statep, caddr, cvt,
++		    AUDIOHDC_VERB_SET_CONV_FMT, 0);
++	}
++}
++
++static void
++cs8409_cvt_stream(audiohd_state_t *statep, wid_t cvt, boolean_t on)
++{
++	audiohd_port_t	*port = statep->port[PORT_DAC];
++
++	(void) cs8409_verb(statep, cvt, AUDIOHDC_VERB_SET_STREAM_CHANN,
++	    on && port != NULL ? port->index << AUDIOHD_PLAY_TAG_OFF : 0);
++}
++
++/*
++ * The speaker converters' TDM sync: set at each start, one converter at a
++ * time while it is stopped (stream 0), cleared the same way at each stop,
++ * as macOS does (0 -> 1 -> 3 and 3 -> 2 -> 0).
++ */
++static void
++cs8409_sync(audiohd_state_t *statep, boolean_t on)
++{
++	(void) cs8409_verb(statep, CS8409_NID_VENDOR,
++	    AUDIOHDC_VERB_SET_PROC_STATE, 1);
++	cs8409_cvt_stream(statep, CS8409_NID_SPK_CVT_A, B_FALSE);
++	(void) cs8409_coef_set(statep, CS8409_CIR_ASP1_SYNC, on ? 0x1 : 0x2);
++	cs8409_cvt_stream(statep, CS8409_NID_SPK_CVT_B, B_FALSE);
++	(void) cs8409_coef_set(statep, CS8409_CIR_ASP1_SYNC, on ? 0x3 : 0x0);
++	cs8409_cvt_stream(statep, CS8409_NID_SPK_CVT_A, on);
++	cs8409_cvt_stream(statep, CS8409_NID_SPK_CVT_B, on);
++}
++
++/* one amplifier (by TDM slot) programmed and enabled, or disabled */
++static void
++cs8409_amp(audiohd_state_t *statep, int slot, boolean_t on)
++{
++	audiohd_cs8409_t	*cs = statep->cs8409;
++	uint8_t			addr = cs->board->amp_addr[slot];
++	int			err;
++
++	if ((cs->amp_mask & (1 << slot)) == 0)
++		return;
++	if (on) {
++		err = cs8409_i2c_run(statep, addr, cs8409_amp_on,
++		    CS8409_NOPS(cs8409_amp_on), slot);
++	} else {
++		err = cs8409_i2c_run(statep, addr, cs8409_amp_off,
++		    CS8409_NOPS(cs8409_amp_off), slot);
++	}
++	if (err != 0) {
++		audio_dev_warn(statep->adev, "CS8409: amplifier 0x%02x: %d "
++		    "writes failed (%s)", addr, err, on ? "on" : "off");
++	}
++}
++
++/*
++ * One speaker converter's half of ASP1: its slot pair in use (or unused),
++ * the port's interrupt status cleared, its unsolicited responses on, its
++ * pin on (or off).
++ */
++static void
++cs8409_spk_half(audiohd_state_t *statep, int half, boolean_t on)
++{
++	uint16_t	tx, lo;
++	uint16_t	unused = on ? 0 : CS8409_SLOT_UNUSED;
++
++	tx = half == 0 ? CS8409_CIR_ASP1_A_TX : CS8409_CIR_ASP1_B_TX;
++	lo = half == 0 ? 0x0800 : 0x0840;
++	(void) cs8409_coef_set(statep, tx, lo | unused);
++	(void) cs8409_coef_set(statep, tx + 1, (lo + 0x20) | unused);
++	(void) cs8409_coef_set(statep, CS8409_CIR_ASP1_INTSTS, 0x001f);
++	if (on) {
++		(void) cs8409_coef_update(statep, CS8409_CIR_ASP_URMASK,
++		    0x400f, 0x400f);
++	}
++	(void) cs8409_verb(statep, CS8409_NID_VENDOR, CS8409_VENDOR_VERB, 0xb6);
++	(void) cs8409_verb(statep, half == 0 ? CS8409_NID_SPK_PIN_A :
++	    CS8409_NID_SPK_PIN_B, AUDIOHDC_VERB_SET_PIN_CTRL,
++	    on ? AUDIOHDC_PIN_CONTROL_OUT_ENABLE : 0);
++}
++
++/*
++ * Speakers on at an output start, in macOS' order: converter 0x02, ASP1
++ * clocks and port, its slots, the amplifiers of slots 0 and 2; converter
++ * 0x03, its slots, the amplifiers of slots 1 and 3; the converter sync.
++ */
++static void
++cs8409_spk_on(audiohd_state_t *statep)
++{
++	audiohd_cs8409_t	*cs = statep->cs8409;
++	uint32_t		v;
++
++	cs8409_converter(statep, CS8409_NID_SPK_CVT_A, B_TRUE);
++	(void) cs8409_coef_update(statep, CS8409_CIR_DEV_CFG2, 0x0380, 0x0200);
++	(void) cs8409_coef_update(statep, CS8409_CIR_ASP1_CLK3, 0x0007, 0x0001);
++	(void) cs8409_coef_update(statep, CS8409_CIR_ASP1_CLK2, 0x01ff, 0x08ff);
++
++	/* clock divider written with PLL2 on, PLL2 back as it was */
++	v = cs8409_coef_get(statep, CS8409_CIR_DEV_CFG1);
++	(void) cs8409_coef_update(statep, CS8409_CIR_DEV_CFG1,
++	    CS8409_CFG1_PLL2, CS8409_CFG1_PLL2);
++	(void) cs8409_coef_set(statep, CS8409_CIR_ASP1_CLK2, 0x08ff);
++	if (v != AUDIOHD_CODEC_FAILURE) {
++		(void) cs8409_coef_update(statep, CS8409_CIR_DEV_CFG1,
++		    CS8409_CFG1_PLL2, (uint16_t)v);
++	}
++	(void) cs8409_coef_set(statep, CS8409_CIR_ASP1_CLK1, 0x8000);
++	(void) cs8409_coef_set(statep, CS8409_CIR_ASP1_CLK3, 0x0001);
++	v = cs8409_coef_get(statep, CS8409_CIR_PAD_CFG);
++	(void) cs8409_coef_set(statep, CS8409_CIR_PAD_CFG,
++	    0x5400 | (v == AUDIOHD_CODEC_FAILURE ? 0 : (v & 1)));
++	(void) cs8409_coef_set(statep, CS8409_CIR_DEV_CFG3, 0x0280);
++	(void) cs8409_coef_update(statep, CS8409_CIR_DEV_CFG2,
++	    CS8409_CFG2_ASP1_EN, CS8409_CFG2_ASP1_EN);
++	cs8409_spk_half(statep, 0, B_TRUE);
++	cs8409_amp(statep, 0, B_TRUE);
++	cs8409_amp(statep, 2, B_TRUE);
++
++	cs8409_converter(statep, CS8409_NID_SPK_CVT_B, B_TRUE);
++	cs8409_spk_half(statep, 1, B_TRUE);
++	cs8409_amp(statep, 1, B_TRUE);
++	cs8409_amp(statep, 3, B_TRUE);
++
++	cs8409_sync(statep, B_TRUE);
++	cs->amps_on = B_TRUE;
++}
++
++/* speakers off at an output stop: sync off, amplifiers off, slots unused */
++static void
++cs8409_spk_off(audiohd_state_t *statep)
++{
++	audiohd_cs8409_t	*cs = statep->cs8409;
++	int			slot;
++
++	cs8409_sync(statep, B_FALSE);
++	for (slot = 0; slot < CS8409_MAX_AMPS; slot++)
++		cs8409_amp(statep, slot, B_FALSE);
++	cs8409_spk_half(statep, 0, B_FALSE);
++	cs8409_converter(statep, CS8409_NID_SPK_CVT_A, B_FALSE);
++	cs8409_spk_half(statep, 1, B_FALSE);
++	cs8409_converter(statep, CS8409_NID_SPK_CVT_B, B_FALSE);
++	cs->amps_on = B_FALSE;
++}
++
++/*
++ * Headphones on at an output start (or a plug during output): converter
++ * 0x0a, ASP2 slots, rate and clocks (PLL2 stays on), port, pin; then the
++ * CS42L83's clocks, serial port and output, and its output stage on.
++ */
++static void
++cs8409_hp_on(audiohd_state_t *statep)
++{
++	audiohd_cs8409_t	*cs = statep->cs8409;
++	uint8_t			hp = cs->board->hp_addr;
++	uint32_t		v;
++	int			err;
++
++	cs8409_converter(statep, CS8409_NID_HP_CVT, B_TRUE);
++	(void) cs8409_coef_set(statep, CS8409_CIR_ASP2_TX_RATE, 0xaaaa);
++	(void) cs8409_coef_set(statep, CS8409_CIR_ASP2_TX_NULL, 0x0100);
++	(void) cs8409_coef_set(statep, CS8409_CIR_ASP2_A_TX, 0x0800);
++	(void) cs8409_coef_set(statep, CS8409_CIR_ASP2_A_TX + 1, 0x0820);
++	(void) cs8409_coef_update(statep, CS8409_CIR_DEV_CFG1,
++	    CS8409_CFG1_PLL2, CS8409_CFG1_PLL2);
++	(void) cs8409_coef_set(statep, CS8409_CIR_ASP2_CLK2, 0x10ff);
++	(void) cs8409_coef_set(statep, CS8409_CIR_ASP2_CLK1, 0x8000);
++	(void) cs8409_coef_set(statep, CS8409_CIR_ASP2_CLK3, 0x0040);
++	v = cs8409_coef_get(statep, CS8409_CIR_PAD_CFG);
++	(void) cs8409_coef_set(statep, CS8409_CIR_PAD_CFG,
++	    0xa800 | (v == AUDIOHD_CODEC_FAILURE ? 0 : (v & 1)));
++	(void) cs8409_coef_set(statep, CS8409_CIR_DEV_CFG3, 0x0280);
++	(void) cs8409_coef_update(statep, CS8409_CIR_DEV_CFG2, 0x0380, 0x0200);
++	(void) cs8409_coef_update(statep, CS8409_CIR_ASP2_CLK3, 0x0007, 0x0002);
++	(void) cs8409_coef_update(statep, CS8409_CIR_ASP2_CLK2, 0x01ff, 0x10ff);
++	(void) cs8409_coef_update(statep, CS8409_CIR_DEV_CFG2,
++	    CS8409_CFG2_ASP2_EN, CS8409_CFG2_ASP2_EN);
++	(void) cs8409_coef_set(statep, CS8409_CIR_ASP2_INTSTS, 0x001f);
++	(void) cs8409_coef_update(statep, CS8409_CIR_ASP_URMASK, 0x800f,
++	    0x800f);
++	(void) cs8409_verb(statep, CS8409_NID_VENDOR, CS8409_VENDOR_VERB, 0xb6);
++	(void) cs8409_verb(statep, CS8409_NID_HP_PIN,
++	    AUDIOHDC_VERB_SET_PIN_CTRL, AUDIOHDC_PIN_CONTROL_OUT_ENABLE |
++	    AUDIOHDC_PIN_CONTROL_HP_ENABLE);
++
++	err = cs8409_i2c_run(statep, hp, cs8409_hp_path,
++	    CS8409_NOPS(cs8409_hp_path), 0);
++	err += cs8409_i2c_run(statep, hp, cs8409_hpc_on,
++	    CS8409_NOPS(cs8409_hpc_on), 0);
++	if (err != 0) {
++		audio_dev_warn(statep->adev, "CS8409: headphone codec: %d "
++		    "writes failed (on)", err);
++	}
++}
++
++/* headphones off: CS42L83 output muted and off, ASP2 slots unused */
++static void
++cs8409_hp_off(audiohd_state_t *statep)
++{
++	audiohd_cs8409_t	*cs = statep->cs8409;
++
++	(void) cs8409_i2c_run(statep, cs->board->hp_addr, cs8409_hpc_off,
++	    CS8409_NOPS(cs8409_hpc_off), 0);
++	(void) cs8409_coef_set(statep, CS8409_CIR_ASP2_A_TX,
++	    0x0800 | CS8409_SLOT_UNUSED);
++	(void) cs8409_coef_set(statep, CS8409_CIR_ASP2_A_TX + 1,
++	    0x0820 | CS8409_SLOT_UNUSED);
++	(void) cs8409_coef_set(statep, CS8409_CIR_ASP2_INTSTS, 0x001f);
++	(void) cs8409_verb(statep, CS8409_NID_VENDOR, CS8409_VENDOR_VERB, 0xb6);
++	cs8409_converter(statep, CS8409_NID_HP_CVT, B_FALSE);
++	(void) cs8409_verb(statep, CS8409_NID_HP_PIN,
++	    AUDIOHDC_VERB_SET_PIN_CTRL, 0);
++}
++
++/* the output path of the jack state on, or the active path off */
++static void
++cs8409_path(audiohd_state_t *statep, boolean_t on)
++{
++	audiohd_cs8409_t	*cs = statep->cs8409;
++
++	if (on && cs->path == CS8409_PATH_NONE) {
++		if (cs->hp_in && cs->hp_ok) {
++			cs8409_hp_on(statep);
++			cs->path = CS8409_PATH_HP;
++		} else {
++			cs8409_spk_on(statep);
++			cs->path = CS8409_PATH_SPK;
++		}
++		cs->dump_play = cs->debug;
++	} else if (!on && cs->path != CS8409_PATH_NONE) {
++		if (cs->path == CS8409_PATH_HP)
++			cs8409_hp_off(statep);
++		else
++			cs8409_spk_off(statep);
++		cs->path = CS8409_PATH_NONE;
++		cs->dump_stop = cs->debug;
++	}
++	cs8409_i2c_done(statep);
++}
++
++/*
++ * The jack, as macOS reads it: detect status 1 (0x1b77) bit 7 is set while
++ * headphones are plugged (0x96 plugged, 0x16 not on the 14,3).  The
++ * tip-sense status (0x130f) is logged only: with the MacBook's inverted
++ * tip sense it reads 0 when plugged.  1 plugged, 0 not, -1 unknown.
++ */
++static int
++cs8409_jack_state(audiohd_state_t *statep, boolean_t log)
++{
++	audiohd_cs8409_t	*cs = statep->cs8409;
++	uint8_t			hp = cs->board->hp_addr;
++	int			ts, det, st;
++
++	ts = cs8409_i2c_read(statep, hp, 0x130f);
++	det = cs8409_i2c_read(statep, hp, 0x1b77);
++	st = det < 0 ? -1 : (det & 0x80) != 0;
++	if (log) {
++		cmn_err(CE_NOTE, "!audiohd%d: CS8409: jack: detect 0x%02x, tip "
++		    "sense 0x%02x: %s", ddi_get_instance(statep->hda_dip),
++		    det & 0xff, ts & 0xff, st < 0 ? "unknown" :
++		    st ? "headphones" : "none");
++	}
++	return (st);
++}
++
++/*
++ * Interrupt for the next jack change only: unplug when plugged, plug when
++ * not (detect interrupt mask 1), as macOS does.
++ */
++static void
++cs8409_jack_arm(audiohd_state_t *statep)
++{
++	audiohd_cs8409_t	*cs = statep->cs8409;
++
++	(void) cs8409_i2c_read(statep, cs->board->hp_addr, 0x1b7b);
++	(void) cs8409_i2c_write(statep, cs->board->hp_addr, 0x1b79,
++	    cs->hp_in ? 0xc0 : 0xa0);
++}
++
++/* switch between speakers and headphones; hda_mutex held */
++static void
++cs8409_jack_switch(audiohd_state_t *statep, boolean_t in)
++{
++	audiohd_cs8409_t	*cs = statep->cs8409;
++	boolean_t		active = cs->path != CS8409_PATH_NONE;
++
++	if (in == cs->hp_in)
++		return;
++	if (active)
++		cs8409_path(statep, B_FALSE);
++	cs->hp_in = in;
++	if (active)
++		cs8409_path(statep, B_TRUE);
++	cs8409_jack_arm(statep);
++	cs8409_i2c_done(statep);
++	cmn_err(CE_NOTE, "!audiohd%d: CS8409: %s",
++	    ddi_get_instance(statep->hda_dip),
++	    in ? "headphones plugged in, speakers off" :
++	    "headphones unplugged, speakers on");
++}
++
++/*
++ * Debug dump (audiohd_cs8409_debug or the property cs8409-debug): the
++ * bridge's GPIOs, converters, pins and coefficients, the ASP bit clock
++ * counters twice, the amplifiers' and the CS42L83's registers, read back,
++ * to the system log.  Read errors print as "--" and are not counted.
++ */
++static void
++cs8409_dump_line(audiohd_state_t *statep, const char *tag, const char *what,
++    uint_t base, const int *v, int n)
++{
++	char	buf[16 * 3 + 1];
++	int	i;
++
++	for (i = 0; i < n; i++) {
++		if (v[i] < 0)
++			(void) snprintf(buf + i * 3, 4, " --");
++		else
++			(void) snprintf(buf + i * 3, 4, " %02x", v[i] & 0xff);
++	}
++	buf[n * 3] = '\0';
++	cmn_err(CE_NOTE, "!audiohd%d: cs8409 %s %s %04x:%s",
++	    ddi_get_instance(statep->hda_dip), tag, what, base, buf);
++}
++
++static void
++cs8409_dump_i2c(audiohd_state_t *statep, const char *tag, const char *what,
++    uint8_t addr, uint16_t first, uint16_t last)
++{
++	int		v[16];
++	uint16_t	reg, base;
++	int		n;
++
++	for (base = first; base <= last; base += 16) {
++		n = 0;
++		for (reg = base; reg <= last && n < 16; reg++)
++			v[n++] = cs8409_i2c_read(statep, addr, reg);
++		cs8409_dump_line(statep, tag, what, base, v, n);
++	}
++}
++
++static void
++cs8409_dump(audiohd_state_t *statep, const char *tag)
++{
++	audiohd_cs8409_t	*cs = statep->cs8409;
++	uint8_t			caddr = cs->codec->index;
++	wid_t			afg = cs->codec->wid_afg;
++	static const wid_t	nid[] = { 0x02, 0x03, 0x0a, 0x24, 0x25, 0x2c };
++	static const struct {
++		uint16_t first, last;
++	} hpr[] = {
++		{ 0x1001, 0x100b }, { 0x1101, 0x1129 }, { 0x1201, 0x120c },
++		{ 0x1316, 0x1320 }, { 0x1501, 0x151b }, { 0x1b70, 0x1b7b },
++		{ 0x1f01, 0x1f06 }, { 0x2001, 0x2001 }, { 0x2101, 0x2102 },
++		{ 0x2301, 0x2303 }, { 0x2501, 0x2506 }, { 0x2601, 0x2601 },
++		{ 0x2a01, 0x2a07 },
++	};
++	char			what[16];
++	int			v[16];
++	uint32_t		r;
++	uint_t			errors = cs->i2c_errors;
++	int			i, j, n, slot;
++
++	cs->dumping = B_TRUE;
++	/* GPIO data, direction, mask, unsolicited mask; AFG power */
++	v[0] = (int)(cs8409_verb(statep, afg, AUDIOHDC_VERB_GET_GPIO_DATA, 0) &
++	    0xff);
++	v[1] = (int)(cs8409_verb(statep, afg, AUDIOHDC_VERB_GET_GPIO_DIREC, 0) &
++	    0xff);
++	v[2] = (int)(cs8409_verb(statep, afg, AUDIOHDC_VERB_GET_GPIO_MASK, 0) &
++	    0xff);
++	v[3] = (int)(cs8409_verb(statep, afg,
++	    AUDIOHDC_VERB_GET_UNSOL_ENABLE_MASK, 0) & 0xff);
++	v[4] = (int)(cs8409_verb(statep, afg, AUDIOHDC_VERB_GET_POWER_STATE,
++	    0) & 0xff);
++	cs8409_dump_line(statep, tag, "gpio-d/dir/mask/ur/pwr", afg, v, 5);
++
++	/* converters: stream/channel, format; pins: control, sense */
++	for (i = 0; i < CS8409_NOPS(nid); i++) {
++		if (nid[i] < 0x24) {
++			r = cs8409_verb(statep, nid[i],
++			    AUDIOHDC_VERB_GET_STREAM_CHANN, 0);
++			v[0] = (int)(r & 0xff);
++			r = audioha_codec_4bit_verb_get(statep, caddr, nid[i],
++			    AUDIOHDC_VERB_GET_CONV_FMT, 0);
++			v[1] = (int)((r >> 8) & 0xff);
++			v[2] = (int)(r & 0xff);
++			n = 3;
++			(void) snprintf(what, sizeof (what), "cvt-strm/fmt");
++		} else {
++			v[0] = (int)(cs8409_verb(statep, nid[i],
++			    AUDIOHDC_VERB_GET_PIN_CTRL, 0) & 0xff);
++			r = cs8409_verb(statep, nid[i],
++			    AUDIOHDC_VERB_GET_PIN_SENSE, 0);
++			v[1] = (int)(r >> 24);
++			n = 2;
++			(void) snprintf(what, sizeof (what), "pin-ctl/sense");
++		}
++		cs8409_dump_line(statep, tag, what, nid[i], v, n);
++	}
++
++	/* coefficients 0x00-0x82 (16 bits: two lines of high, low bytes) */
++	for (i = 0; i <= 0x80; i += 8) {
++		int hi[8], lo[8];
++
++		n = 0;
++		for (j = i; j < i + 8 && j <= 0x82; j++) {
++			if (j >= CS8409_CIR_I2C_ADDR &&
++			    j <= CS8409_CIR_I2C_QREAD) {
++				hi[n] = lo[n] = -1;	/* the I2C master */
++			} else {
++				r = cs8409_coef_get(statep, (uint16_t)j);
++				hi[n] = r == AUDIOHD_CODEC_FAILURE ? -1 :
++				    (int)(r >> 8);
++				lo[n] = r == AUDIOHD_CODEC_FAILURE ? -1 :
++				    (int)(r & 0xff);
++			}
++			n++;
++		}
++		for (j = 0; j < n; j++) {
++			v[2 * j] = hi[j];
++			v[2 * j + 1] = lo[j];
++		}
++		cs8409_dump_line(statep, tag, "coef", i, v, 2 * n);
++	}
++	/* ASP bit clock counters: change between the reads = clock runs */
++	for (i = 0; i < 2; i++) {
++		for (j = 0; j < 4; j++) {
++			r = cs8409_coef_get(statep, 0x6d + j);
++			v[2 * j] = r == AUDIOHD_CODEC_FAILURE ? -1 :
++			    (int)(r >> 8);
++			v[2 * j + 1] = r == AUDIOHD_CODEC_FAILURE ? -1 :
++			    (int)(r & 0xff);
++		}
++		cs8409_dump_line(statep, tag, "sclk-count", 0x6d, v, 8);
++		drv_usecwait(2000);
++	}
++
++	for (slot = 0; slot < CS8409_MAX_AMPS; slot++) {
++		(void) snprintf(what, sizeof (what), "amp%02x",
++		    cs->board->amp_addr[slot]);
++		cs8409_dump_i2c(statep, tag, what, cs->board->amp_addr[slot],
++		    0x00, 0x5f);
++		v[0] = cs8409_i2c_read(statep, cs->board->amp_addr[slot], 0xff);
++		cs8409_dump_line(statep, tag, what, 0xff, v, 1);
++	}
++	if (cs->hp_ok) {
++		for (i = 0; i < CS8409_NOPS(hpr); i++) {
++			cs8409_dump_i2c(statep, tag, "cs42l83",
++			    cs->board->hp_addr, hpr[i].first, hpr[i].last);
++		}
++	}
++	cs8409_i2c_done(statep);
++	cs->i2c_errors = errors;
++	cs->dumping = B_FALSE;
++}
++
++/* bridge: power, clocks, I2C master, GPIO inputs (macOS' order) */
++static void
++cs8409_bridge_init(audiohd_state_t *statep)
++{
++	audiohd_cs8409_t		*cs = statep->cs8409;
++	const audiohd_cs8409_board_t	*b = cs->board;
++	wid_t				afg = cs->codec->wid_afg;
++	uint32_t			gpio;
++	uint16_t			idx;
++
++	(void) cs8409_verb(statep, afg, AUDIOHDC_VERB_SET_POWER_STATE,
++	    AUDIOHD_PW_D0);
++	(void) cs8409_verb(statep, CS8409_NID_VENDOR,
++	    AUDIOHDC_VERB_SET_PROC_STATE, 1);
++
++	(void) cs8409_coef_set(statep, CS8409_CIR_DEV_CFG1, 0x9008);
++	(void) cs8409_coef_set(statep, CS8409_CIR_DEV_CFG2, 0x0000);
++	(void) cs8409_coef_set(statep, CS8409_CIR_ASP1_SYNC, 0x0000);
++	(void) cs8409_coef_set(statep, CS8409_CIR_ASP2_SYNC, 0x0000);
++	(void) cs8409_coef_set(statep, CS8409_CIR_DEV_CFG3, 0x0000);
++	for (idx = CS8409_CIR_SLOT_FIRST; idx <= CS8409_CIR_SLOT_LAST; idx++)
++		(void) cs8409_coef_set(statep, idx, CS8409_SLOT_UNUSED);
++	(void) cs8409_coef_set(statep, CS8409_CIR_BEEP_CFG, 0x0000);
++	(void) cs8409_coef_set(statep, CS8409_CIR_PAD_CFG, 0x0000);
++	(void) cs8409_coef_set(statep, CS8409_CIR_ASP1_INTSTS, 0x001f);
++	(void) cs8409_coef_set(statep, CS8409_CIR_ASP2_INTSTS, 0x001f);
++	(void) cs8409_coef_set(statep, CS8409_CIR_PAD_CFG, 0x0000);
++
++	gpio = cs8409_verb(statep, afg, AUDIOHDC_VERB_GET_GPIO_DATA, 0);
++	cmn_err(CE_NOTE, "!audiohd%d: CS8409: speaker ID GPIO %s",
++	    ddi_get_instance(statep->hda_dip),
++	    gpio == AUDIOHD_CODEC_FAILURE ? "unknown" :
++	    (gpio & b->gpio_spk_id) ? "high" : "low");
++
++	/* I2C master on the GPIO6/7 pins, its clock off until used */
++	(void) cs8409_coef_set(statep, CS8409_CIR_DEV_CFG1, 0x9008);
++	(void) cs8409_coef_set(statep, CS8409_CIR_DEV_CFG3, 0x0080);
++	(void) cs8409_coef_set(statep, CS8409_CIR_I2C_CTRL, 0x0010);
++	(void) cs8409_coef_set(statep, CS8409_CIR_DEV_CFG1, 0x9000);
++	cs->i2c_clk = B_FALSE;
++	cs->i2c_addr = -1;
++	cs->page_addr = -1;
++
++	/* headphone codec interrupt in, unsolicited response and wake */
++	cs8409_gpio(statep, b->gpio_int | b->gpio_spk_id, 0, 0);
++	(void) cs8409_verb(statep, afg, AUDIOHDC_VERB_SET_GPIO_WAKE,
++	    b->gpio_int);
++	(void) cs8409_verb(statep, afg, AUDIOHDC_VERB_SET_UNSOL_ENABLE_MASK,
++	    b->gpio_int);
++	(void) cs8409_verb(statep, afg, CS8409_VENDOR_VERB, 0xb7);
++	(void) cs8409_verb(statep, afg, AUDIOHDC_VERB_SET_UNS_ENABLE,
++	    (1 << (AUDIOHD_UR_ENABLE_OFF - 1)) | CS8409_UR_TAG);
++}
++
++/* CS42L83: reset (pulsed twice, as macOS), ID, set-up; B_TRUE if it answers */
++static boolean_t
++cs8409_hp_init(audiohd_state_t *statep)
++{
++	audiohd_cs8409_t		*cs = statep->cs8409;
++	const audiohd_cs8409_board_t	*b = cs->board;
++	uint8_t				mask, hp = b->hp_addr;
++	int				i, id, rev, err;
++
++	mask = b->gpio_int | b->gpio_hp_run | b->gpio_spk_id;
++	for (i = 0; i < 2; i++) {
++		cs8409_gpio(statep, mask, b->gpio_hp_run, 0);
++		cs8409_wait_ms(5);
++		cs8409_gpio(statep, mask, b->gpio_hp_run, b->gpio_hp_run);
++		cs8409_wait_ms(10);
++		if (i == 0) {
++			(void) cs8409_i2c_run(statep, hp, cs8409_hp_status,
++			    CS8409_NOPS(cs8409_hp_status), 0);
++		}
++	}
++
++	id = cs8409_i2c_read(statep, hp, 0x1001);
++	rev = cs8409_i2c_read(statep, hp, 0x1005);
++	if (id < 0) {
++		audio_dev_warn(statep->adev, "CS8409: no headphone codec at "
++		    "I2C 0x%02x: headphones off", hp);
++		return (B_FALSE);
++	}
++	cmn_err(CE_NOTE, "!audiohd%d: CS8409: headphone codec ID 0x%02x, "
++	    "revision 0x%02x", ddi_get_instance(statep->hda_dip), id,
++	    rev & 0xff);
++
++	err = cs8409_i2c_run(statep, hp, cs8409_hp_setup,
++	    CS8409_NOPS(cs8409_hp_setup), 0);
++	err += cs8409_i2c_run(statep, hp, cs8409_hp_status,
++	    CS8409_NOPS(cs8409_hp_status), 0);
++	err += cs8409_i2c_run(statep, hp, cs8409_hp_core,
++	    CS8409_NOPS(cs8409_hp_core), 0);
++	if (cs8409_i2c_write(statep, hp, 0x1b73, b->tip_sense) != 0)
++		err++;
++	if (err != 0) {
++		audio_dev_warn(statep->adev, "CS8409: headphone codec set-up: "
++		    "%d errors: headphones off", err);
++		return (B_FALSE);
++	}
++	return (B_TRUE);
++}
++
++/* ASP1, the speaker port: clocks, slots, port and pins on (macOS' order) */
++/*
++ * Choose the board by the function group's subsystem ID; called from
++ * audiohd_create_codec() for a CS8409.  Only a supported board, not
++ * disabled, gets its state: then audiohd_cs8409_init() runs after the
++ * paths are set up.
++ */
++static void
++audiohd_cs8409_probe(audiohd_state_t *statep, hda_codec_t *codec)
++{
++	const audiohd_cs8409_board_t	*b = NULL;
++	audiohd_cs8409_t		*cs;
++	dev_info_t			*dip = statep->hda_dip;
++	char				buf[128];
++	int				i, v;
++
++	if (statep->cs8409 != NULL)
++		return;
++	for (i = 0; i < CS8409_NOPS(audiohd_cs8409_boards); i++) {
++		if (audiohd_cs8409_boards[i].ssid == codec->ssid) {
++			b = &audiohd_cs8409_boards[i];
++			break;
++		}
++	}
++	if (b == NULL) {
++		if ((codec->ssid >> 16) == AUDIOHD_SSVID_APPLE) {
++			audio_dev_warn(statep->adev, "CS8409: board 0x%08x "
++			    "unknown, speakers and headphones stay off",
++			    codec->ssid);
++		}
++		return;
++	}
++	if (!b->supported) {
++		audio_dev_warn(statep->adev, "CS8409: board 0x%08x (%s, %s) "
++		    "not supported yet", b->ssid, b->model, b->amp);
++		return;
++	}
++	if (audiohd_cs8409_enable == 0 ||
++	    ddi_prop_get_int(DDI_DEV_T_ANY, dip, DDI_PROP_DONTPASS,
++	    "cs8409-disable", 0) != 0) {
++		audio_dev_warn(statep->adev, "CS8409: %s support disabled "
++		    "(audiohd_cs8409_enable, cs8409-disable)", b->model);
++		return;
++	}
++
++	cs = kmem_zalloc(sizeof (*cs), KM_SLEEP);
++	cs->codec = codec;
++	cs->board = b;
++	cs->i2c_addr = -1;
++	cs->page_addr = -1;
++	cs->amp_conf = ddi_prop_get_int(DDI_DEV_T_ANY, dip, DDI_PROP_DONTPASS,
++	    "cs8409-amp-mask", 0xf) & 0xf;
++	v = ddi_prop_get_int(DDI_DEV_T_ANY, dip, DDI_PROP_DONTPASS,
++	    "cs8409-amp-atten", CS8409_AMP_ATTEN_DEF);
++	cs->amp_atten = MAX(CS8409_AMP_ATTEN_MIN, MIN(v, CS8409_AMP_ATTEN_MAX));
++	v = ddi_prop_get_int(DDI_DEV_T_ANY, dip, DDI_PROP_DONTPASS,
++	    "cs8409-hp-atten", CS8409_HP_ATTEN_DEF);
++	cs->hp_atten = MAX(0, MIN(v, CS8409_HP_ATTEN_MAX));
++	cs->debug = audiohd_cs8409_debug != 0 ||
++	    ddi_prop_get_int(DDI_DEV_T_ANY, dip, DDI_PROP_DONTPASS,
++	    "cs8409-debug", 0) != 0;
++	mutex_init(&cs->poll_lock, NULL, MUTEX_DRIVER, NULL);
++	cs->poll_stop = B_TRUE;
++	cs->tq = ddi_taskq_create(dip, "audiohd_cs8409", 1, TASKQ_DEFAULTPRI,
++	    0);
++	if (cs->tq == NULL) {
++		audio_dev_warn(statep->adev, "CS8409: no task queue");
++		mutex_destroy(&cs->poll_lock);
++		kmem_free(cs, sizeof (*cs));
++		return;
++	}
++	statep->cs8409 = cs;
++
++	(void) snprintf(buf, sizeof (buf), "CS8409: Apple 0x%08x %s, %s x4 "
++	    "+ CS42L83", b->ssid, b->model, b->amp);
++	audio_dev_add_info(statep->adev, buf);
++}
++
++static boolean_t
++audiohd_cs8409_owns(audiohd_state_t *statep, hda_codec_t *codec)
++{
++	return (statep->cs8409 != NULL && statep->cs8409->codec == codec);
++}
++
++/*
++ * Bring-up, at attach (after audiohd_init_path()) and at resume; hda_mutex
++ * held.  The serial ports, converters, amplifiers and the CS42L83's output
++ * are set up at each output start, as macOS does; here only the bridge,
++ * the CS42L83's reset and set-up, the amplifiers' power and reset, all
++ * slots unused, and the jack.
++ */
++static void
++audiohd_cs8409_init(audiohd_state_t *statep)
++{
++	audiohd_cs8409_t		*cs = statep->cs8409;
++	const audiohd_cs8409_board_t	*b = cs->board;
++	int				slot, st;
++
++	cs->ready = B_FALSE;
++	cs->hp_in = B_FALSE;
++	cs->amps_on = B_FALSE;
++	cs->path = CS8409_PATH_NONE;
++	cs->jack_ur = B_FALSE;
++	cs->jack_last = -1;
++	cs->i2c_errors = 0;
++	cs->amp_mask = cs->amp_conf;
++
++	cs8409_bridge_init(statep);
++	cs->hp_ok = cs8409_hp_init(statep);
++
++	/* amplifiers powered, then each reset */
++	cs8409_gpio(statep, CS8409_GPIO_USED(b), CS8409_GPIO_OUT(b),
++	    CS8409_GPIO_OUT(b));
++	cs8409_wait_ms(10);
++	for (slot = 0; slot < CS8409_MAX_AMPS; slot++) {
++		if ((cs->amp_mask & (1 << slot)) == 0)
++			continue;
++		if (cs8409_i2c_run(statep, b->amp_addr[slot],
++		    cs8409_amp_reset, CS8409_NOPS(cs8409_amp_reset),
++		    slot) != 0) {
++			/* not used: each write would wait for its timeout */
++			audio_dev_warn(statep->adev, "CS8409: amplifier 0x%02x "
++			    "(slot %d) does not answer, not used",
++			    b->amp_addr[slot], slot);
++			cs->amp_mask &= ~(1 << slot);
++		}
++	}
++	cs8409_i2c_done(statep);
++	cs8409_wait_ms(5);
++
++	/* converters of the bridge off until an output starts */
++	cs8409_converter(statep, CS8409_NID_SPK_CVT_A, B_FALSE);
++	cs8409_converter(statep, CS8409_NID_SPK_CVT_B, B_FALSE);
++	cs8409_converter(statep, CS8409_NID_HP_CVT, B_FALSE);
++	(void) cs8409_verb(statep, CS8409_NID_SPK_PIN_A,
++	    AUDIOHDC_VERB_SET_PIN_CTRL, 0);
++	(void) cs8409_verb(statep, CS8409_NID_SPK_PIN_B,
++	    AUDIOHDC_VERB_SET_PIN_CTRL, 0);
++	(void) cs8409_verb(statep, CS8409_NID_HP_PIN,
++	    AUDIOHDC_VERB_SET_PIN_CTRL, 0);
++
++	cs->ready = B_TRUE;
++	if (cs->hp_ok) {
++		(void) cs8409_i2c_run(statep, b->hp_addr, cs8409_hp_status,
++		    CS8409_NOPS(cs8409_hp_status), 0);
++		st = cs8409_jack_state(statep, B_TRUE);
++		cs->hp_in = st == 1;
++		cs->jack_last = st;
++		cs8409_jack_arm(statep);
++		cs8409_i2c_done(statep);
++	}
++	cmn_err(CE_NOTE, "!audiohd%d: CS8409: %s ready: amplifiers 0x%x at "
++	    "-%d.%d dB, headphones %s at -%d dB, %u I2C errors%s",
++	    ddi_get_instance(statep->hda_dip), b->model, cs->amp_mask,
++	    cs->amp_atten / 2, (cs->amp_atten & 1) * 5,
++	    cs->hp_ok ? (cs->hp_in ? "in" : "out") : "off", cs->hp_atten,
++	    cs->i2c_errors, cs->debug ? ", debug dumps on" : "");
++	if (cs->debug)
++		cs8409_dump(statep, "idle");
++}
++
++/* output engine start (before DMA runs) and stop; hda_mutex held */
++static void
++audiohd_cs8409_play(audiohd_state_t *statep, boolean_t on)
++{
++	audiohd_cs8409_t	*cs = statep->cs8409;
++
++	cs->playing = on;
++	if (!cs->ready || statep->suspended)
++		return;
++	cs8409_path(statep, on);
++}
++
++/*
++ * Everything off: output path off, amplifiers unpowered, headphone codec
++ * down, pins off.  Detach and suspend; hda_mutex held.
++ */
++static void
++audiohd_cs8409_off(audiohd_state_t *statep)
++{
++	audiohd_cs8409_t		*cs = statep->cs8409;
++	const audiohd_cs8409_board_t	*b = cs->board;
++
++	if (!cs->ready)
++		return;
++	cs8409_path(statep, B_FALSE);
++	if (cs->hp_ok) {
++		(void) cs8409_i2c_run(statep, b->hp_addr, cs8409_hp_down,
++		    CS8409_NOPS(cs8409_hp_down), 0);
++	}
++	cs8409_i2c_done(statep);
++	cs8409_gpio(statep, CS8409_GPIO_USED(b), CS8409_GPIO_OUT(b),
++	    b->gpio_hp_run);
++	cs->ready = B_FALSE;
++	cs->hp_in = B_FALSE;
++}
++
++/* quiesce: amplifier power off with one verb, no I2C */
++static void
++audiohd_cs8409_quiesce(audiohd_state_t *statep)
++{
++	audiohd_cs8409_t	*cs = statep->cs8409;
++
++	if (cs->ready) {
++		(void) cs8409_verb(statep, cs->codec->wid_afg,
++		    AUDIOHDC_VERB_SET_GPIO_DATA, cs->board->gpio_hp_run);
++	}
++}
++
++/* jack task: read the jack, switch on a change; debug dumps */
++static void
++audiohd_cs8409_jack_task(void *arg)
++{
++	audiohd_state_t		*statep = arg;
++	audiohd_cs8409_t	*cs = statep->cs8409;
++	boolean_t		ur;
++	int			st;
++
++	mutex_enter(&cs->poll_lock);
++	cs->task_queued = B_FALSE;
++	mutex_exit(&cs->poll_lock);
++
++	mutex_enter(&statep->hda_mutex);
++	if (cs->ready && cs->hp_ok && !statep->suspended) {
++		ur = cs->jack_ur;
++		cs->jack_ur = B_FALSE;
++		if (ur) {
++			/* clear the codec's interrupt (its status reads) */
++			(void) cs8409_i2c_run(statep, cs->board->hp_addr,
++			    cs8409_hp_status, CS8409_NOPS(cs8409_hp_status),
++			    0);
++		}
++		/*
++		 * A change seen by the poll alone counts when the next poll
++		 * sees it too.
++		 */
++		st = cs8409_jack_state(statep, ur);
++		if (st >= 0 && (st == 1) != cs->hp_in &&
++		    (ur || st == cs->jack_last))
++			cs8409_jack_switch(statep, st == 1);
++		else if (ur)
++			cs8409_jack_arm(statep);
++		cs->jack_last = st;
++		cs8409_i2c_done(statep);
++	}
++	if (cs->ready && !statep->suspended) {
++		if (cs->dump_play && cs->path != CS8409_PATH_NONE) {
++			cs->dump_play = B_FALSE;
++			cs8409_dump(statep, cs->path == CS8409_PATH_HP ?
++			    "play-hp" : "play-spk");
++		} else if (cs->dump_stop && cs->path == CS8409_PATH_NONE) {
++			cs->dump_stop = B_FALSE;
++			cs8409_dump(statep, "stopped");
++		}
++	}
++	mutex_exit(&statep->hda_mutex);
++}
++
++
++static void
++cs8409_dispatch(audiohd_state_t *statep)
++{
++	audiohd_cs8409_t	*cs = statep->cs8409;
++
++	mutex_enter(&cs->poll_lock);
++	if (!cs->poll_stop && !cs->task_queued &&
++	    ddi_taskq_dispatch(cs->tq, audiohd_cs8409_jack_task, statep,
++	    DDI_NOSLEEP) == DDI_SUCCESS)
++		cs->task_queued = B_TRUE;
++	mutex_exit(&cs->poll_lock);
++}
++
++/* an unsolicited response of the bridge (audiohd_update_port) */
++static void
++audiohd_cs8409_unsol(audiohd_state_t *statep)
++{
++	statep->cs8409->jack_ur = B_TRUE;
++	cs8409_dispatch(statep);
++}
++
++static void
++audiohd_cs8409_tick(void *arg)
++{
++	audiohd_state_t		*statep = arg;
++	audiohd_cs8409_t	*cs = statep->cs8409;
++
++	cs8409_dispatch(statep);
++	mutex_enter(&cs->poll_lock);
++	if (!cs->poll_stop) {
++		cs->poll_tid = timeout(audiohd_cs8409_tick, statep,
++		    drv_usectohz(CS8409_POLL_USEC));
++	} else {
++		cs->poll_tid = 0;
++	}
++	mutex_exit(&cs->poll_lock);
++}
++
++/* start the jack poll; not with hda_mutex held */
++static void
++audiohd_cs8409_poll_start(audiohd_state_t *statep)
++{
++	audiohd_cs8409_t	*cs = statep->cs8409;
++
++	if (cs == NULL || (!cs->hp_ok && !cs->debug))
++		return;
++	mutex_enter(&cs->poll_lock);
++	if (cs->poll_stop) {
++		cs->poll_stop = B_FALSE;
++		cs->poll_tid = timeout(audiohd_cs8409_tick, statep,
++		    drv_usectohz(CS8409_POLL_USEC));
++	}
++	mutex_exit(&cs->poll_lock);
++}
++
++/* stop the poll and wait for the task; not with hda_mutex held */
++static void
++audiohd_cs8409_poll_stop(audiohd_state_t *statep)
++{
++	audiohd_cs8409_t	*cs = statep->cs8409;
++	timeout_id_t		tid;
++
++	if (cs == NULL)
++		return;
++	mutex_enter(&cs->poll_lock);
++	cs->poll_stop = B_TRUE;
++	tid = cs->poll_tid;
++	cs->poll_tid = 0;
++	mutex_exit(&cs->poll_lock);
++	if (tid != 0)
++		(void) untimeout(tid);
++	ddi_taskq_wait(cs->tq);
++}
++
++static void
++audiohd_cs8409_fini(audiohd_state_t *statep)
++{
++	audiohd_cs8409_t	*cs = statep->cs8409;
++
++	if (cs == NULL)
++		return;
++	audiohd_cs8409_poll_stop(statep);
++	ddi_taskq_destroy(cs->tq);
++	mutex_destroy(&cs->poll_lock);
++	kmem_free(cs, sizeof (*cs));
++	statep->cs8409 = NULL;
++}
+diff --git a/usr/src/uts/common/io/audio/drv/audiohd/audiohd.conf b/usr/src/uts/common/io/audio/drv/audiohd/audiohd.conf
+index 638e067..4831242 100644
+--- a/usr/src/uts/common/io/audio/drv/audiohd/audiohd.conf
++++ b/usr/src/uts/common/io/audio/drv/audiohd/audiohd.conf
+@@ -33,3 +33,21 @@ audiohd_beep=1;
+ sample-rate=48000;
+ # sample-bits can be set as 16/24
+ sample-bits=16;
++
++# Apple boards with a Cirrus CS8409 bridge (MacBook Pro 14,3): the bridge
++# always runs at 44.1 kHz with 24 bits (the settings above do not apply).
++# cs8409-disable=1 leaves the bridge as without this support (silent), as
++# does "set audiohd:audiohd_cs8409_enable = 0" in /etc/system.
++# Starting levels: cs8409-amp-atten is the speaker amplifiers' attenuation
++# in 0.5 dB steps (48 = -24 dB, the default; 1 = as macOS), cs8409-hp-atten
++# the headphone codec's in 1 dB steps (16 = -16 dB, the default; 63 = mute).
++# cs8409-amp-mask selects the speaker amplifiers by TDM slot (bit 0 left,
++# bit 1 right, bit 2 left, bit 3 right; tweeter or woofer to be found out),
++# 15 = all, for tests only.  cs8409-debug=1 writes register dumps of the
++# bridge, amplifiers and headphone codec to the system log (at attach, about
++# a second into each output, after it stops).
++#cs8409-disable=1;
++#cs8409-amp-atten=48;
++#cs8409-hp-atten=16;
++#cs8409-amp-mask=15;
++#cs8409-debug=1;
+diff --git a/usr/src/uts/common/io/audio/drv/audiohd/audiohd.h b/usr/src/uts/common/io/audio/drv/audiohd/audiohd.h
+index fd9ee08..67a79ef 100644
+--- a/usr/src/uts/common/io/audio/drv/audiohd/audiohd.h
++++ b/usr/src/uts/common/io/audio/drv/audiohd/audiohd.h
+@@ -61,6 +61,7 @@ extern "C" {
+ #define	NO_SPDIF	0x00000004
+ #define	EN_PIN_BEEP	0x00000008
+ #define	APPLE_AMP_GPIO	0x00000010	/* Apple: GPIO1-3 switch amplifiers */
++#define	CS8409_BRIDGE	0x00000020	/* Cirrus CS8409 HDA bridge */
+ 
+ #define	AUDIOHD_DEV_CONFIG	"onboard1"
+ #define	AUDIOHD_DEV_VERSION	"a"
+@@ -425,6 +426,10 @@ extern "C" {
+ 
+ #define	AUDIOHDC_GPIO_DATA_CTRL			0xff
+ #define	AUDIOHDC_GPIO_STCK_CTRL			0xff
++
++#define	AUDIOHDC_VERB_SET_GPIO_WAKE		0x718
++#define	AUDIOHDC_VERB_SET_PROC_STATE		0x703
++#define	AUDIOHDC_VERB_GET_PROC_COEF		0xc00
+ /*
+  * 4-bit verbs
+  */
+@@ -435,6 +440,9 @@ extern "C" {
+ #define	AUDIOHDC_VERB_SET_AMP_MUTE		0x3
+ #define	AUDIOHDC_VERB_SET_BEEP_VOL		0x3A0
+ 
++#define	AUDIOHDC_VERB_SET_COEF_INDEX		0x5
++#define	AUDIOHDC_VERB_SET_PROC_COEF		0x4
++
+ /*
+  * parameters of nodes
+  */
+@@ -528,6 +536,7 @@ extern "C" {
+ /* Higher sample/bits support */
+ #define	AUDIOHD_BIT_DEPTH16	0x00020000
+ #define	AUDIOHD_BIT_DEPTH24	0x00080000
++#define	AUDIOHD_SAMP_RATE44	0x00000020
+ #define	AUDIOHD_SAMP_RATE48	0x00000040
+ #define	AUDIOHD_SAMP_RATE96	0x00000100
+ #define	AUDIOHD_SAMP_RATE192	0x00000400
+@@ -853,6 +862,128 @@ struct hda_codec {
+ 	audiohd_pin_t		*first_pin;
+ };
+ 
++/*
++ * Cirrus CS8409 HDA bridge on Apple boards (MacBook Pro 14,3).  The bridge
++ * turns HD audio streams into TDM on two serial ports, ASP1 (speaker
++ * amplifiers) and ASP2 (headphone codec), and drives an I2C bus through
++ * vendor coefficients of its vendor widget.  Node and coefficient numbers
++ * below are the bridge's; the names are ours.
++ */
++#define	CS8409_NID_AFG		0x01
++#define	CS8409_NID_SPK_CVT_A	0x02	/* converter of ASP1 slots 0 and 1 */
++#define	CS8409_NID_SPK_CVT_B	0x03	/* converter of ASP1 slots 2 and 3 */
++#define	CS8409_NID_HP_CVT	0x0a	/* converter of ASP2 slots 0 and 1 */
++#define	CS8409_NID_SPK_PIN_A	0x24
++#define	CS8409_NID_SPK_PIN_B	0x25
++#define	CS8409_NID_HP_PIN	0x2c
++#define	CS8409_NID_VENDOR	0x47
++
++#define	CS8409_CIR_DEV_CFG1	0x00	/* PLL and I2C clock enables */
++#define	CS8409_CIR_DEV_CFG2	0x01	/* serial port enables */
++#define	CS8409_CIR_DEV_CFG3	0x02	/* pin functions, bus idle */
++#define	CS8409_CIR_ASP1_CLK1	0x03
++#define	CS8409_CIR_ASP1_CLK2	0x04
++#define	CS8409_CIR_ASP1_CLK3	0x05
++#define	CS8409_CIR_ASP2_CLK1	0x06
++#define	CS8409_CIR_ASP2_CLK2	0x07
++#define	CS8409_CIR_ASP2_CLK3	0x08
++#define	CS8409_CIR_BEEP_CFG	0x0a
++#define	CS8409_CIR_ASP2_TX_NULL	0x14
++#define	CS8409_CIR_ASP2_TX_RATE	0x15
++#define	CS8409_CIR_ASP1_SYNC	0x17
++#define	CS8409_CIR_ASP2_SYNC	0x18
++#define	CS8409_CIR_ASP1_A_TX	0x19	/* + 1: right channel */
++#define	CS8409_CIR_ASP1_B_TX	0x1b
++#define	CS8409_CIR_ASP2_A_TX	0x29
++#define	CS8409_CIR_SLOT_FIRST	0x19	/* slot registers of both ports */
++#define	CS8409_CIR_SLOT_LAST	0x58
++#define	CS8409_CIR_I2C_ADDR	0x59
++#define	CS8409_CIR_I2C_CTRL	0x5b
++#define	CS8409_CIR_I2C_STS	0x5c
++#define	CS8409_CIR_I2C_QWRITE	0x5d
++#define	CS8409_CIR_I2C_QREAD	0x5e
++#define	CS8409_CIR_ASP1_INTSTS	0x6b
++#define	CS8409_CIR_ASP2_INTSTS	0x6c
++#define	CS8409_CIR_ASP_URMASK	0x71
++#define	CS8409_CIR_PAD_CFG	0x82
++
++#define	CS8409_CFG1_PLL2	0x2000
++#define	CS8409_CFG1_I2C_CLK	0x0008
++#define	CS8409_CFG2_ASP1_EN	0x0020
++#define	CS8409_CFG2_ASP2_EN	0x0040
++#define	CS8409_SLOT_UNUSED	0x8000
++#define	CS8409_I2C_STS_DONE	0x0018
++#define	CS8409_VENDOR_VERB	0x7f0	/* sent as traced on macOS */
++#define	CS8409_UR_TAG		0x01	/* unsolicited response tag of AFG */
++
++#define	CS8409_MAX_AMPS		4
++#define	CS8409_PATH_NONE	0
++#define	CS8409_PATH_SPK		1
++#define	CS8409_PATH_HP		2
++#define	CS8409_I2C_POLL_USEC	100
++#define	CS8409_I2C_POLLS	200	/* 20 ms */
++#define	CS8409_I2C_WARN_MAX	8
++#define	CS8409_POLL_USEC	1000000	/* headphone jack poll */
++
++/* safe default levels (attenuation): amplifier 0.5 dB, CS42L83 1 dB steps */
++#define	CS8409_AMP_ATTEN_DEF	0x30	/* -24 dB */
++#define	CS8409_AMP_ATTEN_MIN	0x01	/* macOS' level */
++#define	CS8409_AMP_ATTEN_MAX	0x7f
++#define	CS8409_HP_ATTEN_DEF	0x10	/* -16 dB */
++#define	CS8409_HP_ATTEN_MAX	0x3f	/* mute */
++
++typedef struct audiohd_cs8409_board {
++	uint32_t	ssid;		/* subsystem ID of the AFG */
++	const char	*model;
++	const char	*amp;		/* amplifier part */
++	boolean_t	supported;
++	uint8_t		amp_addr[CS8409_MAX_AMPS];	/* by TDM slot */
++	uint8_t		hp_addr;	/* headphone codec, 8-bit address */
++	uint8_t		gpio_int;	/* headphone codec interrupt (in) */
++	uint8_t		gpio_hp_run;	/* headphone codec out of reset */
++	uint8_t		gpio_spk_id;	/* speaker ID (in) */
++	uint8_t		gpio_amp;	/* amplifiers powered */
++	uint8_t		tip_sense;	/* headphone codec tip sense control */
++} audiohd_cs8409_board_t;
++
++typedef struct audiohd_cs8409_op {
++	uint8_t		op;
++	uint16_t	reg;
++	uint8_t		val;
++} audiohd_cs8409_op_t;
++
++typedef struct audiohd_cs8409 {
++	hda_codec_t			*codec;
++	const audiohd_cs8409_board_t	*board;
++	boolean_t	ready;		/* bring-up done */
++	int		i2c_addr;	/* address last set, -1: none */
++	int		page_addr;	/* device of page, -1: none */
++	int		page;
++	boolean_t	i2c_clk;	/* I2C clock on */
++	uint_t		i2c_errors;
++	boolean_t	hp_ok;		/* the headphone codec answers */
++	boolean_t	hp_in;		/* headphones plugged */
++	boolean_t	playing;	/* output engine running */
++	boolean_t	amps_on;
++	uint8_t		path;		/* output path set up */
++	boolean_t	debug;		/* register dumps */
++	boolean_t	dumping;
++	boolean_t	dump_play;	/* dump due once the output runs */
++	boolean_t	dump_stop;	/* dump due after the output stopped */
++	boolean_t	jack_ur;	/* unsolicited response seen */
++	int		jack_last;	/* last state read by the poll */
++	uint8_t		amp_conf;	/* amplifiers configured, by slot */
++	uint8_t		amp_mask;	/* amplifiers used, by slot */
++	uint8_t		amp_atten;
++	uint8_t		hp_atten;
++
++	ddi_taskq_t	*tq;
++	kmutex_t	poll_lock;	/* below; taken after hda_mutex */
++	timeout_id_t	poll_tid;
++	boolean_t	poll_stop;
++	boolean_t	task_queued;
++} audiohd_cs8409_t;
++
+ #define	AUDIOHD_MAX_ASSOC	15
+ struct audiohd_state {
+ 	dev_info_t	*hda_dip;
+@@ -932,6 +1063,8 @@ struct audiohd_state {
+ 	uint8_t			chann[AUDIOHD_MAX_ASSOC];
+ 	uint8_t			assoc;
+ 
++	/* Cirrus CS8409 bridge of an Apple board, or NULL */
++	audiohd_cs8409_t	*cs8409;
+ };
+ 
+ /*
+-- 
+2.47.3
+
