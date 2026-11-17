@@ -24,6 +24,16 @@ set name=org.opensolaris.consolidation value=$(CONSOLIDATION)
 #
 license $(COMPONENT_LICENSE_FILE) license='$(COMPONENT_LICENSE)'
 #
+# what amix-kernel-040 and kit-relink.sh run: the m68k-elf gcc + binutils
+# (/opt/m68k-amix), gcc 2.7.2.3 (m68k-cbm-sysv4-*), python3, m4, patch, tar
+depend type=require fmri=developer/amix/gcc-14
+depend type=require fmri=developer/amix/gcc-27
+depend type=require-any fmri=runtime/python-313 fmri=runtime/python-314 \
+    fmri=runtime/python-39
+depend type=require fmri=developer/macro/gnu-m4
+depend type=require fmri=text/gnu-patch
+depend type=require fmri=archiver/gnu-tar
+#
 file path=usr/share/amix-installer/kernel-040/KIT.info
 file path=usr/share/amix-installer/kernel-040/KIT.sha256
 file path=usr/share/amix-installer/kernel-040/amix-kernel-040 mode=0555
@@ -312,6 +322,7 @@ file path=usr/share/amix-installer/kernel-040/port/tools/check-verbatim.allow
 file path=usr/share/amix-installer/kernel-040/port/tools/check-verbatim.py
 file path=usr/share/amix-installer/kernel-040/port/tools/config-load.sh
 file path=usr/share/amix-installer/kernel-040/port/tools/cross-cc-verify.sh mode=0555
+file path=usr/share/amix-installer/kernel-040/port/tools/elf-global.py
 file path=usr/share/amix-installer/kernel-040/port/tools/fpelf-census.py
 file path=usr/share/amix-installer/kernel-040/port/tools/gen-battery.sh mode=0555
 file path=usr/share/amix-installer/kernel-040/port/tools/ghidra-decomp.sh mode=0555
@@ -319,6 +330,7 @@ file path=usr/share/amix-installer/kernel-040/port/tools/ghidra-scripts/DecompFn
 file path=usr/share/amix-installer/kernel-040/port/tools/kernel-nswap.py mode=0555
 file path=usr/share/amix-installer/kernel-040/port/tools/kit-lib.sh
 file path=usr/share/amix-installer/kernel-040/port/tools/kit-relink.sh
+file path=usr/share/amix-installer/kernel-040/port/tools/m68k-gas.sh
 file path=usr/share/amix-installer/kernel-040/port/tools/netbsd-pin.sh
 file path=usr/share/amix-installer/kernel-040/port/tools/next-issue.sh mode=0555
 file path=usr/share/amix-installer/kernel-040/port/tools/patch-kernel-cacr.py

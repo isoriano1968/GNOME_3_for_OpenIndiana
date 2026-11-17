@@ -10,13 +10,14 @@
 #
 
 #
-# developer/amix/z3660eth-kit -- /dev/va2000, major 68: the MNT VA2000 RTG card, with
-# asokero's va2000-amix driver (MIT, pinned) + patches/ from amix-gate. Two kits:
-# va2000 (stock 68030 kernel, Zorro II) and va2000-040 (68040/68060 port kernels).
+# developer/amix/z3660eth-kit -- /dev/zen0, major 51: the Z3660 accelerator's
+# Ethernet (STREAMS/DLPI), amix-gate's z3660net with its port/patches/.  One
+# kit, z3660eth-040, for the 68040/68060 port kernels: the Z3660 is a 68060
+# accelerator, there is no 68030 kit.
 # Built from amix-gate with gcc 2.7.2.3 against the AMIX headers of
 # developer/amix/sysroot; no AMIX kernel is included.
 #
-# make-kit-030.sh compiles the kernel code with gcc 2.7.2.3 (developer/amix/
+# make-kit-040.sh compiles the kernel code with gcc 2.7.2.3 (developer/amix/
 # gcc-27) against the AMIX 2.1c kernel headers of developer/amix/sysroot, and
 # runs its checks with the m68k-elf binutils of developer/amix/gcc-14.
 #

@@ -25,9 +25,14 @@
 #    at build time from the pinned NetBSD 10.1 syssrc.tgz, never shipped.
 # Nothing is compiled here: no AMIX kernel is included.
 #
-# amix-gate eca59c1 (pushed).  The local amix-gate commit with the hydra-040
-# and rtgfb-040 kits and kit-relink.sh's same-object rule is not pushed yet:
-# when it is, bump AMIX_GATE_COMMIT here and in the kit recipes.
+# amix-gate fb9b140: kit-relink.sh links a single copy of a byte-identical
+# provides= object; amix-kernel-040 --root-card/--root-unit/--root-stock, and
+# the same kernel with m68k-elf or m68k-linux-gnu binutils (port/tools/
+# m68k-gas.sh, elf-global.py); NetBSD syssrc from archive.netbsd.org.
+#
+# Run time (amix-kernel-040, kit-relink.sh): the m68k-elf gcc + binutils of
+# developer/amix/gcc-14, gcc 2.7.2.3 of developer/amix/gcc-27, python3, GNU m4,
+# GNU patch and GNU tar: declared as depend actions in the manifest.
 #
 
 BUILD_BITS =		NO_ARCH
@@ -37,6 +42,7 @@ include ../../../make-rules/shared-macros.mk
 
 COMPONENT_NAME =	amix-kernel-kit-tools
 COMPONENT_VERSION =	0.3
+COMPONENT_REVISION =	1
 COMPONENT_SUMMARY =	kernel kit tools and the 68040/68060 kernel kit for the AMIX Installer
 COMPONENT_PROJECT_URL =	https://github.com/isoriano1968/amix-gate
 COMPONENT_FMRI =	developer/amix/kernel-kit-tools
@@ -44,10 +50,10 @@ COMPONENT_CLASSIFICATION = Development/System
 COMPONENT_LICENSE =	MIT
 COMPONENT_LICENSE_FILE = amix-kernel-kit-tools.license
 
-AMIX_GATE_COMMIT =	eca59c195bcf7ee6d2255568d7529f06d0d9acd7
+AMIX_GATE_COMMIT =	fb9b14060b6183b0c783f55b90b267bc6c38a322
 COMPONENT_SRC =		amix-gate-$(AMIX_GATE_COMMIT)
 COMPONENT_ARCHIVE =	$(COMPONENT_SRC).tar.gz
-COMPONENT_ARCHIVE_HASH = sha256:49d201b366ebc1a06a5fae9f643a88655d714065f561210ca46493d34b0e59b3
+COMPONENT_ARCHIVE_HASH = sha256:7a3e6744e372cae3921b372b2fd6973bf923c959fd4fc11a01c77fa027bb42b8
 COMPONENT_ARCHIVE_URL =	https://github.com/isoriano1968/amix-gate/archive/$(AMIX_GATE_COMMIT).tar.gz
 
 include $(WS_MAKE_RULES)/common.mk
@@ -80,3 +86,7 @@ COMPONENT_TEST_TARGETS =
 REQUIRED_PACKAGES += developer/amix/gcc-14
 REQUIRED_PACKAGES += developer/amix/gcc-27
 REQUIRED_PACKAGES += developer/amix/sysroot
+REQUIRED_PACKAGES += archiver/gnu-tar
+REQUIRED_PACKAGES += developer/macro/gnu-m4
+REQUIRED_PACKAGES += runtime/python-313
+REQUIRED_PACKAGES += text/gnu-patch

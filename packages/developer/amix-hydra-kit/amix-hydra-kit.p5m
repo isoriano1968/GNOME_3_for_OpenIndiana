@@ -12,7 +12,7 @@
 set name=pkg.fmri value=pkg:/$(COMPONENT_FMRI)@$(IPS_COMPONENT_VERSION),$(BUILD_VERSION)
 set name=pkg.summary value="$(COMPONENT_SUMMARY)"
 set name=pkg.description \
-    value="hydra kernel driver kit for the AMIX Installer (Hydra Systems AmigaNet Ethernet): /dev/hya0, major 47: the Hydra Systems AmigaNet Ethernet (STREAMS) on the stock AMIX kernel."
+    value="hydra kernel driver kits for the AMIX Installer: /dev/hya0, major 47, the Hydra Systems AmigaNet Ethernet (STREAMS/DLPI). Two kits: hydra for the stock 68030 kernel and hydra-040 for the 68040/68060 port kernels. No AMIX kernel is included."
 set name=info.classification value="$(COMPONENT_CLASSIFICATION)"
 set name=info.upstream-url value=$(COMPONENT_PROJECT_URL)
 set name=info.source-url value=$(COMPONENT_ARCHIVE_URL)
@@ -32,3 +32,11 @@ file path=usr/share/amix-installer/hydra/hydra_pad.o
 file path=usr/share/amix-installer/hydra/patch_hydra_cdevsw.py
 file path=usr/share/amix-installer/hydra/patch_int2.py
 file path=usr/share/amix-installer/hydra/patch_io_init.py
+file path=usr/share/amix-installer/hydra-040/KIT.info
+file path=usr/share/amix-installer/hydra-040/KIT.sha256
+file path=usr/share/amix-installer/hydra-040/check_relink_relocs.py
+file path=usr/share/amix-installer/hydra-040/hydra_040.o
+file path=usr/share/amix-installer/hydra-040/hydra_pad.o
+file path=usr/share/amix-installer/hydra-040/patch_hydra_cdevsw.py
+file path=usr/share/amix-installer/hydra-040/patch_int2.py
+file path=usr/share/amix-installer/hydra-040/patch_io_init.py
