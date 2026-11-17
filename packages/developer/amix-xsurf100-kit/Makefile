@@ -10,13 +10,14 @@
 #
 
 #
-# developer/amix/xsurf100-kit -- /dev/va2000, major 68: the MNT VA2000 RTG card, with
-# asokero's va2000-amix driver (MIT, pinned) + patches/ from amix-gate. Two kits:
-# va2000 (stock 68030 kernel, Zorro II) and va2000-040 (68040/68060 port kernels).
+# developer/amix/xsurf100-kit -- /dev/xsf0, major 56: the Individual Computers
+# X-Surf 100 Ethernet card (AX88796, STREAMS/DLPI on amix-gate's shared DP8390
+# core). Two kits: xsurf100 (stock 68030 kernel) and xsurf100-040 (68040/68060
+# port kernels; a Zorro III board through its own kernel mapping).
 # Built from amix-gate with gcc 2.7.2.3 against the AMIX headers of
 # developer/amix/sysroot; no AMIX kernel is included.
 #
-# make-kit-030.sh compiles the kernel code with gcc 2.7.2.3 (developer/amix/
+# make-kit-030.sh and make-kit-040.sh compile the kernel code with gcc 2.7.2.3 (developer/amix/
 # gcc-27) against the AMIX 2.1c kernel headers of developer/amix/sysroot, and
 # runs its checks with the m68k-elf binutils of developer/amix/gcc-14.
 #
@@ -27,8 +28,7 @@ BUILD_STYLE =		justmake
 include ../../../make-rules/shared-macros.mk
 
 COMPONENT_NAME =	amix-xsurf100-kit
-COMPONENT_VERSION =	0.1
-COMPONENT_REVISION =	1
+COMPONENT_VERSION =	0.2
 COMPONENT_SUMMARY =	xsurf100 kernel driver kit for the AMIX Installer
 COMPONENT_PROJECT_URL =	https://github.com/isoriano1968/amix-gate
 COMPONENT_FMRI =	developer/amix/xsurf100-kit
@@ -36,10 +36,10 @@ COMPONENT_CLASSIFICATION = Development/System
 COMPONENT_LICENSE =	MIT
 COMPONENT_LICENSE_FILE = amix-xsurf100-kit.license
 
-AMIX_GATE_COMMIT =	400b2263b4b0272850b2403e098ebc7a585411e8
+AMIX_GATE_COMMIT =	eca59c195bcf7ee6d2255568d7529f06d0d9acd7
 COMPONENT_SRC =		amix-gate-$(AMIX_GATE_COMMIT)
 COMPONENT_ARCHIVE =	$(COMPONENT_SRC).tar.gz
-COMPONENT_ARCHIVE_HASH = sha256:cd3c754742fd6168ce0d70326764c5d7a2de8030c20d2193ab92de6c9b8bd588
+COMPONENT_ARCHIVE_HASH = sha256:49d201b366ebc1a06a5fae9f643a88655d714065f561210ca46493d34b0e59b3
 COMPONENT_ARCHIVE_URL =	https://github.com/isoriano1968/amix-gate/archive/$(AMIX_GATE_COMMIT).tar.gz
 
 include $(WS_MAKE_RULES)/common.mk
