@@ -25,7 +25,7 @@ BUILD_STYLE =		justmake
 include ../../../make-rules/shared-macros.mk
 
 COMPONENT_NAME =	amix-kernel-kit-tools
-COMPONENT_VERSION =	0.1
+COMPONENT_VERSION =	0.2
 COMPONENT_SUMMARY =	kernel kit tools for the AMIX Installer (io_init chain, relocation check)
 COMPONENT_PROJECT_URL =	https://github.com/isoriano1968/amix-gate
 COMPONENT_FMRI =	developer/amix/kernel-kit-tools
@@ -33,10 +33,10 @@ COMPONENT_CLASSIFICATION = Development/System
 COMPONENT_LICENSE =	MIT
 COMPONENT_LICENSE_FILE = amix-kernel-kit-tools.license
 
-AMIX_GATE_COMMIT =	a320dfb743bd145d9d934f578dbac2e46b596e9f
+AMIX_GATE_COMMIT =	400b2263b4b0272850b2403e098ebc7a585411e8
 COMPONENT_SRC =		amix-gate-$(AMIX_GATE_COMMIT)
 COMPONENT_ARCHIVE =	$(COMPONENT_SRC).tar.gz
-COMPONENT_ARCHIVE_HASH = sha256:707953375cd1f1b778aaa96414702fdad1dce4b9a822c7f1c4304e4386a6f23d
+COMPONENT_ARCHIVE_HASH = sha256:cd3c754742fd6168ce0d70326764c5d7a2de8030c20d2193ab92de6c9b8bd588
 COMPONENT_ARCHIVE_URL =	https://github.com/isoriano1968/amix-gate/archive/$(AMIX_GATE_COMMIT).tar.gz
 
 include $(WS_MAKE_RULES)/common.mk

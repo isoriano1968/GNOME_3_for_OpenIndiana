@@ -25,7 +25,7 @@ BUILD_STYLE =		justmake
 include ../../../make-rules/shared-macros.mk
 
 COMPONENT_NAME =	amix-hydra-kit
-COMPONENT_VERSION =	0.2
+COMPONENT_VERSION =	0.3
 COMPONENT_SUMMARY =	hydra kernel driver kit for the AMIX Installer (Hydra Systems AmigaNet Ethernet)
 COMPONENT_PROJECT_URL =	https://github.com/isoriano1968/amix-gate
 COMPONENT_FMRI =	developer/amix/hydra-kit
@@ -33,10 +33,10 @@ COMPONENT_CLASSIFICATION = Development/System
 COMPONENT_LICENSE =	MIT
 COMPONENT_LICENSE_FILE = amix-hydra-kit.license
 
-AMIX_GATE_COMMIT =	b0a9fd5b569f22e34e4381b9418ffc00fc171239
+AMIX_GATE_COMMIT =	400b2263b4b0272850b2403e098ebc7a585411e8
 COMPONENT_SRC =		amix-gate-$(AMIX_GATE_COMMIT)
 COMPONENT_ARCHIVE =	$(COMPONENT_SRC).tar.gz
-COMPONENT_ARCHIVE_HASH = sha256:08715c050f176a318957ab5cb1493002f90b16047ed1643869fc267fa6873b53
+COMPONENT_ARCHIVE_HASH = sha256:cd3c754742fd6168ce0d70326764c5d7a2de8030c20d2193ab92de6c9b8bd588
 COMPONENT_ARCHIVE_URL =	https://github.com/isoriano1968/amix-gate/archive/$(AMIX_GATE_COMMIT).tar.gz
 
 include $(WS_MAKE_RULES)/common.mk

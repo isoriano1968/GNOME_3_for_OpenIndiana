@@ -26,5 +26,7 @@ license $(COMPONENT_LICENSE_FILE) license='$(COMPONENT_LICENSE)'
 #
 file path=usr/share/amix-installer/kit-tools/KIT.sha256
 file path=usr/share/amix-installer/kit-tools/amixdrv_init.s.in
+file path=usr/share/amix-installer/kit-tools/amixdrv_int2.s.in
 file path=usr/share/amix-installer/kit-tools/check_relink_relocs.py
+file path=usr/share/amix-installer/kit-tools/patch_int2.py
 file path=usr/share/amix-installer/kit-tools/patch_io_init.py
