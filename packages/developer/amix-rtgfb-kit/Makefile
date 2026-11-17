@@ -28,7 +28,7 @@ BUILD_STYLE =		justmake
 include ../../../make-rules/shared-macros.mk
 
 COMPONENT_NAME =	amix-rtgfb-kit
-COMPONENT_VERSION =	0.1
+COMPONENT_VERSION =	0.2
 COMPONENT_SUMMARY =	rtgfb kernel driver kit for the AMIX Installer (Picasso II)
 COMPONENT_PROJECT_URL =	https://github.com/isoriano1968/amix-gate
 COMPONENT_FMRI =	developer/amix/rtgfb-kit
@@ -36,10 +36,10 @@ COMPONENT_CLASSIFICATION = Development/System
 COMPONENT_LICENSE =	MIT
 COMPONENT_LICENSE_FILE = amix-rtgfb-kit.license
 
-AMIX_GATE_COMMIT =	59ef02b053ab06514c51c7943b64d6b712ab0796
+AMIX_GATE_COMMIT =	a320dfb743bd145d9d934f578dbac2e46b596e9f
 COMPONENT_SRC =		amix-gate-$(AMIX_GATE_COMMIT)
 COMPONENT_ARCHIVE =	$(COMPONENT_SRC).tar.gz
-COMPONENT_ARCHIVE_HASH = sha256:11a29f97cf8acc5f7e3d3fbb7750430101f6dbb39720779ebb37eceae98cf4eb
+COMPONENT_ARCHIVE_HASH = sha256:707953375cd1f1b778aaa96414702fdad1dce4b9a822c7f1c4304e4386a6f23d
 COMPONENT_ARCHIVE_URL =	https://github.com/isoriano1968/amix-gate/archive/$(AMIX_GATE_COMMIT).tar.gz
 
 include $(WS_MAKE_RULES)/common.mk

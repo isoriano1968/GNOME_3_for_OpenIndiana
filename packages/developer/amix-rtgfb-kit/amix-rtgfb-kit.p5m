@@ -24,8 +24,10 @@ set name=org.opensolaris.consolidation value=$(CONSOLIDATION)
 #
 license $(COMPONENT_LICENSE_FILE) license='$(COMPONENT_LICENSE)'
 #
+file path=usr/share/amix-installer/rtgfb/KIT.info
 file path=usr/share/amix-installer/rtgfb/KIT.sha256
 file path=usr/share/amix-installer/rtgfb/check_relink_relocs.py
+file path=usr/share/amix-installer/rtgfb/patch_io_init.py
 file path=usr/share/amix-installer/rtgfb/patch_rtgfb_cdevsw.py
 file path=usr/share/amix-installer/rtgfb/rtgfb_030.o
 file path=usr/share/amix-installer/rtgfb/rtgfb_pad.o

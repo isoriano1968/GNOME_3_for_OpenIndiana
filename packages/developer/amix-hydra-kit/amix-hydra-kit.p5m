@@ -1,0 +1,35 @@
+#
+# This file and its contents are supplied under the terms of the
+# Common Development and Distribution License ("CDDL"), version 1.0.
+# You may only use this file in accordance with the terms of version
+# 1.0 of the CDDL.
+#
+# A full copy of the text of the CDDL should have accompanied this
+# source.  A copy of the CDDL is also available via the Internet at
+# http://www.illumos.org/license/CDDL.
+#
+
+set name=pkg.fmri value=pkg:/$(COMPONENT_FMRI)@$(IPS_COMPONENT_VERSION),$(BUILD_VERSION)
+set name=pkg.summary value="$(COMPONENT_SUMMARY)"
+set name=pkg.description \
+    value="hydra kernel driver kit for the AMIX Installer (Hydra Systems AmigaNet Ethernet): /dev/hya0, major 47: the Hydra Systems AmigaNet Ethernet (STREAMS) on the stock AMIX kernel."
+set name=info.classification value="$(COMPONENT_CLASSIFICATION)"
+set name=info.upstream-url value=$(COMPONENT_PROJECT_URL)
+set name=info.source-url value=$(COMPONENT_ARCHIVE_URL)
+set name=org.opensolaris.consolidation value=$(CONSOLIDATION)
+#
+# m68k objects for the AMIX kernel, not for this host
+<transform file -> default pkg.depend.bypass-generate .*>
+<transform file -> default pkg.linted.userland.action001 true>
+#
+license $(COMPONENT_LICENSE_FILE) license='$(COMPONENT_LICENSE)'
+#
+file path=usr/share/amix-installer/hydra/KIT.info
+file path=usr/share/amix-installer/hydra/KIT.sha256
+file path=usr/share/amix-installer/hydra/check_relink_relocs.py
+file path=usr/share/amix-installer/hydra/hydra_030.o
+file path=usr/share/amix-installer/hydra/hydra_int2.o
+file path=usr/share/amix-installer/hydra/hydra_pad.o
+file path=usr/share/amix-installer/hydra/patch_hydra_cdevsw.py
+file path=usr/share/amix-installer/hydra/patch_hydra_int2.py
+file path=usr/share/amix-installer/hydra/patch_io_init.py
