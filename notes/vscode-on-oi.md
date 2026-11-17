@@ -394,7 +394,7 @@ Steps:
 3. ports/open-remote-ssh 0.6.1: pristine tag + patch, vsix built on the VM
    (node 24), copied to the P52.
 4. Test from the P52: VSCodium-linux-x64-1.143.17232.tar.gz (204 MB) user-local
-   under ~, inside Xvfb only, ssh to 192.168.0.236 only; checks: connect,
+   under ~, inside Xvfb only, ssh to the OI VM only (address: notes/hosts.local.md); checks: connect,
    terminal, search, file watch, an Open VSX extension installs on the remote.
 5. Version table + notes updated; scratch removed.
 
@@ -462,7 +462,7 @@ Steps:
 
 The go-ahead to start came on 2026-11-13 at 22:50, relayed by the "Amiga
 3000 microkernel" session: Track A1 tonight, the Phase 0 spike if there is
-room, downloads allowed. Work is only on the OI VM (192.168.0.236, now 36
+room, downloads allowed. Work is only on the OI VM (address in notes/hosts.local.md; 36
 vCPUs and 80 GB), in `~/src/vscode-work`.
 
 ### Morning summary (02:15)
@@ -1383,6 +1383,49 @@ Cost and caveats:
   works (Phase 1), try a WebRTC test in it (webrtc.github.io samples, Jitsi
   Meet): this needs no `chrome/` patches. Decide about a full browser
   package only then, with the monthly upkeep in view.
+
+**Status 2026-11-16 (chrome 150.0.7871.186, build runs 4–5):**
+- Patch size so far: the FreeBSD set is 1,614 patches (one per file;
+  1,597 apply, 17 left out or replaced), ~12,900 changed lines. Our
+  illumos layer on top touches 1,472 files with ~5,900 changed lines
+  (1,358 C/C++ files, 5,464 lines; 103 GN files, 364 lines; 11 others).
+  Most of it is the mechanical `IS_BSD` → `IS_BSD || IS_SOLARIS` pass. The
+  hand-written part is 76 edits in ports/chromium/*.py, 2 replacement
+  files and one GN patch. (Counted as diff lines, so a 1-line change is 2.)
+- DevTools bundles: rollup 4 has no sunos build, so the port uses the
+  WASM build of the same version (@rollup/wasm-node). The prebuilt
+  `third_party/esbuild/esbuild` is a Linux binary; `build-esbuild.sh`
+  builds esbuild 0.25.1 (the node module's version) from the Go module
+  with developer/golang-127 (installed on the OI VM 2026-11-16), and
+  chromium-illumos-src.py puts it in place.
+- Static scan for gaps before building: `ports/chromium/scan-illumos.py`
+  (runs on the P52 over sources copied from the VM). It found the missing
+  file path watcher (no inotify/kqueue): the stub watcher is built for
+  illumos.
+
+**Status 2026-11-17 (runs 5–7):** run 5 734 min, 24 failures; run 6 17;
+run 7 (5,925 steps) building without failures at 10:40. Fixes of note:
+- PartitionAlloc: illumos reserves swap even for PROT_NONE private
+  mappings, so the 16/32 GiB pool reservations failed (EAGAIN); they use
+  MAP_NORESERVE now, as V8 does. Found by truss on v8_context_snapshot_generator.
+- FreeBSD patches that failed as a whole (made for Electron's tree): the
+  zygote-less launch (child_process_launcher_helper_linux.cc) is applied
+  minus its 2 Electron hunks (FBSD_PARTIAL); the File System Access
+  blocklist (/dev, /proc, /etc, ~/.config) and early fontconfig init are
+  redone by hand. Not needed: DNS (OpenBSD pledge), gtk_compat (OI has the
+  Linux sonames), select_file_dialog (Electron), os_crypt (gone).
+- base/process: allow_new_privs and EnsureProcessGetsReaped for illumos;
+  no RLIMIT_NPROC; 32-bit thread ids.
+- Runpaths: NSS (/usr/lib/mps), libdrm (/usr/lib/xorg) and Mesa
+  (/usr/lib/mesa) via the toolchain's -R (pkg-config gives only -L).
+- The scripts write a file only when its content changes (they rewrote
+  everything before, so each rerun made ninja rebuild 278 files'
+  dependents).
+- Traps: a crashing generator wrote a ~30 GB core into out/p0 (the VM home
+  has lz4 since, and chrome-build.sh runs with ulimit -c 0); the 40 GB ZFS
+  ARC plus 24 clang jobs swapped sshd out for an hour.
+- Next: link, then ports/chromium/smoke-chrome.sh (headless, no window,
+  no network).
 
 ## 8. Packages (oi-userland components)
 

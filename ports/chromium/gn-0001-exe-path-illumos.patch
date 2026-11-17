@@ -1,0 +1,16 @@
+diff --git a/src/util/exe_path.cc b/src/util/exe_path.cc
+index 55ad27ea..72aca9f9 100644
+--- a/src/util/exe_path.cc
++++ b/src/util/exe_path.cc
+@@ -97,6 +97,11 @@ base::FilePath GetExePath() {
+ #elif defined(OS_SOLARIS)
+ 
+ base::FilePath GetExePath() {
++  // getexecname() is the path as executed, often relative to the directory
++  // GN was started from; /proc/self/path/a.out is the absolute path.
++  base::FilePath result;
++  if (ReadSymbolicLink(base::FilePath("/proc/self/path/a.out"), &result))
++    return result;
+   const char* raw = getexecname();
+   if (raw == NULL) {
+     return base::FilePath();
