@@ -30,6 +30,12 @@
 # the same kernel with m68k-elf or m68k-linux-gnu binutils (port/tools/
 # m68k-gas.sh, elf-global.py); NetBSD syssrc from archive.netbsd.org.
 #
+# amix-gate 82bd7df (revision 2): amix-kernel-040 runs from this read-only
+# installed kit (plain tar plus find for __pycache__, chmod -R u+w on the work
+# copy, GNU tar for the NetBSD extraction); kit-relink.sh KIT.info conflicts=;
+# the z3660 variant's zz9000 sources with per-board colour modes and
+# RTGIOC_GETCAPS (io/rtgcaps.h).  kit-tools/ is unchanged.
+#
 # Run time (amix-kernel-040, kit-relink.sh): the m68k-elf gcc + binutils of
 # developer/amix/gcc-14, gcc 2.7.2.3 of developer/amix/gcc-27, python3, GNU m4,
 # GNU patch and GNU tar: declared as depend actions in the manifest.
@@ -42,7 +48,7 @@ include ../../../make-rules/shared-macros.mk
 
 COMPONENT_NAME =	amix-kernel-kit-tools
 COMPONENT_VERSION =	0.3
-COMPONENT_REVISION =	1
+COMPONENT_REVISION =	2
 COMPONENT_SUMMARY =	kernel kit tools and the 68040/68060 kernel kit for the AMIX Installer
 COMPONENT_PROJECT_URL =	https://github.com/isoriano1968/amix-gate
 COMPONENT_FMRI =	developer/amix/kernel-kit-tools
@@ -50,10 +56,10 @@ COMPONENT_CLASSIFICATION = Development/System
 COMPONENT_LICENSE =	MIT
 COMPONENT_LICENSE_FILE = amix-kernel-kit-tools.license
 
-AMIX_GATE_COMMIT =	fb9b14060b6183b0c783f55b90b267bc6c38a322
+AMIX_GATE_COMMIT =	82bd7df1f373f6fc4049b1f22fcdddfb0deb06c8
 COMPONENT_SRC =		amix-gate-$(AMIX_GATE_COMMIT)
 COMPONENT_ARCHIVE =	$(COMPONENT_SRC).tar.gz
-COMPONENT_ARCHIVE_HASH = sha256:7a3e6744e372cae3921b372b2fd6973bf923c959fd4fc11a01c77fa027bb42b8
+COMPONENT_ARCHIVE_HASH = sha256:39c859fa8de4ff1a823dd84be33b92c62bb66a43d61a69aa12526a271ee16b4b
 COMPONENT_ARCHIVE_URL =	https://github.com/isoriano1968/amix-gate/archive/$(AMIX_GATE_COMMIT).tar.gz
 
 include $(WS_MAKE_RULES)/common.mk

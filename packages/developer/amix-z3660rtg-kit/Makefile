@@ -29,9 +29,7 @@
 # gcc-27) against the AMIX 2.1c kernel headers of developer/amix/sysroot, and
 # runs its checks with the m68k-elf binutils of developer/amix/gcc-14.
 #
-# AMIX_GATE_COMMIT is the local amix-gate commit that adds io/z3660rtg; it
-# is not pushed yet.  After the push, take the archive's sha256 into
-# COMPONENT_ARCHIVE_HASH (gmake fetch prints it) before the first build.
+# amix-gate 82bd7df (io/z3660rtg came in 7a61a99).
 #
 
 BUILD_BITS =		NO_ARCH
@@ -49,10 +47,10 @@ COMPONENT_CLASSIFICATION = Development/System
 COMPONENT_LICENSE =	MIT
 COMPONENT_LICENSE_FILE = amix-z3660rtg-kit.license
 
-AMIX_GATE_COMMIT =	7a61a992ccce6b921583d612b41ffce8c9f9cfad
+AMIX_GATE_COMMIT =	82bd7df1f373f6fc4049b1f22fcdddfb0deb06c8
 COMPONENT_SRC =		amix-gate-$(AMIX_GATE_COMMIT)
 COMPONENT_ARCHIVE =	$(COMPONENT_SRC).tar.gz
-COMPONENT_ARCHIVE_HASH = sha256:to-be-filled-after-the-push
+COMPONENT_ARCHIVE_HASH = sha256:39c859fa8de4ff1a823dd84be33b92c62bb66a43d61a69aa12526a271ee16b4b
 COMPONENT_ARCHIVE_URL =	https://github.com/isoriano1968/amix-gate/archive/$(AMIX_GATE_COMMIT).tar.gz
 
 include $(WS_MAKE_RULES)/common.mk

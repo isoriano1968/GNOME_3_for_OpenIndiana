@@ -10,11 +10,18 @@
 #
 
 #
-# developer/amix/zz9000-kit -- /dev/zz9000, major 49: the MNT ZZ9000 on the stock AMIX 2.1c/2.1p2a kernel.
-# Built from amix-gate with gcc 2.7.2.3 against the AMIX headers of
-# developer/amix/sysroot; no AMIX kernel is included.
+# developer/amix/zz9000-kit -- /dev/zz9000, major 49: the MNT ZZ9000 on Zorro II.
+# Two kits from amix-gate 82bd7df:
+#  - zz9000/ (make-kit-030.sh): the stock AMIX 2.1c/2.1p2a 68030 kernel;
+#  - zz9000-040/ (make-kit-040.sh): a generic 68040/68060 port kernel
+#    (tools/amix-kernel-040), framebuffer noncacheable-not-serialised; the
+#    z3660 kernel variant has the driver built in and kit-relink.sh refuses
+#    the kit there.  The Z3660's RTG is developer/amix/z3660rtg-kit.
+# 0.2: colour modes per board row, RTGIOC_GETCAPS (io/rtgcaps.h).
+# Built with gcc 2.7.2.3 against the AMIX headers of developer/amix/sysroot;
+# no AMIX kernel is included.
 #
-# make-kit-030.sh compiles the kernel code with gcc 2.7.2.3 (developer/amix/
+# make-kit-030.sh and make-kit-040.sh compile the kernel code with gcc 2.7.2.3 (developer/amix/
 # gcc-27) against the AMIX 2.1c kernel headers of developer/amix/sysroot, and
 # runs its checks with the m68k-elf binutils of developer/amix/gcc-14.
 #
@@ -25,18 +32,19 @@ BUILD_STYLE =		justmake
 include ../../../make-rules/shared-macros.mk
 
 COMPONENT_NAME =	amix-zz9000-kit
-COMPONENT_VERSION =	0.1
-COMPONENT_SUMMARY =	zz9000 kernel driver kit for the AMIX Installer (MNT ZZ9000, stock 68030 kernel)
+COMPONENT_VERSION =	0.2
+COMPONENT_REVISION =	0
+COMPONENT_SUMMARY =	zz9000 kernel driver kits for the AMIX Installer (MNT ZZ9000, stock 68030 and 68040/68060 port kernels)
 COMPONENT_PROJECT_URL =	https://github.com/isoriano1968/amix-gate
 COMPONENT_FMRI =	developer/amix/zz9000-kit
 COMPONENT_CLASSIFICATION = Development/System
 COMPONENT_LICENSE =	MIT
 COMPONENT_LICENSE_FILE = amix-zz9000-kit.license
 
-AMIX_GATE_COMMIT =	a320dfb743bd145d9d934f578dbac2e46b596e9f
+AMIX_GATE_COMMIT =	82bd7df1f373f6fc4049b1f22fcdddfb0deb06c8
 COMPONENT_SRC =		amix-gate-$(AMIX_GATE_COMMIT)
 COMPONENT_ARCHIVE =	$(COMPONENT_SRC).tar.gz
-COMPONENT_ARCHIVE_HASH = sha256:707953375cd1f1b778aaa96414702fdad1dce4b9a822c7f1c4304e4386a6f23d
+COMPONENT_ARCHIVE_HASH = sha256:39c859fa8de4ff1a823dd84be33b92c62bb66a43d61a69aa12526a271ee16b4b
 COMPONENT_ARCHIVE_URL =	https://github.com/isoriano1968/amix-gate/archive/$(AMIX_GATE_COMMIT).tar.gz
 
 include $(WS_MAKE_RULES)/common.mk
@@ -52,9 +60,11 @@ COMPONENT_CONFIGURE_ACTION = true
 COMPONENT_BUILD_ACTION = true
 
 define COMPONENT_INSTALL_ACTION
-$(RM) -r $(PROTO_DIR)$(KIT_DIR)
+$(RM) -r $(PROTO_DIR)$(KIT_DIR) $(PROTO_DIR)$(KIT_DIR)-040
 AMIX_ROOT=$(AMIX_SYSROOT) $(SHELL) $(KIT_PORT)/make-kit-030.sh $(PROTO_DIR)$(KIT_DIR)
+AMIX_ROOT=$(AMIX_SYSROOT) $(SHELL) $(KIT_PORT)/make-kit-040.sh $(PROTO_DIR)$(KIT_DIR)-040
 cd $(PROTO_DIR)$(KIT_DIR) && /usr/bin/sha256sum -c KIT.sha256
+cd $(PROTO_DIR)$(KIT_DIR)-040 && /usr/bin/sha256sum -c KIT.sha256
 $(RM) -r $(KIT_PORT)/build
 endef
 
