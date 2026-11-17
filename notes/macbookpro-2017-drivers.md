@@ -507,6 +507,29 @@ Touch Bar, camera or light-sensor interface for appletb to bind to.
      personalised, so not from another Mac).
   Whether Apple's firmware reads `EMBEDDEDOS` from a FAT16 ESP with
   4096-byte sectors is open (it boots our loader from it).
+- **2026-11-17, recheck of the final4-final6 runs: still recovery, and no
+  USB configuration switch can change it.** The 05ac:1281 node
+  (`prtconf -v`, final6b facts) has `usb-num-configs` 1 and bcdDevice
+  0000. Its one configuration is Apple's iBoot recovery layout:
+  interface 0 class FE/01/02 (DFU) with bulk OUT 0x04 (image upload),
+  interface 1 class FF/FF/51, alt 1 with bulk 0x81/0x02 (the iBoot
+  command channel). Serial `CPID:8002 ... IBFL:3D`. There is no HID
+  interface, no camera and no second configuration: 05ac:8600 is a
+  different device that only exists once the T1's OS (bridgeOS/eOS from
+  `EFI/APPLE/EMBEDDEDOS`) runs. So the driver side (mode + display
+  requests on 05ac:8600, as Linux apple-ib-tb; mainline hid-appletb-kbd
+  covers the T2's 05ac:8302 only) cannot be tested until the files are
+  back. Linux has no in-kernel path from 1281 to 8600 either; it is the
+  Mac firmware that uploads `combined.memboot` at every power-on.
+- t1-revive (README read 2026-11-17): rebuilds `combined.memboot`,
+  `FDRData`, `version.plist` via Apple's TSS (gs.apple.com) and FDR
+  service, and **writes new factory data into the T1** (no undo beyond a
+  saved `EFI/APPLE`). Arch Linux, root, mains power, network. Its issue
+  #7: on a 14,3 the firmware did not load the staged `EMBEDDEDOS` at cold
+  boot (open). Not something appletb may do (T1 = Secure Enclave/Touch ID).
+- Esc until then: atopcase's Fn layer, Fn + the key left of 1 (` on ANSI,
+  ^ on ISO after the iso swap) = Esc, Fn+1..= = F1-F12, in the console
+  and in X (mapped in the kernel before kbtrans).
 - appletb 0.5.11-2026.0.0.2 also binds `usb5ac,1281`: it does not
   attach, and for CPID:8002 it says "T1 in recovery mode: Touch Bar
   firmware not running" (other Apple devices in recovery: silent).
