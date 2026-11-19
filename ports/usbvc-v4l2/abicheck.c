@@ -17,8 +17,8 @@
  * abicheck: sizes and offsets of the V4L2 structs and the values of the
  * constants the usbvc change adds.  Build it on Linux (x86_64, against
  * <linux/videodev2.h>) and on illumos (-I to the gate's sys/videodev2.h)
- * and diff the two outputs: only struct v4l2_buffer differs (illumos'
- * own layout since 2008, kept for binary compatibility).
+ * and diff the two outputs: they are identical since struct v4l2_buffer
+ * has the Linux layout (illumos-gate branch usbvc-v4l2, 7b95a40f).
  */
 #include <stdio.h>
 #include <stddef.h>

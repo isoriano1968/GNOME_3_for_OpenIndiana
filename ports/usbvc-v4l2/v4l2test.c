@@ -275,6 +275,19 @@ stream(int nframes, uint32_t pixfmt, uint32_t w, uint32_t h, int fps,
 		fmt.fmt.pix.height = h;
 	}
 	fmt.fmt.pix.field = V4L2_FIELD_ANY;
+	{
+		struct v4l2_format tf = fmt;
+
+		/* as GStreamer: TRY_FMT first (EINVAL/ENOTTY are reported) */
+		if (xioctl(VIDIOC_TRY_FMT, &tf) != 0) {
+			perror("VIDIOC_TRY_FMT");
+		} else {
+			(void) printf("TRY_FMT: %s %ux%u, bytesperline %u, "
+			    "sizeimage %u\n", fcc(tf.fmt.pix.pixelformat, b),
+			    tf.fmt.pix.width, tf.fmt.pix.height,
+			    tf.fmt.pix.bytesperline, tf.fmt.pix.sizeimage);
+		}
+	}
 	if (xioctl(VIDIOC_S_FMT, &fmt) != 0) {
 		perror("VIDIOC_S_FMT");
 		return (1);

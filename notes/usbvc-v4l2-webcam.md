@@ -16,6 +16,16 @@ Linux V4L2 code (`media/capture/video/linux`); on illumos it talks to
   - `13f276d3` `NNNNN sys/videodev2.h: v4l2_ext_control(s) as in Linux
     V4L2` (asked for by the Chromium compile check: Chromium assigns
     `ctrl.value` and needs the anonymous union)
+  - `3cd95048` `NNNNN usbvc: isoc requests over 64k fail on xhci; no
+    sequence numbers or timestamps` (from the first camera test, below)
+  - `7b95a40f` `NNNNN sys/videodev2.h: struct v4l2_buffer as in Linux
+    V4L2` (GStreamer's v4l2 plugin, below)
+  - `dba23898` `NNNNN usbvc: VIDIOC_ENUMINPUT index at the Linux offset;
+    no empty frames` (second camera test, below)
+  - `6a5f405a` `NNNNN usbvc: VIDIOC_TRY_FMT; an empty end of frame drops
+    no frame` (third camera test, below)
+  - `1202d717` `NNNNN usbvc: VIDIOC_CROPCAP; commit the format at every
+    stream start` (fourth camera test, below)
 - Both commits as patches in `ports/usbvc-v4l2/patches/`.
 - `ports/usbvc-v4l2/v4l2test.c`: V4L2 test program (below).
 - `ports/usbvc-v4l2/kbuild-usbvc.sh`: out-of-tree module build with the
@@ -89,16 +99,32 @@ from C++).
 
 `abicheck.c` built against `<linux/videodev2.h>` of Debian 13's
 linux-libc-dev 6.12.117 (x86_64, on the P52) and against the new header
-(OI, gcc 14, -m64): of 85 sizes, offsets and values, only the 5 for
-`v4l2_buffer` differ; the rest is identical, including `v4l2_ext_control`
-(20 bytes, packed) and `v4l2_ext_controls` (32 bytes) since `13f276d3`.
-The one difference is old:
-**`struct v4l2_buffer` has illumos' own field order** (88 bytes on Linux,
-80 on illumos). It stays, because changing it would break programs already
-built against usbvc; Chromium is built from source and uses the field
-names, so it is unaffected. The ioctl numbers are illumos-encoded
-(`<sys/ioccom.h>`, 8-bit size field), as before: binaries are not
+(OI, gcc 14, -m64): since `7b95a40f` all 85 sizes, offsets and values
+are identical, including `v4l2_ext_control` (20 bytes, packed),
+`v4l2_ext_controls` (32 bytes) and `v4l2_buffer` (88 bytes).
+
+`struct v4l2_buffer` had illumos' own field order (80 bytes in both data
+models) until `7b95a40f`. It now has the Linux layout (88 bytes LP64, 68
+ILP32, `struct timeval` timestamp); usbvc still accepts the ioctls of the
+old layout (`VIDIOC_*_OLD` in usbvc_var.h: the size is part of the ioctl
+number, so the three layouts have different numbers), so programs built
+against the old header keep working. The ioctl numbers are
+illumos-encoded (`<sys/ioccom.h>`, 8-bit size field): binaries are not
 interchangeable with Linux, sources are.
+
+GStreamer's v4l2 plugin (`sys/v4l2`, gst-plugins-good 1.28.9) always uses
+its bundled Linux header `ext/videodev2.h` with `_IOWR` from
+`<sys/ioctl.h>` on non-Linux systems. Compiled on OI against that header
+and against `<sys/videodev2.h>`, the VIDIOC numbers (35 ioctls) agree for
+-m64 since `7b95a40f` except VIDIOC_ENUMSTD (illumos packs
+`v4l2_standard` to 4 bytes; usbvc answers EINVAL to every analog standard
+ioctl anyway, and GStreamer takes that). Before, QUERYBUF/QBUF/DQBUF
+differed. For -m32, G/S/TRY_FMT, ENUMINPUT, ENUMSTD and G_STD differ too
+(64-bit fields packed differently): a 32-bit GStreamer would not work;
+OI's packages are 64-bit. OI's own gst-plugins-good package
+(library/audio/gstreamer/plugin/good 1.28.9) ships
+`/usr/lib/amd64/gstreamer-1.0/libgstvideo4linux2.so`, built against the
+bundled header: with `7b95a40f` it needs no rebuild.
 
 ## Checks done (OI VM, no camera)
 
@@ -111,7 +137,32 @@ interchangeable with Linux, sources are.
   warnings.
 - v4l2test: builds with gcc 10 and 14 at -Wall -Wextra -Werror.
   `<sys/videodev2.h>` compiles alone in C++17 and C11 -pedantic.
-- Not done: a full nightly, `git pbchk`, and **any run with a camera**.
+- Not done: a full nightly, `git pbchk`.
+
+## First camera test (2026-11-18, MacBook Pro 14,3)
+
+Logitech HD Pro Webcam C920 (usbia46d,8e5) behind two USB 2 hubs on
+xhci, module from `13f276d3` in a separate BE, v4l2test:
+
+- List: OK. device_caps 0x05000001, YUYV and MJPG, every size up to
+  2560x1472, rates as reduced fractions.
+- YUYV 160x120 at 5: 4.99 fps, bytesused 38400. MJPG 640x480 at 30:
+  17.6 fps over 30 frames (ramp-up in the first second), all frames with
+  SOI, picture fine.
+- "sequence gaps 29" in both runs: usbvc never set `v4l2_buffer.sequence`
+  (nor the timestamp, nor V4L2_BUF_FLAG_ERROR). Fixed in `3cd95048`.
+- MJPG 1280x720: VIDIOC_STREAMON EFAULT, kernel log
+  `xhci0: failed to allocate DMA memory: -1`. The 720p alternate setting
+  has 3 x 1024 byte packets per microframe; usbvc asked for 40 * 3072 =
+  120 KiB in one isoc request, and xhci(4D) allocates an isoc request as
+  one DMA cookie (sgllen 1, count_max and seg 64k, xhci_dma.c), so the
+  allocation cannot succeed. Fixed in `3cd95048`: requests are at most 64k
+  (21 packets of 3072) and at most usb_get_max_pkts_per_isoc_request().
+  Confirmed by the second test.
+  The stock driver's read(2) EFAULT is most likely the same failure
+  (read(2) starts the same isoc polling with the default format).
+- GStreamer v4l2src hung in PAUSED: its plugin used the Linux
+  v4l2_buffer layout (above). Fixed by `7b95a40f`; not retested yet.
 
 ## v4l2test
 
@@ -137,7 +188,8 @@ Mac (or on the OI VM through VirtualBox USB passthrough, which changes the
 VM's USB settings: ask first). Loading a test kernel module only on the
 user's yes, one machine at a time:
 
-1. Build `usbvc` from the branch with `kbuild-usbvc.sh` on the OI VM.
+1. Build `usbvc` from the branch with `kbuild-usbvc.sh` on the OI VM
+   (at `7b95a40f`: gcc 10 sha256 `7dc4fb70...`).
 2. On the test system, in a new boot environment (beadm create, mount),
    install it as `/kernel/drv/amd64/usbvc` there, update its boot archive,
    boot that BE. (A module swap with modunload/modload also works when no
@@ -149,6 +201,166 @@ user's yes, one machine at a time:
 5. Then the Chromium port with V4L2 enabled (below), on
    `https://webrtc.github.io/samples/src/content/getusermedia/resolution/`
    and a Jitsi test call.
+
+## Second camera test (2026-11-18, same MacBook, module at `7b95a40f`)
+
+- MJPG 1280x720 at 30: 300 frames in 10.00 s (29.91 fps), first frame
+  after 0.03 s, bytesused 85632..397408, no errors, no sequence gaps, all
+  with SOI, no xhci message. YUYV 640x480 at 30: 23.04 fps (auto
+  exposure in room light), no gaps, no errors.
+- read(2) (`dd bs=1843200 count=5`): no error, but 0 bytes, i.e. end of
+  file. The decoder completed a buffer on an end-of-frame packet that
+  carried no data (a header-only packet with a new FID passes the
+  first-packet check). Since `dba23898` such a packet keeps the buffer;
+  read(2) blocks until a frame with data is there.
+- GStreamer: `VIDIOC_ENUMINPUT` returned 0 for every index, 575,181 calls
+  in 15 s. `struct v4l2_input` had name before index (illumos), Linux has
+  index first; same size (80), so the ioctl number matched and the
+  driver read the index out of the zeroed name. Fixed in `dba23898`
+  (Linux layout; ILP32 76 bytes accepted too). A member-by-member
+  comparison of every struct the driver's ioctls use (109 members, -m64)
+  against GStreamer's bundled header now differs only in the unimplemented
+  `v4l2_standard`. Old programs that use ENUMINPUT with the old header
+  layout cannot be told apart (same size): none known on OI.
+
+## Third camera test (2026-11-18, module at `dba23898`)
+
+- GStreamer passed ENUMINPUT, then stopped: `Call to TRY_FMT failed for
+  MJPG @ 1280x720: Inappropriate ioctl for device`. Of the ioctls
+  gst-plugins-good 1.28.9 uses, usbvc lacks TRY_FMT, G/S_SELECTION,
+  CROPCAP, G/S_CROP, QUERYMENU, G_TUNER, G_FREQUENCY, S_EXT_CTRLS,
+  EXPBUF, CREATE_BUFS, SUBSCRIBE_EVENT/DQEVENT; GStreamer takes ENOTTY
+  for all of them except TRY_FMT in its caps negotiation
+  (gst_v4l2_object_set_format_full, try_only). TRY_FMT added in
+  `6a5f405a`: no camera request, nearest size, sizeimage from the frame
+  descriptor.
+- read(2) still 0 bytes, without blocking (0.55 s): not explained by
+  the source; a DTrace of usbvc_read/strategy/read_buf/buf_complete is
+  asked for.
+- MJPG 720p: 24.28 fps (evening light; the C920 lengthens exposure with
+  auto exposure priority), 4 frames with V4L2_BUF_FLAG_ERROR (the UVC
+  header error bit, reported since `dba23898`). An empty end of frame
+  with the next frame's FID made the decoder drop that next frame:
+  fixed in `6a5f405a`.
+
+## Fourth camera test (2026-11-18, module at `6a5f405a`)
+
+- MJPG 720p at 30: 29.92 fps in the same evening light as the 24 fps run
+  (the FID fix of `6a5f405a`), no gaps, 1 frame with the error flag.
+- GStreamer: past TRY_FMT, then "Failed to get number 2 in pixelformat
+  enumeration (25 - ENOTTY)". usbvc's ENUM_FMT returns EINVAL past the
+  last format (GStreamer takes EINVAL as the end), so the ENOTTY comes
+  from elsewhere: truss of the ioctl asked for.
+- read(2): blocks now, but no buffer ever completes (DTrace: no
+  usbvc_buf_complete, strategy or read_buf). Before `dba23898` it
+  returned 0 bytes: so in read mode only header-only end-of-frame packets
+  completed buffers, every data packet was rejected. A DTrace of the
+  decoder's decisions is asked for.
+- Results: truss showed ENUM_FMT ending with EINVAL, then CROPCAP
+  (ENOTTY), which replaced errno before v4l2src looked at it. DTrace in
+  read mode: usbvc_isoc_cb 1666 times in 5 s, usbvc_decode_stream_header
+  never: every packet had length 0, the camera streamed no data. read(2)
+  had relied on the commit made at attach (no S_FMT), and the camera had
+  been idle or suspended since. Both fixed in `1202d717`: VIDIOC_CROPCAP
+  (the frame, aspect 1/1), and a commit before the alternate setting at
+  every isoc pipe open (as usbvc's resume path and Linux uvcvideo).
+
+## Fifth camera test (2026-11-18, module at `1202d717`)
+
+- MJPG 720p at 30: 29.92 fps, no errors, no gaps.
+- GStreamer: the driver now answers as it should (ENUM_FMT ends with
+  EINVAL, CROPCAP 0, TRY_FMT 0), and v4l2src still reports ENOTTY. The
+  cause is OI's GStreamer build: libgstvideo4linux2.so (plugin/good
+  1.28.9) references the global `errno` (nm -u: errno), not
+  `___errno()`, so its streaming thread reads another thread's errno.
+  `<errno.h>` gives the per-thread errno only with _REENTRANT, _TS_ERRNO
+  or _POSIX_C_SOURCE >= 199506. On the OI VM libgstreamer-1.0,
+  libgstnet-1.0, libgstcheck-1.0 and libgstcoreelements.so have the same
+  global `errno`; the gst-plugins-base libraries and plugins do not.
+  Needs gstreamer and gst-plugins-good rebuilt with -D_REENTRANT (oi-local
+  and an oi-userland fix); not a usbvc matter.
+- read(2): 0 bytes again after 0.55 s. physio (vm_subr.c
+  default_physio) always calls strategy, so a done buffer is there and
+  the copy is 0 bytes: DTrace of buf_complete/strategy/read_buf asked for.
+- Then: read(2) works with `1202d717` (= package .2). Three dd runs of 5
+  reads: 586176, 624480, 584544 bytes, about 125 KB per frame, 0.75 s
+  each. DTrace: every completed read buffer is USBVC_BUF_DONE (4), and
+  the sequence numbers are right (the probe printed the value from the
+  buffer's previous use). The one 0-byte run was the first open after a
+  live module swap; not seen again. If it comes back after a fresh
+  attach, trace it with the same DTrace.
+
+## Package
+
+`ports/usbvc-v4l2`: Makefile as `ports/audiohd-apple` (pristine
+illumos-gate snapshot of the OS build, 586678ac for 23395, + patches/0001-0005,
+out-of-tree build against the installed headers; `gmake check publish`).
+Package `driver/graphics/usbvc` in oi-local (`~/oi-local-repo` on the VM):
+`pkg://oi-local/driver/graphics/usbvc@0.5.11,5.11-2026.0.0.23395.1:20261118T162626Z`
+(patches 0001-0004, the state the second MacBook test passed with;
+published 2026-11-18) and
+`pkg://oi-local/driver/graphics/usbvc@0.5.11,5.11-2026.0.0.23395.2:20261118T170207Z`
+(0001-0007, published 2026-11-18; read(2) still open). With .2 GStreamer's
+v4l2src streams on the MacBook (2026-11-19: MJPEG 720p, YUY2 640x480);
+its ENUMINPUT loop there was the .1 module still loaded, not a driver bug.
+`pkg://oi-local/driver/graphics/usbvc@0.5.11,5.11-2026.0.0.23395.3:20261119T050520Z`
+(+ 0008, published 2026-11-19): frame intervals as Linux's simplest
+fractions (1/30, not 333333/10000000, which made caps with 30/1 fail to
+negotiate), and DQBUF clears DONE as well as QUEUED (GStreamer's IS_QUEUED
+tests both). Tested on the MacBook: 30/1 negotiates, probed rates
+30/1 24/1 20/1 15/1 10/1 15/2 5/1, no "pretends queued"; steady state at
+05:15 in a dark room 15.1 fps (720p MJPEG) and 17.0 fps (1080p).
+`pkg://oi-local/driver/graphics/usbvc@0.5.11,5.11-2026.0.0.23395.4:20261119T052431Z`
+(+ 0009, published 2026-11-19): usbvc had only five processing unit
+controls, found only by probing IDs, and no camera terminal controls.  The
+C920 halves its rate in low light with auto exposure priority on, and Linux
+users turn it off.  Now: a table sorted by control ID with Linux's names
+(white balance auto/temperature, gain, power line frequency, sharpness,
+backlight compensation; auto exposure menu, exposure time absolute,
+"Exposure, Dynamic Framerate" = CT_AE_PRIORITY, focus absolute and auto),
+V4L2_CTRL_FLAG_NEXT_CTRL (GStreamer finds camera class controls only that
+way), VIDIOC_QUERYMENU, 1/2/4 byte values.  The old bit test for
+bmControls bits 8-15 shifted by the full bit number.  GStreamer:
+`v4l2src extra-controls="c,exposure_dynamic_framerate=0"`.  Tested on the
+MacBook (dark room, 720p MJPEG 30/1, 300 frames): NEXT_CTRL enumeration
+works, exposure_dynamic_framerate=0 gives 24.0 fps, =1 20.7 fps (.3: 15.1),
+power_line_frequency=1 accepted, nothing in dmesg.  Wrong: v4l2ctl
+(ports/usbvc-v4l2/v4l2ctl.c, lists and sets controls with read-back) found
+no control at all with .4 loaded; DTrace showed usbvc_v4l2_find_entity
+failing for all 16.  GStreamer had fallen back to probing IDs and applied
+nothing; the fps differences were lighting.  Cause, an illumos bug:
+usbvc_parse_ctrl_if() and usbvc_parse_stream_header() passed the cvs array
+start to usbvc_chk_descr_len(), so every length check measured the VC
+header (13 bytes on the C920): the camera terminal (needs 15) and the
+processing unit (header byte 7 = dwClockFrequency low byte 0x80 taken as
+bControlSize) were never parsed, and no control ever worked on stock usbvc,
+brightness included.
+`pkg://oi-local/driver/graphics/usbvc@0.5.11,5.11-2026.0.0.23395.5:20261119T060439Z`
+(+ 0010): the checks use the descriptor at hand.  Passed on the MacBook
+(2026-11-19, dark room): v4l2ctl lists 15 controls (C920: power line
+frequency menu 50/60 Hz, default 60; auto exposure menu manual/aperture
+priority only, default aperture priority; exposure time 3-2047, default
+250; focus 0-250 step 5); manual 25 ms gives 30.02 fps and aperture
+priority with exposure_dynamic_framerate=0 30.01 fps (v4l2test, 720p MJPEG,
+300 frames), all read-backs right.  The C920 powers up with dynamic
+framerate on, so applications get 15 fps in the dark unless they turn it
+off; usbvc keeps the camera's default, as Linux does.  Worth an illumos
+issue later (the descriptor bug).  Left: the still image
+checks in usbvc_parse_color_still() have the same mistake plus an item
+count used as an offset.  v4l2test with the camera's own settings: 15.0 and
+17.2 fps in the dark, 1 error-flagged frame in 300, no sequence gaps (the
+camera sends 15 fps with AE priority on).  Noticed, not changed: usbvc_vc_get/set_ctrl put
+only the entity ID in wIndex, not the VC interface number (0 on the C920).
+The package is OpenIndiana's files and driver action, the
+patched module and man page, incorporate dependency on the OS build. Its
+machine code is the same as the kbuild module the MacBook tested (dis
+output identical; only CTF and ident differ).
+
+`sys/videodev2.h` is not in it: the file belongs to system/header, and
+IPS refuses two packages delivering one path with different contents.
+Nothing needs it installed (the driver takes both v4l2_buffer layouts;
+GStreamer and Chromium bring their own Linux header). When it is wanted,
+it goes into a system/header republish as `ports/system-header-int8` does.
 
 ## For the Chromium port (follow-ups, not done here)
 
