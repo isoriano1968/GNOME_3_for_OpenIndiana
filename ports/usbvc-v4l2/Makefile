@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # usbvc-v4l2: illumos' usbvc(4D) USB webcam driver with what V4L2
@@ -79,6 +79,12 @@ OBJS=		usbvc.o usbvc_v4l2.o
 
 # As ports/audiohd-apple (Makefile.master + uts/Makefile.uts + Makefile.intel).
 CFLAGS=		-m64 -Ui386 -U__i386 -O2 -std=gnu99
+# no build host paths in the objects (__FILE__, debug info): the port
+# maps to /usr/src/ports/usbvc-v4l2, the rest of $(HOME) to /build
+CFLAGS+=	-ffile-prefix-map=$(HOME)=/build
+CFLAGS+=	-ffile-prefix-map=$(CURDIR)=/usr/src/ports/usbvc-v4l2
+CFLAGS+=	-Wa,--debug-prefix-map,$(HOME)=/build
+CFLAGS+=	-Wa,--debug-prefix-map,$(CURDIR)=/usr/src/ports/usbvc-v4l2
 CFLAGS+=	-mcmodel=kernel -mno-red-zone -ffreestanding -mno-mmx -mno-sse
 CFLAGS+=	-msave-args -fno-shrink-wrap
 CFLAGS+=	-mindirect-branch=thunk-extern -mindirect-branch-register
@@ -132,7 +138,8 @@ $(BUILD_DIR)/%.o: $(BUILD_DIR)/.patched
 	$(CC) $(CFLAGS) $(CPPFLAGS) $(CWARN) -c -o $@ $(DRV_DIR)/$*.c
 
 $(BUILD_DIR)/$(MODULE): $(OBJS:%=$(BUILD_DIR)/%)
-	$(LD) -r -dy -N misc/usba -o $@.tmp $(OBJS:%=$(BUILD_DIR)/%)
+	# relative -o: ld -r names its output in a FILE symbol (no build path)
+	cd $(@D) && $(LD) -r -dy -N misc/usba -o $(@F).tmp $(OBJS:%=$(BUILD_DIR)/%)
 	$(CTFCONVERT) -l $(COMPONENT_NAME) -o $@.tmp $@.tmp
 	mv $@.tmp $@
 	/usr/bin/digest -a sha256 $@
@@ -174,9 +181,15 @@ OSNET_VERSION=	0.5.11-2026.0.0.23395
 # .5 + 0010 (the VC descriptor length checks measured the VC header, so the
 # camera terminal and processing unit were never parsed and no control
 # worked, brightness included; published to oi-local 2026-11-19)
-PKG_VERSION=	$(OSNET_VERSION).5
+# .6 + 0011 (several opens, as V4L2: Chromium enumerates during a call;
+# lost isoc packets mark the frame broken; a FID toggle without end of
+# frame completes the frame, as uvcvideo; published to oi-local 2026-11-20)
+PKG_VERSION=	$(OSNET_VERSION).7
 GATE_SHORT=	$(shell echo $(GATE_COMMIT) | cut -c1-10)
 REPO?=		$(HOME)/oi-local-repo
+# the publish gate (tools/oi-manifest-gate.sh): new version, no
+# build-host paths or names
+GATE?=		$(HOME)/src/oi-userland/tools/oi-manifest-gate
 PROTO=		$(BUILD_DIR)/proto
 
 publish: check
@@ -189,6 +202,7 @@ publish: check
 	    -D OSNET_VERSION=$(OSNET_VERSION) -D GATE_COMMIT=$(GATE_COMMIT) \
 	    -D GATE_SHORT=$(GATE_SHORT) $(COMPONENT_NAME).p5m > $(BUILD_DIR)/manifest
 	/usr/bin/pkglint $(BUILD_DIR)/manifest
+	$(GATE) $(REPO) $(BUILD_DIR)/manifest $(PROTO)
 	/usr/bin/pkgsend -s $(REPO) publish -d $(PROTO) \
 	    --fmri-in-manifest $(BUILD_DIR)/manifest
 

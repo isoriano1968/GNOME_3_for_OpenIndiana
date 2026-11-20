@@ -10,7 +10,7 @@
  */
 
 /*
- * Copyright 2026 Ignacio Soriano
+ * Copyright 2026 isoriano1968
  */
 
 /*
@@ -21,9 +21,11 @@
  *	list: QUERYCAP, ENUM_FMT, ENUM_FRAMESIZES, ENUM_FRAMEINTERVALS,
  *	G_FMT, G_PARM, QUERYCTRL
  *   v4l2test [-d dev] -n frames [-f MJPG|YUYV|NV12] [-s WxH] [-r fps]
- *	    [-o file] [-b buffers]
+ *	    [-o file] [-b buffers] [-2]
  *	stream: S_FMT, S_PARM, REQBUFS, QUERYBUF + mmap, QBUF, STREAMON,
- *	then poll(2) + DQBUF + QBUF for each frame, STREAMOFF.  The frames
+ *	then poll(2) + DQBUF + QBUF for each frame, STREAMOFF.
+ *	-2 opens the device a second time every 100 frames (QUERYCAP), as
+ *	Chromium enumerates devices during a call.  The frames
  *	go to the file one after the other (MJPEG: "ffplay -f mjpeg file";
  *	YUYV: "ffplay -f rawvideo -pixel_format yuyv422 -video_size WxH").
  *
@@ -48,6 +50,7 @@
 #define	POLL_MS		3000	/* Chromium's kCaptureTimeoutMs */
 
 static int fd = -1;
+static const char *reopen_dev;	/* -2: open again while streaming */
 
 static int
 xioctl(int req, void *arg)
@@ -242,6 +245,37 @@ list_device(void)
 	return (0);
 }
 
+/*
+ * A frame whose last bytes are not FFD9: where is the last EOI marker,
+ * and what comes after it (padding, a second frame, cut data)?
+ */
+static void
+eoi_report(const uint8_t *p, uint32_t n, uint32_t flags)
+{
+	uint32_t i, last = 0, nsoi = 0, neoi = 0, k;
+
+	for (i = 0; i + 1 < n; i++) {
+		if (p[i] == 0xff && p[i + 1] == 0xd9) {
+			last = i + 2;
+			neoi++;
+		}
+		if (p[i] == 0xff && p[i + 1] == 0xd8)
+			nsoi++;
+	}
+	(void) printf("%s: bytesused %u, flags 0x%x, SOI x%u, EOI x%u, "
+	    "last EOI ends at %u (%u bytes after it)\n  tail:",
+	    neoi ? "data after EOI" : "no EOI", n, flags, nsoi, neoi, last,
+	    last ? n - last : 0);
+	for (k = n > 24 ? n - 24 : 0; k < n; k++)
+		(void) printf(" %02x", p[k]);
+	if (last != 0 && last < n) {
+		(void) printf("\n  after EOI:");
+		for (k = last; k < n && k < last + 24; k++)
+			(void) printf(" %02x", p[k]);
+	}
+	(void) printf("\n");
+}
+
 static int
 stream(int nframes, uint32_t pixfmt, uint32_t w, uint32_t h, int fps,
     const char *out, uint32_t nbuf)
@@ -256,6 +290,7 @@ stream(int nframes, uint32_t pixfmt, uint32_t w, uint32_t h, int fps,
 	char b[5];
 	int type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
 	int got = 0, timeouts = 0, errs = 0, badjpeg = 0, rc = 1;
+	int badeoi = 0, tailjunk = 0, reopen_ok = 0, reopen_fail = 0, reopen_errno = 0;
 	uint32_t i, minsz = UINT32_MAX, maxsz = 0, lastseq = 0, gaps = 0;
 	uint64_t total = 0;
 	double t0, t1;
@@ -406,8 +441,48 @@ stream(int nframes, uint32_t pixfmt, uint32_t w, uint32_t h, int fps,
 		if (pixfmt == V4L2_PIX_FMT_MJPEG && buf.bytesused >= 2) {
 			uint8_t *p = map[buf.index];
 
+			uint32_t e = buf.bytesused;
+
 			if (p[0] != 0xff || p[1] != 0xd8)
 				badjpeg++;
+			/* EOI marker; some cameras pad the frame with zeros */
+			while (e > 2 && p[e - 1] == 0)
+				e--;
+			if (e < 4 || p[e - 2] != 0xff || p[e - 1] != 0xd9) {
+				uint32_t k;
+
+				/* decoders stop at the EOI: data after it is padding */
+				for (k = e - 1; k > 0; k--)
+					if (p[k - 1] == 0xff && p[k] == 0xd9)
+						break;
+				if (k == 0) {
+					badeoi++;
+					if (badeoi <= 3)
+						eoi_report(p, buf.bytesused,
+						    buf.flags);
+				} else if (++tailjunk <= 2) {
+					eoi_report(p, buf.bytesused, buf.flags);
+				}
+			}
+		}
+		if (reopen_dev != NULL && got % 100 == 50) {
+			/* as Chromium's device enumeration during a call */
+			struct v4l2_capability qc;
+			int fd2 = open(reopen_dev, O_RDONLY);
+
+			if (fd2 == -1) {
+				reopen_fail++;
+				reopen_errno = errno;
+			} else {
+				bzero(&qc, sizeof (qc));
+				if (ioctl(fd2, VIDIOC_QUERYCAP, &qc) == 0)
+					reopen_ok++;
+				else {
+					reopen_fail++;
+					reopen_errno = errno;
+				}
+				(void) close(fd2);
+			}
 		}
 		if (of != NULL &&
 		    fwrite(map[buf.index], 1, buf.bytesused, of) !=
@@ -433,8 +508,13 @@ stream(int nframes, uint32_t pixfmt, uint32_t w, uint32_t h, int fps,
 		    "sequence gaps %u\n", minsz, maxsz,
 		    (unsigned long long)(total / got), errs, gaps);
 	if (pixfmt == V4L2_PIX_FMT_MJPEG)
-		(void) printf("frames without a JPEG SOI marker: %d\n",
-		    badjpeg);
+		(void) printf("frames without a JPEG SOI marker: %d, "
+		    "without an EOI marker: %d, with data after the EOI: %d\n",
+		    badjpeg, badeoi, tailjunk);
+	if (reopen_dev != NULL)
+		(void) printf("second open while streaming: %d ok, %d failed%s%s\n",
+		    reopen_ok, reopen_fail, reopen_fail ? ": " : "",
+		    reopen_fail ? strerror(reopen_errno) : "");
 	if (got == nframes)
 		rc = 0;
 done:
@@ -452,7 +532,7 @@ static void
 usage(void)
 {
 	(void) fprintf(stderr, "usage: v4l2test [-d device] [-n frames "
-	    "[-f fourcc] [-s WxH] [-r fps] [-o file] [-b buffers]]\n");
+	    "[-f fourcc] [-s WxH] [-r fps] [-o file] [-b buffers] [-2]]\n");
 	exit(2);
 }
 
@@ -463,7 +543,7 @@ main(int argc, char **argv)
 	int c, nframes = 0, fps = 0, rc;
 	uint32_t pixfmt = 0, w = 0, h = 0, nbuf = 4;
 
-	while ((c = getopt(argc, argv, "d:n:f:s:r:o:b:")) != -1) {
+	while ((c = getopt(argc, argv, "d:n:f:s:r:o:b:2")) != -1) {
 		switch (c) {
 		case 'd':
 			dev = optarg;
@@ -487,11 +567,16 @@ main(int argc, char **argv)
 		case 'b':
 			nbuf = atoi(optarg);
 			break;
+		case '2':
+			reopen_dev = "";
+			break;
 		default:
 			usage();
 		}
 	}
 
+	if (reopen_dev != NULL)
+		reopen_dev = dev;
 	if ((fd = open(dev, O_RDWR | O_NONBLOCK)) == -1) {
 		perror(dev);
 		return (1);

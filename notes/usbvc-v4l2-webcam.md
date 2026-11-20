@@ -349,8 +349,35 @@ issue later (the descriptor bug).  Left: the still image
 checks in usbvc_parse_color_still() have the same mistake plus an item
 count used as an offset.  v4l2test with the camera's own settings: 15.0 and
 17.2 fps in the dark, 1 error-flagged frame in 300, no sequence gaps (the
-camera sends 15 fps with AE priority on).  Noticed, not changed: usbvc_vc_get/set_ctrl put
+camera sends 15 fps with AE priority on).  Decided 2026-11-19 (user): usbvc
+keeps the camera's own default (AE priority on, as Linux uvcvideo); no
+attach-time override, no .6 for it.  Users who want a steady 30 fps set
+exposure_dynamic_framerate=0 (v4l2ctl) or via the app's controls.  Noticed, not changed: usbvc_vc_get/set_ctrl put
 only the entity ID in wIndex, not the VC interface number (0 on the C920).
+`pkg://oi-local/driver/graphics/usbvc@0.5.11,5.11-2026.0.0.23395.6:20261120T095729Z`
+(+ 0011, 2026-11-20) for Teams in Chromium, where the remote video came
+but the local camera stayed black (MediaStreamRequestTimedout every
+~20 s, 41 capture starts, 6 of ~2000 frames with V4L2_BUF_FLAG_ERROR):
+usbvc refused a second open (EBUSY) and Chromium opens every
+/dev/video* again to enumerate it at each enumerateDevices(), so the
+streaming camera dropped out of the device list.  0011 allows several
+opens (power busy from the first open to the last close), marks a frame
+broken when an isochronous packet came back with an error (before, the
+frame went out as good with data missing), and a FID toggle without end
+of frame completes the frame and starts the next with that packet, as
+uvcvideo (before: the frame and the whole next one were dropped).
+v4l2test got `-2` (a second open + QUERYCAP every 100 frames while
+streaming) and EOI (FFD9) checks.  On the MacBook (720p MJPEG, 100
+frames): .5 gave "second open while streaming: Device busy" (root cause
+confirmed) and one frame with SOI but no EOI; .6 gives 29.99 fps, error
+flag 0, no SOI/EOI missing, second open ok.  The C920 pads every MJPEG
+frame to a 32-byte boundary after the EOI (6-29 bytes): camera
+behaviour, bytesused is right (payload minus header, as uvcvideo), and
+decoders stop at the EOI.  Teams in Chromium 150 with .6 (2026-11-20):
+works, local video, audio and screen sharing; no MediaStreamRequestTimedout,
+no Device busy; Chromium dropped 28 frames flagged broken ("Dequeued v4l2
+buffer contains corrupted data"), e.g. lost isoc packets.  Open: why
+isoc packets come back with errors that often (xhci side?).
 The package is OpenIndiana's files and driver action, the
 patched module and man page, incorporate dependency on the OS build. Its
 machine code is the same as the kbuild module the MacBook tested (dis
