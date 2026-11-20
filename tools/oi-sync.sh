@@ -42,6 +42,22 @@ $E "isoriano@$HOST" "cd $DEST/tools && grep -q '^userland.manifest.allowed_pubs 
 $E "isoriano@$HOST" "cd $DEST/tools && grep -q '^userland.manifest.allowed_pubs = .* amix\\(\$\\| \\)' pkglintrc ||
 	sed -i 's/^\(userland.manifest.allowed_pubs = .*\)\$/\1 amix/' pkglintrc"
 
+# The same for the one publisher of the OI-Apple work (oi-local,
+# ~/oi-local-repo; notes/oi-apple-installer-eval.md, step 2).
+
+$E "isoriano@$HOST" "cd $DEST/tools && grep '^userland.manifest.allowed_pubs = ' pkglintrc | grep -qw oi-local ||
+	sed -i 's/^\(userland.manifest.allowed_pubs = .*\)\$/\1 oi-local/' pkglintrc"
+# Neutral build paths in make-rules (tools/oi-userland-neutral-paths.patch):
+# no home directory or workspace path in any object.  Idempotent.
+# The publish gate that ips.mk (patched below) runs before every pkgsend.
+$E "isoriano@$HOST" "cat > $DEST/tools/oi-manifest-gate && chmod 0755 $DEST/tools/oi-manifest-gate" \
+	< "$TOP/tools/oi-manifest-gate.sh"
+$E "isoriano@$HOST" "cat > /var/tmp/oi-userland-neutral-paths.patch" \
+	< "$TOP/tools/oi-userland-neutral-paths.patch"
+$E "isoriano@$HOST" "cd $DEST && { git apply --reverse --check \
+	/var/tmp/oi-userland-neutral-paths.patch 2>/dev/null ||
+	git apply /var/tmp/oi-userland-neutral-paths.patch; } &&
+	rm -f /var/tmp/oi-userland-neutral-paths.patch"
 for c in "${comps[@]}"; do
 	c="${c#packages/}"; c="${c%/}"
 	[ -f "$c/Makefile" ] || { echo "oi-sync.sh: $c: no Makefile" >&2; exit 1; }
