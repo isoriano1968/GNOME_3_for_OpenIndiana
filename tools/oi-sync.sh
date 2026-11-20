@@ -39,7 +39,9 @@ $E "isoriano@$HOST" "cd $DEST/tools && grep -q '^userland.manifest.allowed_pubs 
 # The same for the AMIX cross development packages (publisher amix,
 # ~/amix-repo): metapackages/amix-cross-dev and the toolchains depend on
 # developer/amix/sysroot.
-$E "isoriano@$HOST" "cd $DEST/tools && grep -q '^userland.manifest.allowed_pubs = .* amix\\(\$\\| \\)' pkglintrc ||
+# (grep -w: the earlier \(\$\| \) pattern never matched through ssh and
+# appended amix on every run.)
+$E "isoriano@$HOST" "cd $DEST/tools && grep '^userland.manifest.allowed_pubs = ' pkglintrc | grep -qw amix ||
 	sed -i 's/^\(userland.manifest.allowed_pubs = .*\)\$/\1 amix/' pkglintrc"
 
 # The same for the one publisher of the OI-Apple work (oi-local,
@@ -52,6 +54,10 @@ $E "isoriano@$HOST" "cd $DEST/tools && grep '^userland.manifest.allowed_pubs = '
 # The publish gate that ips.mk (patched below) runs before every pkgsend.
 $E "isoriano@$HOST" "cat > $DEST/tools/oi-manifest-gate && chmod 0755 $DEST/tools/oi-manifest-gate" \
 	< "$TOP/tools/oi-manifest-gate.sh"
+# dtrace -G without the build host's name in the object (DTRACE= for
+# components with USDT probes, e.g. xorg-server).
+$E "isoriano@$HOST" "cat > $DEST/tools/dtrace-neutral && chmod 0755 $DEST/tools/dtrace-neutral" \
+	< "$TOP/tools/dtrace-neutral.sh"
 $E "isoriano@$HOST" "cat > /var/tmp/oi-userland-neutral-paths.patch" \
 	< "$TOP/tools/oi-userland-neutral-paths.patch"
 $E "isoriano@$HOST" "cd $DEST && { git apply --reverse --check \
