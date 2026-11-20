@@ -159,8 +159,10 @@ define COMPONENT_BUILD_ACTION
 $(GMAKE) -C $(@D)/binutils -j$(COMPONENT_MAKE_JOBS) $(MAKE_ARGS)
 $(GMAKE) -C $(@D)/binutils install DESTDIR=$(PROTO_DIR) $(MAKE_ARGS)
 $(RM) -r $(@D)/gcc; $(MKDIR) $(@D)/gcc
+# configure by a relative path: gcc -v prints "Configured with: <path to
+# configure> ...", and that string is in every driver (no build path).
 cd $(@D)/gcc && PATH=$(BUILD_PATH) $(HOST_ENV) \
-	$(SOURCE_DIR)/configure $(GCC_CONFIGURE_OPTIONS)
+	../../../$(COMPONENT_SRC)/configure $(GCC_CONFIGURE_OPTIONS)
 PATH=$(BUILD_PATH) $(GMAKE) -C $(@D)/gcc -j$(COMPONENT_MAKE_JOBS) $(MAKE_ARGS) all-gcc
 PATH=$(BUILD_PATH) $(GMAKE) -C $(@D)/gcc $(MAKE_ARGS) install-gcc DESTDIR=$(PROTO_DIR)
 PATH=$(BUILD_PATH) $(BASH) $(AMIX14)/toolchain/install-specs.sh
@@ -188,6 +190,10 @@ bad=$$($(PROTO_PREFIX)/bin/$(TARGET)-nm $(PROTO_PREFIX)/$(TARGET)/lib/libstdc++.
 	grep -c '_Z4freePv\|_Z6mallocm\|_Z5abortv\|_Z8strerrori' || true); \
 	test "$$bad" = 0 || { echo "libstdc++.a has $$bad mangled C library symbols"; exit 1; }
 /usr/bin/bash $(COMPONENT_DIR)/files/check-include-fixed.sh $(PROTO_PREFIX)/$(GCC_LIBDIR)/include-fixed
+# libamixc99.a is built for the 68060 (the toolchain build keeps its copy
+# beside xgcc): not packaged, so the specs' -lamixc99 resolves to the
+# sysroot's shared /usr/lib/libamixc99.so.1 and programs pass the 030 gate.
+$(RM) $(PROTO_PREFIX)/$(TARGET)/lib/libamixc99.a
 endef
 
 REQUIRED_PACKAGES += SUNWcs

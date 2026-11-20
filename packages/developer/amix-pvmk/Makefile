@@ -68,9 +68,12 @@ SHARE_DIR =		$(PROTO_DIR)/usr/share/pvmk
 LIB_DIR =		$(PROTO_DIR)/usr/lib/pvmk
 
 # pvmk's Makefile runs in the source tree (relative source paths); its
-# output goes to the build directory (B=).
+# output goes to the build directory (B=), given relative to the source
+# tree: illumos ld names the output, as given, in a FILE symbol of the host
+# tools (no build path).
+PVMK_B = ../build/$(notdir $(@D))/pvmk
 PVMK_MAKE = $(ENV) SOURCE_DATE_EPOCH=$(PVMK_EPOCH) \
-	$(GMAKE) -C $(SOURCE_DIR) B=$(@D)/pvmk \
+	$(GMAKE) -C $(SOURCE_DIR) B=$(PVMK_B) \
 	CROSS=$(AMIX_CROSS) LIBGCC= HOSTCC="$(CC) $(CC_BITS) $(gcc_PATH_MAP)" \
 	PYTHON=$(PYTHON) VERSION=$(PVMK_VERSION)
 
@@ -79,7 +82,7 @@ COMPONENT_CONFIGURE_ACTION = true
 
 define COMPONENT_BUILD_ACTION
 $(PVMK_MAKE) all
-$(PVMK_MAKE) check $(@D)/pvmk/host/mkhdf
+$(PVMK_MAKE) check $(PVMK_B)/host/mkhdf
 endef
 
 define COMPONENT_INSTALL_ACTION
