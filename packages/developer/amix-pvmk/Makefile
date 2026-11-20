@@ -43,6 +43,7 @@ include ../../../make-rules/shared-macros.mk
 
 COMPONENT_NAME =	amix-pvmk
 COMPONENT_VERSION =	2026.11.8
+COMPONENT_REVISION =	1
 COMPONENT_SUMMARY =	pvmk, the Amiga 3000 boot loader for AMIX, for the AMIX Installer
 COMPONENT_PROJECT_URL =	https://github.com/isoriano1968/pvmk
 COMPONENT_FMRI =	developer/amix/pvmk
@@ -70,7 +71,7 @@ LIB_DIR =		$(PROTO_DIR)/usr/lib/pvmk
 # output goes to the build directory (B=).
 PVMK_MAKE = $(ENV) SOURCE_DATE_EPOCH=$(PVMK_EPOCH) \
 	$(GMAKE) -C $(SOURCE_DIR) B=$(@D)/pvmk \
-	CROSS=$(AMIX_CROSS) LIBGCC= HOSTCC="$(CC) $(CC_BITS)" \
+	CROSS=$(AMIX_CROSS) LIBGCC= HOSTCC="$(CC) $(CC_BITS) $(gcc_PATH_MAP)" \
 	PYTHON=$(PYTHON) VERSION=$(PVMK_VERSION)
 
 COMPONENT_COPY_ACTION =

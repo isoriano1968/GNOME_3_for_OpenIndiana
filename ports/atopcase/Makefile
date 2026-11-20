@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # atopcase: driver for the internal keyboard of the 2015-2017 MacBooks and
@@ -37,13 +37,13 @@
 #   gmake clean      remove ./build
 
 COMPONENT_NAME=		atopcase
-GATE_COMMIT=		c893fd03ad8b8be59f62b9f3a1573835ff5b1b67
-GATE_SHORT=		c893fd03ad
-OSNET_VERSION=		0.5.11-2026.0.0.23344
+GATE_COMMIT=		586678ac1bcbd77644a6ec4dac7f79d676cfb4ec
+GATE_SHORT=		586678ac
+OSNET_VERSION=		0.5.11-2026.0.0.23395
 COMPONENT_SRC=		illumos-gate-$(GATE_COMMIT)
 COMPONENT_ARCHIVE=	$(COMPONENT_SRC).tar.gz
 COMPONENT_ARCHIVE_HASH=	\
-	sha256:50ba97fa9529388bdafc9a1409835c5ba01b0b8002e42db6f05346adaa5e49f6
+	sha256:ad278ac9dcb58e92e0a441a5a302c25692ca4c1ee435d7464b79858c04e40acf
 COMPONENT_ARCHIVE_URL=	\
 	https://github.com/illumos/illumos-gate/archive/$(GATE_COMMIT).tar.gz
 COMPONENT_LICENSE=	BSD-2-Clause AND CDDL-1.0
@@ -56,22 +56,33 @@ SRC=			$(CURDIR)/src
 
 # As ports/applesmc: 0.5.11 like the osnet drivers, branch part = year,
 # our revision; built against (and incorporated with) osnet 23344.
-PKG_VERSION=		0.5.11-2026.0.0.3
-REPO?=			$(HOME)/oi-repo
+PKG_VERSION=		0.5.11-2026.0.0.23395.12
+REPO?=			$(HOME)/oi-local-repo
+# the publish gate (tools/oi-manifest-gate.sh): new version, no
+# build-host paths or names
+GATE?=		$(HOME)/src/oi-userland/tools/oi-manifest-gate
 PROTO=			$(BUILD_DIR)/proto
 
 CC=			/usr/gcc/10/bin/gcc
+# the userland tools and link modules get the same maps as the module
+CC+=		-ffile-prefix-map=$(HOME)=/build -ffile-prefix-map=$(CURDIR)=/usr/src/ports/atopcase
 LD=			/usr/bin/ld
 CTFCONVERT=		/opt/onbld/bin/i386/ctfconvert
 GTAR=			/usr/bin/gtar
 
 OBJS=		atopcase.o atopcase_spi.o atopcase_proto.o atopcase_kbd.o \
-		atopcase_tpad.o
+		atopcase_tpad.o atopcase_ctl.o
 LINKMOD=	atopcase_link.so
 
 # Makefile.master + uts/Makefile.uts + uts/intel/Makefile.intel, as cw
 # hands them to gcc for an amd64 kernel module (as in ports/bge-57766).
 CFLAGS=		-m64 -Ui386 -U__i386 -O2 -std=gnu99
+# no build host paths in the objects (__FILE__, debug info): the port
+# maps to /usr/src/ports/atopcase, the rest of $(HOME) to /build
+CFLAGS+=	-ffile-prefix-map=$(HOME)=/build
+CFLAGS+=	-ffile-prefix-map=$(CURDIR)=/usr/src/ports/atopcase
+CFLAGS+=	-Wa,--debug-prefix-map,$(HOME)=/build
+CFLAGS+=	-Wa,--debug-prefix-map,$(CURDIR)=/usr/src/ports/atopcase
 CFLAGS+=	-mcmodel=kernel -mno-red-zone -ffreestanding -mno-mmx -mno-sse
 CFLAGS+=	-msave-args -fno-shrink-wrap
 CFLAGS+=	-mindirect-branch=thunk-extern -mindirect-branch-register
@@ -89,7 +100,7 @@ CWARN=		-Wall -Werror -Wno-missing-braces -Wno-sign-compare \
 		-Wno-unused-parameter -Wno-missing-field-initializers \
 		-Wno-empty-body -Wno-parentheses
 
-all: $(BUILD_DIR)/atopcase $(BUILD_DIR)/$(LINKMOD)
+all: $(BUILD_DIR)/atopcase $(BUILD_DIR)/$(LINKMOD) $(BUILD_DIR)/atopcasectl
 
 $(ARCHIVE_DIR)/$(COMPONENT_ARCHIVE):
 	mkdir -p $(ARCHIVE_DIR)
@@ -109,11 +120,13 @@ $(BUILD_DIR)/.headers: $(ARCHIVE_DIR)/$(COMPONENT_ARCHIVE)
 	    $(COMPONENT_SRC)/usr/src/uts/intel/sys/acpi
 	touch $@
 
-$(BUILD_DIR)/%.o: $(SRC)/%.c $(SRC)/atopcase.h $(BUILD_DIR)/.headers
-	$(CC) $(CFLAGS) $(CPPFLAGS) $(CWARN) -c -o $@ $<
+$(BUILD_DIR)/%.o: $(SRC)/%.c $(SRC)/atopcase.h $(SRC)/atopcase_io.h \
+    $(BUILD_DIR)/.headers
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(CWARN) -c -o $(@:$(CURDIR)/%=%) $<
 
 $(BUILD_DIR)/atopcase: $(OBJS:%=$(BUILD_DIR)/%)
-	$(LD) -r -dy -N misc/kbtrans -N misc/acpica -o $@.tmp \
+	# relative -o: ld -r names its output in a FILE symbol (no build path)
+	cd $(@D) && $(LD) -r -dy -N misc/kbtrans -N misc/acpica -o $(@F).tmp \
 	    $(OBJS:%=$(BUILD_DIR)/%)
 	$(CTFCONVERT) -l $(COMPONENT_NAME) -o $@.tmp $@.tmp
 	mv $@.tmp $@
@@ -124,10 +137,15 @@ $(BUILD_DIR)/atopcase: $(OBJS:%=$(BUILD_DIR)/%)
 $(BUILD_DIR)/$(LINKMOD): files/atopcase_link.c
 	mkdir -p $(BUILD_DIR)
 	$(CC) -m32 -O2 -std=gnu17 -Wall -Wextra -Werror -fPIC -shared \
-	    -Wl,-h$(LINKMOD) -o $@ $< -ldevinfo -lc
+	    -Wl,-h$(LINKMOD) -o $(@:$(CURDIR)/%=%) $< -ldevinfo -lc
 
 # Every symbol the module leaves undefined must be defined by the running
 # kernel (unix, genunix) or by its -N dependencies.
+$(BUILD_DIR)/atopcasectl: files/atopcasectl.c $(SRC)/atopcase_io.h
+	mkdir -p $(BUILD_DIR)
+	$(CC) -m64 -O2 -std=gnu99 -Wall -Wextra -Werror -I$(SRC) -o $(@:$(CURDIR)/%=%) \
+	    files/atopcasectl.c
+
 KERNEL_OBJS=	/platform/i86pc/kernel/amd64/unix /kernel/amd64/genunix \
 		/kernel/misc/amd64/kbtrans /kernel/misc/amd64/acpica
 # The trackpad HID parser, cut out of src/atopcase_tpad.c, and its userland
@@ -141,9 +159,10 @@ $(BUILD_DIR)/atopcase_tpad_parser.h: $(SRC)/atopcase_tpad.c
 $(BUILD_DIR)/atopcase_tpad_test: files/atopcase_tpad_test.c \
     $(BUILD_DIR)/atopcase_tpad_parser.h
 	$(CC) -m64 -O2 -std=gnu99 -Wall -Wextra -Werror -Wno-sign-compare \
-	    -I$(BUILD_DIR) -o $@ files/atopcase_tpad_test.c
+	    -I$(BUILD_DIR) -o $(@:$(CURDIR)/%=%) files/atopcase_tpad_test.c
 
-check: $(BUILD_DIR)/atopcase $(BUILD_DIR)/atopcase_tpad_test
+check: $(BUILD_DIR)/atopcase $(BUILD_DIR)/atopcase_tpad_test \
+    $(BUILD_DIR)/atopcasectl
 	$(BUILD_DIR)/atopcase_tpad_test
 	/usr/bin/nm -u -h $(BUILD_DIR)/atopcase | awk '{print $$NF}' | \
 	    LC_ALL=C sort -u > $(BUILD_DIR)/undef.txt
@@ -157,18 +176,23 @@ check: $(BUILD_DIR)/atopcase $(BUILD_DIR)/atopcase_tpad_test
 	/usr/bin/elfdump -d $(BUILD_DIR)/atopcase | grep NEEDED
 
 # The package: module, driver.conf, driver action with the PCI aliases.
-publish: check
+publish: all check
 	rm -rf $(PROTO)
 	mkdir -p $(PROTO)
 	cp $(BUILD_DIR)/atopcase $(BUILD_DIR)/$(LINKMOD) \
+	    $(BUILD_DIR)/atopcasectl \
 	    $(COMPONENT_NAME).conf $(COMPONENT_LICENSE_FILE) \
-	    files/60-atopcase-trackpad.conf $(PROTO)/
+	    files/60-atopcase-trackpad.conf files/atopcase-settings \
+	    files/atopcase-settings.xml files/atopcase.exec_attr \
+	    files/atopcase.prof_attr $(PROTO)/
+	/usr/sbin/svccfg validate files/atopcase-settings.xml
 	/usr/bin/pkgmogrify -D PKG_VERSION=$(PKG_VERSION) \
 	    -D OSNET_VERSION=$(OSNET_VERSION) -D GATE_COMMIT=$(GATE_COMMIT) \
 	    -D GATE_SHORT=$(GATE_SHORT) \
 	    -D COMPONENT_LICENSE="$(COMPONENT_LICENSE)" \
 	    $(COMPONENT_NAME).p5m > $(BUILD_DIR)/manifest
 	/usr/bin/pkglint $(BUILD_DIR)/manifest
+	$(GATE) $(REPO) $(BUILD_DIR)/manifest $(PROTO)
 	/usr/bin/pkgsend -s $(REPO) publish -d $(PROTO) \
 	    --fmri-in-manifest $(BUILD_DIR)/manifest
 

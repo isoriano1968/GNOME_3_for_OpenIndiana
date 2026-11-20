@@ -10,7 +10,7 @@
  */
 
 /*
- * Copyright 2026 Ignacio Soriano
+ * Copyright 2026 isoriano1968
  *
  * The STREAMS structure, the console ioctls and the polled-I/O wiring
  * follow illumos' kb8042 (usr/src/uts/common/io/kb8042/kb8042.c) and
@@ -201,8 +201,18 @@ atopcase_unpack(atopcase_kbd_t *kb, const uint8_t *rep, atopcase_key_cb_t cb)
 		/* modifier usages also come as bits: ignore them here */
 		if (keys[i] >= 224 && keys[i] <= 231)
 			continue;
-		emit[i] = (fn && atopcase_fn_layer) ?
-		    atopcase_fn_map(keys[i]) : keys[i];
+		emit[i] = keys[i];
+		/*
+		 * Apple ISO keyboards report the key left of 1 as 0x64 and
+		 * the key right of left Shift as 0x35 (Linux hid-apple
+		 * iso_layout swaps them as well).
+		 */
+		if (atopcase_iso_swap && emit[i] == 0x35)
+			emit[i] = 0x64;
+		else if (atopcase_iso_swap && emit[i] == 0x64)
+			emit[i] = 0x35;
+		if (fn && atopcase_fn_layer)
+			emit[i] = atopcase_fn_map(emit[i]);
 		cb(kb, emit[i], KEY_PRESSED);
 	}
 
@@ -346,6 +356,8 @@ atopcase_open(queue_t *qp, dev_t *devp, int flag, int sflag, cred_t *credp)
 		return (ENXIO);
 	if (getminor(*devp) == ATOPCASE_MINOR_MOUSE)
 		return (atopcase_tpad_open(sc, qp, sflag, credp));
+	if (getminor(*devp) == ATOPCASE_MINOR_CTL)
+		return (atopcase_ctl_open(sc, qp, sflag));
 	if (getminor(*devp) != ATOPCASE_MINOR_KBD)
 		return (ENXIO);
 	kb = &sc->as_kbd;
@@ -414,6 +426,8 @@ atopcase_close(queue_t *qp, int flag, cred_t *credp)
 	struct kbtrans *kbt;
 
 	/* The mouse stream's q_ptr is the trackpad state, not the softc */
+	if (qp->q_ptr == &atopcase_ctl_marker)
+		return (atopcase_ctl_close(qp));
 	if (atopcase_state != NULL && qp->q_ptr == &atopcase_state->as_tpad)
 		return (atopcase_tpad_close(qp));
 	sc = qp->q_ptr;
@@ -521,6 +535,8 @@ atopcase_wsrv(queue_t *qp)
 	atopcase_t *sc = qp->q_ptr;
 	mblk_t *mp;
 
+	if (qp->q_ptr == &atopcase_ctl_marker)
+		return (atopcase_ctl_wsrv(qp));
 	if (atopcase_state != NULL && qp->q_ptr == &atopcase_state->as_tpad)
 		return (atopcase_tpad_wsrv(qp));
 

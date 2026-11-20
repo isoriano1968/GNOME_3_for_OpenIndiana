@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 
@@ -33,9 +33,12 @@ COMPONENT_NAME=		appletb
 COMPONENT_LICENSE=	CDDL-1.0
 COMPONENT_LICENSE_FILE=	$(COMPONENT_NAME).license
 # Built against the OS's own headers (sys/usb/usba.h is in system/header).
-OSNET_VERSION=		0.5.11-2026.0.0.23344
-PKG_VERSION=		0.5.11-2026.0.0.2
-REPO?=			$(HOME)/oi-repo
+OSNET_VERSION=		0.5.11-2026.0.0.23395
+PKG_VERSION=		0.5.11-2026.0.0.23395.3
+REPO?=			$(HOME)/oi-local-repo
+# the publish gate (tools/oi-manifest-gate.sh): new version, no
+# build-host paths or names
+GATE?=		$(HOME)/src/oi-userland/tools/oi-manifest-gate
 
 # The iBridge's light-sensor interface in configuration 1.  Assumed 3
 # (camera 0 and 1, Touch Bar 2); confirm with prtconf -v on the machine
@@ -52,6 +55,12 @@ CTFCONVERT=		/opt/onbld/bin/i386/ctfconvert
 
 # As ports/atopcase: uts/Makefile.uts + uts/intel/Makefile.intel flags.
 CFLAGS=		-m64 -Ui386 -U__i386 -O2 -std=gnu99
+# no build host paths in the objects (__FILE__, debug info): the port
+# maps to /usr/src/ports/appletb, the rest of $(HOME) to /build
+CFLAGS+=	-ffile-prefix-map=$(HOME)=/build
+CFLAGS+=	-ffile-prefix-map=$(CURDIR)=/usr/src/ports/appletb
+CFLAGS+=	-Wa,--debug-prefix-map,$(HOME)=/build
+CFLAGS+=	-Wa,--debug-prefix-map,$(CURDIR)=/usr/src/ports/appletb
 CFLAGS+=	-mcmodel=kernel -mno-red-zone -ffreestanding -mno-mmx -mno-sse
 CFLAGS+=	-msave-args -fno-shrink-wrap
 CFLAGS+=	-mindirect-branch=thunk-extern -mindirect-branch-register
@@ -75,7 +84,8 @@ $(BUILD_DIR)/appletb.o: $(SRC)/appletb.c
 	$(CC) $(CFLAGS) $(CPPFLAGS) $(CWARN) -c -o $@ $<
 
 $(BUILD_DIR)/appletb: $(BUILD_DIR)/appletb.o
-	$(LD) -r -dy -N misc/usba -o $@.tmp $<
+	# relative -o: ld -r names its output in a FILE symbol (no build path)
+	cd $(@D) && $(LD) -r -dy -N misc/usba -o $(@F).tmp $<
 	$(CTFCONVERT) -l $(COMPONENT_NAME) -o $@.tmp $@.tmp
 	mv $@.tmp $@
 	/usr/bin/digest -a sha256 $@
@@ -116,6 +126,7 @@ publish: check
 	    -D COMPONENT_LICENSE="$(COMPONENT_LICENSE)" \
 	    $(COMPONENT_NAME).p5m > $(BUILD_DIR)/manifest
 	/usr/bin/pkglint $(BUILD_DIR)/manifest
+	$(GATE) $(REPO) $(BUILD_DIR)/manifest $(PROTO)
 	/usr/bin/pkgsend -s $(REPO) publish -d $(PROTO) \
 	    --fmri-in-manifest $(BUILD_DIR)/manifest
 

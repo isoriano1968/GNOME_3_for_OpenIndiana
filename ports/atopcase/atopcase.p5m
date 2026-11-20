@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # driver/input/atopcase: the MacBook (2015-2017) SPI keyboard.  A new
@@ -25,10 +25,13 @@
 set name=pkg.fmri value=pkg:/driver/input/atopcase@$(PKG_VERSION)
 set name=pkg.summary value="Apple MacBook SPI keyboard and trackpad driver (topcase)"
 set name=pkg.description \
-    value="Driver for the internal keyboard of the 2015-2017 Intel MacBooks and MacBook Pros (Apple topcase on the Intel LPSS SPI controller, ACPI APP000D), a port of FreeBSD's atopcase(4) and intelspi(4) with an illumos kbtrans console keyboard; Fn+digits give F1-F12 and Fn+` gives Esc on Touch Bar models. The trackpad is a relative mouse on /dev/atopcase/mouse (VUID events), read by Xorg through an xorg.conf.d snippet (OpenIndiana project)"
+    value="Driver for the internal keyboard of the 2015-2017 Intel MacBooks and MacBook Pros (Apple topcase on the Intel LPSS SPI controller, ACPI APP000D), a port of FreeBSD's atopcase(4) and intelspi(4) with an illumos kbtrans console keyboard; Fn+digits give F1-F12 and Fn+` gives Esc on Touch Bar models. The trackpad runs in multitouch mode with two-finger scrolling, tap to click and two-finger right click made by the driver, as a mouse on /dev/atopcase/mouse (VUID events) read by Xorg through an xorg.conf.d snippet; atopcasectl(8) changes the settings (OpenIndiana project)"
 set name=info.classification value="org.opensolaris.category.2008:Drivers/Other Peripherals"
 set name=info.upstream-url value=https://cgit.freebsd.org/src/tree/sys/dev/atopcase
 set name=illumos-gate.info.git-rev value=$(GATE_COMMIT)
+set name=org.opensolaris.smf.fmri \
+    value=svc:/system/input/atopcase-settings \
+    value=svc:/system/input/atopcase-settings:default
 set name=variant.arch value=i386
 set name=variant.opensolaris.zone value=global value=nonglobal
 
@@ -51,13 +54,31 @@ driver name=atopcase perms="* 0666 root sys" \
     alias=pci8086,a2a9 alias=pci8086,a2aa \
     variant.opensolaris.zone=global
 
-# /dev/atopcase/keyboard and /dev/atopcase/mouse
+# /dev/atopcase/keyboard, /dev/atopcase/mouse and /dev/atopcase/ctl
 file atopcase_link.so path=usr/lib/devfsadm/linkmod/atopcase_link.so \
     group=sys mode=0755 owner=root variant.opensolaris.zone=global
 # Xorg: the trackpad as a relative mouse (VUID)
 file 60-atopcase-trackpad.conf \
     path=usr/share/X11/xorg.conf.d/60-atopcase-trackpad.conf group=bin \
     mode=0444 owner=root variant.opensolaris.zone=global
+
+# Settings (trackpad gestures, ISO key swap, keyboard backlight): the tool,
+# the boot service applying /etc/atopcase/settings, and the RBAC profile
+# "MacBook Input" (granted to Console User) for the settings app
+dir path=etc/atopcase group=sys mode=0755 owner=root \
+    variant.opensolaris.zone=global
+file atopcasectl path=usr/sbin/atopcasectl group=bin mode=0555 owner=root \
+    variant.opensolaris.zone=global
+file atopcase-settings path=lib/svc/method/atopcase-settings group=bin \
+    mode=0555 owner=root variant.opensolaris.zone=global
+file atopcase-settings.xml \
+    path=lib/svc/manifest/system/input/atopcase-settings.xml group=sys \
+    mode=0444 owner=root restart_fmri=svc:/system/manifest-import:default \
+    variant.opensolaris.zone=global
+file atopcase.exec_attr path=etc/security/exec_attr.d/atopcase group=sys \
+    mode=0644 owner=root variant.opensolaris.zone=global
+file atopcase.prof_attr path=etc/security/prof_attr.d/atopcase group=sys \
+    mode=0644 owner=root variant.opensolaris.zone=global
 
 license atopcase.license license="$(COMPONENT_LICENSE)"
 

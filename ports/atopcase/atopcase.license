@@ -6,7 +6,7 @@ ports of FreeBSD's atopcase(4) and intelspi(4), BSD-2-Clause.
   Copyright (c) 2021-2023 Val Packett <val@packett.cool>
   Copyright (c) 2023 Vladimir Kondratyev <wulf@FreeBSD.org>
   Copyright (c) 2016 Oleksandr Tymoshenko <gonzo@FreeBSD.org>
-  Copyright 2026 Ignacio Soriano
+  Copyright 2026 isoriano1968
 
   Redistribution and use in source and binary forms, with or without
   modification, are permitted provided that the following conditions
@@ -31,7 +31,7 @@ ports of FreeBSD's atopcase(4) and intelspi(4), BSD-2-Clause.
 
 src/atopcase_kbd.c: modelled on illumos kb8042 and usbkbm, CDDL 1.0.
 
-  Copyright 2026 Ignacio Soriano
+  Copyright 2026 isoriano1968
   (kb8042, usbkbm: Copyright Sun Microsystems, Inc. / Oracle)
 
   The contents of this file are subject to the terms of the Common

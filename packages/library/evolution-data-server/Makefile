@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # evolution-data-server 3.50.3 as in Solaris 11.4 (solaris-userland
@@ -27,6 +27,7 @@ include ../../../make-rules/shared-macros.mk
 
 COMPONENT_NAME=		evolution-data-server
 HUMAN_VERSION=		3.50.3
+COMPONENT_REVISION=	1
 COMPONENT_PROJECT_URL=	https://gitlab.gnome.org/GNOME/evolution-data-server
 COMPONENT_SUMMARY=	Evolution Data Server - address book and calendar backends
 COMPONENT_ARCHIVE_HASH=	\
@@ -85,7 +86,7 @@ REQUIRED_PACKAGES += library/desktop/gtk4
 REQUIRED_PACKAGES += library/desktop/json-glib
 REQUIRED_PACKAGES += library/desktop/libgweather
 REQUIRED_PACKAGES += library/glib2
-REQUIRED_PACKAGES += library/icu-78
+REQUIRED_PACKAGES += library/icu-79
 REQUIRED_PACKAGES += library/libical
 # iconv-detect needs ISO-2022-JP <-> UTF-8 (also used at run time by camel)
 REQUIRED_PACKAGES += system/library/iconv/extra

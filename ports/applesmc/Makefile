@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # applesmc: driver for the Apple SMC of Intel Macs (temperatures as
@@ -60,6 +60,8 @@ MODULE=			applesmc
 LINKMOD=		applesmc_link.so
 
 CC=			/usr/gcc/10/bin/gcc
+# the userland tools and link modules get the same maps as the module
+CC+=		-ffile-prefix-map=$(HOME)=/build -ffile-prefix-map=$(CURDIR)=/usr/src/ports/applesmc
 LD=			/usr/bin/ld
 CTFCONVERT=		/opt/onbld/bin/i386/ctfconvert
 GTAR=			/usr/bin/gtar
@@ -75,6 +77,12 @@ EXTRACT=	usr/src/cmd/Makefile usr/src/cmd/devfsadm/i386 \
 
 # As ports/audiohd-apple (Makefile.master + uts/Makefile.uts + Makefile.intel).
 CFLAGS=		-m64 -Ui386 -U__i386 -O2 -std=gnu99
+# no build host paths in the objects (__FILE__, debug info): the port
+# maps to /usr/src/ports/applesmc, the rest of $(HOME) to /build
+CFLAGS+=	-ffile-prefix-map=$(HOME)=/build
+CFLAGS+=	-ffile-prefix-map=$(CURDIR)=/usr/src/ports/applesmc
+CFLAGS+=	-Wa,--debug-prefix-map,$(HOME)=/build
+CFLAGS+=	-Wa,--debug-prefix-map,$(CURDIR)=/usr/src/ports/applesmc
 CFLAGS+=	-mcmodel=kernel -mno-red-zone -ffreestanding -mno-mmx -mno-sse
 CFLAGS+=	-msave-args -fno-shrink-wrap
 CFLAGS+=	-mindirect-branch=thunk-extern -mindirect-branch-register
@@ -127,20 +135,21 @@ $(BUILD_DIR)/.patched: $(BUILD_DIR)/.unpacked $(wildcard patches/*.patch)
 	touch $@
 
 $(BUILD_DIR)/applesmc.o: $(BUILD_DIR)/.patched
-	$(CC) $(CFLAGS) $(CPPFLAGS) $(CWARN) -c -o $@ $(UTS)/i86pc/io/applesmc.c
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(CWARN) -c -o $(@:$(CURDIR)/%=%) $(UTS)/i86pc/io/applesmc.c
 
 $(BUILD_DIR)/$(MODULE): $(BUILD_DIR)/applesmc.o
-	$(LD) -r -dy -N misc/acpica -o $@.tmp $<
+	# relative -o: ld -r names its output in a FILE symbol (no build path)
+	cd $(@D) && $(LD) -r -dy -N misc/acpica -o $(@F).tmp $<
 	$(CTFCONVERT) -l $(COMPONENT_NAME) -o $@.tmp $@.tmp
 	mv $@.tmp $@
 	/usr/bin/digest -a sha256 $@
 
 $(BUILD_DIR)/smcstat: $(BUILD_DIR)/.patched
-	$(CC) $(UCFLAGS) $(UCPPFLAGS) -o $@ $(SRC_DIR)/usr/src/cmd/smcstat/smcstat.c
+	$(CC) $(UCFLAGS) $(UCPPFLAGS) -o $(@:$(CURDIR)/%=%) $(SRC_DIR)/usr/src/cmd/smcstat/smcstat.c
 	/usr/bin/digest -a sha256 $@
 
 $(BUILD_DIR)/smcfan: $(BUILD_DIR)/.patched
-	$(CC) $(UCFLAGS) $(UCPPFLAGS) -o $@ $(SMCFAN_DIR)/smcfan.c
+	$(CC) $(UCFLAGS) $(UCPPFLAGS) -o $(@:$(CURDIR)/%=%) $(SMCFAN_DIR)/smcfan.c
 	/usr/bin/digest -a sha256 $@
 
 # The fan write policy of the driver, cut out of the patched applesmc.c,
@@ -152,7 +161,7 @@ $(BUILD_DIR)/applesmc_fan_policy.h: $(BUILD_DIR)/.patched
 
 $(BUILD_DIR)/applesmc_fan_test: files/applesmc_fan_test.c \
     $(BUILD_DIR)/applesmc_fan_policy.h
-	$(CC) $(UCFLAGS) -I$(BUILD_DIR) -o $@ files/applesmc_fan_test.c
+	$(CC) $(UCFLAGS) -I$(BUILD_DIR) -o $(@:$(CURDIR)/%=%) files/applesmc_fan_test.c
 
 # devfsadm link module for /dev/applesmc (files/applesmc_link.c; the same
 # rule as the patch's misc_link_i386.c).  32-bit, as devfsadm and its
@@ -160,7 +169,7 @@ $(BUILD_DIR)/applesmc_fan_test: files/applesmc_fan_test.c \
 $(BUILD_DIR)/$(LINKMOD): files/applesmc_link.c
 	mkdir -p $(BUILD_DIR)
 	$(CC) -m32 -O2 -std=gnu17 -Wall -Wextra -Werror -fPIC -shared \
-	    -Wl,-h$(LINKMOD) -o $@ $< -ldevinfo -lc
+	    -Wl,-h$(LINKMOD) -o $(@:$(CURDIR)/%=%) $< -ldevinfo -lc
 
 # Every symbol the module leaves undefined must be defined by the running
 # kernel (unix, genunix) or by misc/acpica (its -N dependency).
@@ -189,10 +198,13 @@ check: all $(BUILD_DIR)/applesmc_fan_test
 # The package version: 0.5.11 as the osnet drivers, branch part = the
 # year, the OS build the module was built and tested against (the VM's),
 # and our revision.  Kernel interfaces used: DDI, ksensor(9E), acpica.
-PKG_VERSION=	0.5.11-2026.0.0.4
+PKG_VERSION=	0.5.11-2026.0.0.5
 MIN_OSNET=	0.5.11-2026.0.0.23344
 GATE_SHORT=	$(shell echo $(GATE_COMMIT) | cut -c1-10)
-REPO?=		$(HOME)/oi-repo
+REPO?=		$(HOME)/oi-local-repo
+# the publish gate (tools/oi-manifest-gate.sh): new version, no
+# build-host paths or names
+GATE?=		$(HOME)/src/oi-userland/tools/oi-manifest-gate
 PROTO=		$(BUILD_DIR)/proto
 
 publish: check
@@ -211,6 +223,7 @@ publish: check
 	    -D MIN_OSNET=$(MIN_OSNET) -D GATE_COMMIT=$(GATE_COMMIT) \
 	    -D GATE_SHORT=$(GATE_SHORT) $(COMPONENT_NAME).p5m > $(BUILD_DIR)/manifest
 	/usr/bin/pkglint $(BUILD_DIR)/manifest
+	$(GATE) $(REPO) $(BUILD_DIR)/manifest $(PROTO)
 	/usr/bin/pkgsend -s $(REPO) publish -d $(PROTO) \
 	    --fmri-in-manifest $(BUILD_DIR)/manifest
 

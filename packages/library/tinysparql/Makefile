@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # TinySPARQL 3.8.2, the Tracker 3 SPARQL library (formerly tracker 3), with
@@ -25,6 +25,7 @@ include ../../../make-rules/shared-macros.mk
 
 COMPONENT_NAME=		tinysparql
 HUMAN_VERSION=		3.8.2
+COMPONENT_REVISION=	1
 COMPONENT_SUMMARY=	TinySPARQL (Tracker 3) - SPARQL triple store library
 COMPONENT_PROJECT_URL=	https://gnome.pages.gitlab.gnome.org/tinysparql/
 COMPONENT_ARCHIVE_HASH=	\
@@ -64,7 +65,7 @@ REQUIRED_PACKAGES += database/sqlite-3
 REQUIRED_PACKAGES += library/desktop/gobject/gobject-introspection
 REQUIRED_PACKAGES += library/desktop/json-glib
 REQUIRED_PACKAGES += library/glib2
-REQUIRED_PACKAGES += library/icu-78
+REQUIRED_PACKAGES += library/icu-79
 REQUIRED_PACKAGES += library/libsoup3
 REQUIRED_PACKAGES += library/libxml2
 REQUIRED_PACKAGES += system/library

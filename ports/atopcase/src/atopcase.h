@@ -4,7 +4,7 @@
  * Copyright (c) 2021-2023 Val Packett <val@packett.cool>
  * Copyright (c) 2023 Vladimir Kondratyev <wulf@FreeBSD.org>
  * Copyright (c) 2016 Oleksandr Tymoshenko <gonzo@FreeBSD.org>
- * Copyright 2026 Ignacio Soriano
+ * Copyright 2026 isoriano1968
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -235,6 +235,15 @@ typedef struct atopcase_kbd {
 /* Minor numbers: the keyboard and the trackpad as a mouse */
 #define	ATOPCASE_MINOR_KBD		0
 #define	ATOPCASE_MINOR_MOUSE		1
+#define	ATOPCASE_MINOR_CTL		2
+
+/* Raw (multitouch) trackpad reports: FreeBSD bcm5974 TYPE4, Linux applespi */
+#define	ATOPCASE_MT_MODE_RID		0x02	/* feature report: 02 01 */
+#define	ATOPCASE_MT_BUTTON		31	/* clicked */
+#define	ATOPCASE_MT_HDR			46
+#define	ATOPCASE_MT_FINGER_OFF		48	/* first finger record */
+#define	ATOPCASE_MT_FINGER_SIZE		30
+#define	ATOPCASE_MT_MAX			10
 
 /* One field of the trackpad's HID input report */
 typedef struct atopcase_tpad_field {
@@ -265,6 +274,25 @@ typedef struct atopcase_tpad {
 	int			at_format;	/* VUID_NATIVE/FIRM_EVENT */
 	ushort_t		at_vuidaddr;
 	boolean_t		at_wheel_enabled;
+	boolean_t		at_ctrl_right;	/* this press is a Ctrl+click */
+
+	/* raw (multitouch) mode: gestures made here (atopcase_tpad.c) */
+	boolean_t		at_raw;
+	uint_t			at_nprev;	/* contacts in the last frame */
+	int32_t			at_px[ATOPCASE_MT_MAX];
+	int32_t			at_py[ATOPCASE_MT_MAX];
+	int32_t			at_remx, at_remy;	/* pointer remainders */
+	int32_t			at_scrx, at_scry;	/* scroll accumulators */
+	hrtime_t		at_settle;	/* no motion before this */
+	hrtime_t		at_touch_start;
+	uint_t			at_touch_maxf;
+	int32_t			at_touch_dist;	/* furthest from the start */
+	int32_t			at_touch_x0, at_touch_y0;
+	boolean_t		at_touch_clicked;
+	boolean_t		at_btn_down;	/* the pad is pressed */
+	ushort_t		at_click_vuid;	/* MS_* of that press */
+	timeout_id_t		at_tap_tid;	/* the tap's release, later */
+	ushort_t		at_tap_vuid;
 } atopcase_tpad_t;
 
 typedef struct atopcase {
@@ -287,6 +315,7 @@ typedef struct atopcase {
 	uint32_t		as_gpe;
 	boolean_t		as_gpe_installed;
 	boolean_t		as_use_gpe;
+	boolean_t		as_gpe_known;	/* _GPE read (polled mode too) */
 	volatile uint32_t	as_gpe_count;
 	ddi_softint_handle_t	as_softint;
 	boolean_t		as_softint_added;
@@ -300,6 +329,10 @@ typedef struct atopcase {
 	boolean_t		as_gpe_pending;
 	boolean_t		as_led_pending;
 	int			as_led_state;	/* kbtrans LED_* bits */
+	boolean_t		as_mt_pending;	/* switch the trackpad mode */
+	boolean_t		as_mt_want;
+	boolean_t		as_bl_pending;
+	int			as_bl_level;	/* keyboard backlight 0-100 */
 
 	/* protocol */
 	boolean_t		as_booted;
@@ -324,6 +357,17 @@ typedef struct atopcase {
 } atopcase_t;
 
 extern int atopcase_debug;
+extern int atopcase_ctrl_click;
+extern int atopcase_backlight;
+extern int atopcase_iso_swap;
+extern int atopcase_tp_raw;
+extern int atopcase_tp_tap;
+extern int atopcase_tp_natural;
+extern int atopcase_tp_twofinger;
+extern int atopcase_tp_speed;
+extern int atopcase_tp_scroll_speed;
+extern int atopcase_tp_palm;
+extern int atopcase_tp_horiz;
 
 /* atopcase_spi.c */
 extern int atopcase_spi_init(atopcase_t *);
@@ -356,10 +400,20 @@ extern void atopcase_tpad_report(atopcase_t *, const uint8_t *, uint16_t);
 extern int atopcase_tpad_open(atopcase_t *, queue_t *, int, cred_t *);
 extern int atopcase_tpad_close(queue_t *);
 extern int atopcase_tpad_wsrv(queue_t *);
+extern void atopcase_tpad_raw_mode(atopcase_t *);
+extern void atopcase_tpad_set_mode(atopcase_t *, boolean_t);
+
+/* atopcase_ctl.c */
+extern int atopcase_ctl_marker;
+extern int atopcase_ctl_open(atopcase_t *, queue_t *, int);
+extern int atopcase_ctl_close(queue_t *);
+extern int atopcase_ctl_wsrv(queue_t *);
 
 /* atopcase.c */
 extern atopcase_t *atopcase_state;
 extern void atopcase_request_leds(atopcase_t *, int);
+extern void atopcase_request_backlight(atopcase_t *, int);
+extern void atopcase_request_multitouch(atopcase_t *, boolean_t);
 
 /* Debug output goes to the system log only ("!") */
 #define	ATOPCASE_DBG(lvl, ...)	do {					\

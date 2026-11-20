@@ -1,0 +1,5 @@
+#
+# Copyright 2026 isoriano1968
+#
+# atopcasectl set: change and save the MacBook keyboard and trackpad settings
+MacBook Input:solaris:cmd:::/usr/sbin/atopcasectl:uid=0

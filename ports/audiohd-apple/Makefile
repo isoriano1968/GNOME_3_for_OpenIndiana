@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # audiohd-apple: illumos' audiohd driver with the speaker/headphone amplifier
@@ -63,6 +63,12 @@ OBJS=		audiohd.o
 
 # As ports/bge-57766 (Makefile.master + uts/Makefile.uts + Makefile.intel).
 CFLAGS=		-m64 -Ui386 -U__i386 -O2 -std=gnu99
+# no build host paths in the objects (__FILE__, debug info): the port
+# maps to /usr/src/ports/audiohd-apple, the rest of $(HOME) to /build
+CFLAGS+=	-ffile-prefix-map=$(HOME)=/build
+CFLAGS+=	-ffile-prefix-map=$(CURDIR)=/usr/src/ports/audiohd-apple
+CFLAGS+=	-Wa,--debug-prefix-map,$(HOME)=/build
+CFLAGS+=	-Wa,--debug-prefix-map,$(CURDIR)=/usr/src/ports/audiohd-apple
 CFLAGS+=	-mcmodel=kernel -mno-red-zone -ffreestanding -mno-mmx -mno-sse
 CFLAGS+=	-msave-args -fno-shrink-wrap
 CFLAGS+=	-mindirect-branch=thunk-extern -mindirect-branch-register
@@ -114,7 +120,8 @@ $(BUILD_DIR)/%.o: $(BUILD_DIR)/.patched
 	$(CC) $(CFLAGS) $(CPPFLAGS) $(CWARN) -c -o $@ $(DRV_DIR)/$*.c
 
 $(BUILD_DIR)/$(MODULE): $(OBJS:%=$(BUILD_DIR)/%)
-	$(LD) -r -dy -N drv/audio -o $@.tmp $(OBJS:%=$(BUILD_DIR)/%)
+	# relative -o: ld -r names its output in a FILE symbol (no build path)
+	cd $(@D) && $(LD) -r -dy -N drv/audio -o $(@F).tmp $(OBJS:%=$(BUILD_DIR)/%)
 	$(CTFCONVERT) -l $(COMPONENT_NAME) -o $@.tmp $@.tmp
 	mv $@.tmp $@
 	/usr/bin/digest -a sha256 $@
@@ -152,10 +159,14 @@ OSNET_VERSION=	0.5.11-2026.0.0.23395
 # converters and pins of Intel's Haswell..Kaby Lake HDMI codecs, in D0 (0008)
 # .9 MacBook Pro 14,3: Cirrus CS8409 bridge, MAX98706 amplifiers, CS42L83
 # headphones, 44.1 kHz/24 bit (0009; speakers play on the machine, final6)
-PKG_VERSION=	$(OSNET_VERSION).9
+# .10 speakers at -6 dB by default (0010; -24 dB was too quiet)
+PKG_VERSION=	$(OSNET_VERSION).11
 GATE_SHORT=	$(shell echo $(GATE_COMMIT) | cut -c1-10)
-REPO?=		$(HOME)/oi-repo
-PUBLISHER?=	oi-gnome
+REPO?=		$(HOME)/oi-local-repo
+# the publish gate (tools/oi-manifest-gate.sh): new version, no
+# build-host paths or names
+GATE?=		$(HOME)/src/oi-userland/tools/oi-manifest-gate
+PUBLISHER?=	oi-local
 PROTO=		$(BUILD_DIR)/proto
 
 publish: check
@@ -169,6 +180,7 @@ publish: check
 	    -D OSNET_VERSION=$(OSNET_VERSION) -D GATE_COMMIT=$(GATE_COMMIT) \
 	    -D GATE_SHORT=$(GATE_SHORT) $(COMPONENT_NAME).p5m > $(BUILD_DIR)/manifest
 	/usr/bin/pkglint $(BUILD_DIR)/manifest
+	$(GATE) $(REPO) $(BUILD_DIR)/manifest $(PROTO)
 	/usr/bin/pkgsend -s $(REPO) publish -d $(PROTO) \
 	    --fmri-in-manifest $(BUILD_DIR)/manifest
 

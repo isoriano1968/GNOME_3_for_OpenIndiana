@@ -33,7 +33,7 @@ include ../../../make-rules/shared-macros.mk
 
 COMPONENT_NAME=		pulseaudio
 COMPONENT_VERSION=	17.0
-COMPONENT_REVISION=	7
+COMPONENT_REVISION=	8
 COMPONENT_SUMMARY=	Sample Rate Converter for audio
 COMPONENT_SRC=		$(COMPONENT_NAME)-$(COMPONENT_VERSION)
 COMPONENT_ARCHIVE=	$(COMPONENT_SRC).tar.xz
@@ -56,6 +56,9 @@ CFLAGS += -Wno-error=int-conversion
 # COMPONENT_BUILD_ARGS += --verbose
 LDFLAGS += -lnsl -lsocket
 
+# Not run from the build tree: without this, meson compiles the build
+# directory into libpulsecommon (PA_BUILDDIR), a build host path.
+CONFIGURE_OPTIONS += -Drunning-from-build-tree=false
 
 CONFIGURE_OPTIONS.32 += -Davahi=disabled
 CONFIGURE_OPTIONS.32 += -Ddbus=disabled

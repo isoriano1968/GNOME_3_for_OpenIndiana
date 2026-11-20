@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # Showtime 48.1, GNOME's video player (GNOME 48 release; 49 and later need
@@ -27,6 +27,7 @@ include ../../../make-rules/shared-macros.mk
 
 COMPONENT_NAME=		showtime
 HUMAN_VERSION=		48.1
+COMPONENT_REVISION=	1
 COMPONENT_SUMMARY=	Showtime - GNOME video player
 COMPONENT_PROJECT_URL=	https://gitlab.gnome.org/GNOME/showtime
 COMPONENT_ARCHIVE_HASH=	\
@@ -57,7 +58,7 @@ PYTHON_SCRIPTS +=	usr/bin/showtime
 COMPONENT_POST_INSTALL_ACTION += \
 	$(RM) -r $(PROTO_DIR)/usr/lib/python$(PYTHON_VERSION)/site-packages/showtime/__pycache__ \
 	    $(PROTO_DIR)/usr/lib/python$(PYTHON_VERSION)/site-packages/showtime/logging/__pycache__; \
-	$(PYTHON) -m compileall -q $(PROTO_DIR)/usr/lib/python$(PYTHON_VERSION)/site-packages/showtime;
+	$(PYTHON) -m compileall -q -s $(PROTO_DIR) -p / $(PROTO_DIR)/usr/lib/python$(PYTHON_VERSION)/site-packages/showtime;
 
 # build dependency (blueprint UI files)
 REQUIRED_PACKAGES += developer/blueprint-compiler

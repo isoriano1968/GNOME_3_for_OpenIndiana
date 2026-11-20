@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  *
  * Copyright (c) 2016 Oleksandr Tymoshenko <gonzo@FreeBSD.org>
- * Copyright 2026 Ignacio Soriano
+ * Copyright 2026 isoriano1968
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions

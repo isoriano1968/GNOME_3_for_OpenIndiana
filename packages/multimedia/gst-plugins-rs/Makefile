@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # gst-plugins-rs 0.15.4 (the GStreamer 1.28 series of the Rust plugins),
@@ -29,6 +29,7 @@ include ../../../make-rules/shared-macros.mk
 
 COMPONENT_NAME=		gst-plugins-rs
 COMPONENT_VERSION=	0.15.4
+COMPONENT_REVISION=	1
 COMPONENT_SUMMARY=	GStreamer Rust plugins: gtk4paintablesink
 COMPONENT_PROJECT_URL=	https://gitlab.freedesktop.org/gstreamer/gst-plugins-rs
 COMPONENT_SRC=		$(COMPONENT_NAME)-$(COMPONENT_VERSION)
@@ -53,6 +54,14 @@ CONFIGURE_OPTIONS +=	-Dtests=disabled
 
 # cargo runs offline on the vendored crates (cargo-vendor.mk's config.toml)
 COMPONENT_BUILD_ENV +=	CARGO_NET_OFFLINE=true
+# no build paths in the plugin: RUST_PATH_MAP (make-rules) for the code;
+# cargo links with an absolute -o, which illumos ld names in a FILE symbol
+# (.symtab, .SUNW_ldynsym/.dynstr), so the plugin is linked without the
+# local symbol tables (-z noldynsym, stripped symbols).
+PLUGIN_RUSTFLAGS =	$(RUST_PATH_MAP) -C strip=symbols \
+			-C link-arg=-Wl,-z,noldynsym
+COMPONENT_BUILD_ENV +=	RUSTFLAGS="$(PLUGIN_RUSTFLAGS)"
+COMPONENT_INSTALL_ENV +=	RUSTFLAGS="$(PLUGIN_RUSTFLAGS)"
 
 # build dependencies
 REQUIRED_PACKAGES +=	developer/cargo-c

@@ -3,7 +3,7 @@
  *
  * Copyright (c) 2021-2023 Val Packett <val@packett.cool>
  * Copyright (c) 2023 Vladimir Kondratyev <wulf@FreeBSD.org>
- * Copyright 2026 Ignacio Soriano
+ * Copyright 2026 isoriano1968
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -70,10 +70,40 @@ int atopcase_debug = 0;
 /* Polling intervals: while reports come in, and when idle */
 int atopcase_busy_poll_ms = 8;
 int atopcase_idle_poll_ms = 20;
-/* 1 = never use the GPE, always poll */
-int atopcase_force_poll = 0;
+/*
+ * 1 = never use the GPE, always poll (the default since rev 4: on the
+ * MacBookPro14,3 an installed system gets the GPE, and a key release whose
+ * GPE is lost still left keys repeating; the polled live system never did).
+ * 0 = use the GPE when the topcase raises it while booting.
+ */
+int atopcase_force_poll = 1;
+/*
+ * Polled mode: read the topcase only while its GPE status is set (it has
+ * a packet for us), as Linux applespi reads only on the GPE.  Reading
+ * with nothing pending returns corrupt packets now and then (failed
+ * checksums), and a key release in one of them is lost: the key then
+ * repeats.  atopcase_gpe_stat[pending][result] counts every read
+ * (result 0 = a message, 1 = nothing, 2 = bad or error) so that the gate
+ * can be judged; atopcase_gpe_gate = 0 reads blindly as before.  A read
+ * at least every atopcase_gate_safety_ms keeps a lost status harmless.
+ */
+int atopcase_gpe_gate = 0;
+/*
+ * Chip select to the first clock.  FreeBSD's 10 us is too short for the
+ * MacBookPro14,3 topcase now and then: it is not ready, sends one 0x45
+ * byte first, and the packet arrives shifted by one byte with a failed
+ * checksum (4.4% of the reads; a key release in one of them is lost and
+ * the key repeats).  100 us: no failed checksum in 2856 reads.
+ */
+int atopcase_cs_delay_us = 100;
+int atopcase_gate_safety_ms = 250;
+uint64_t atopcase_gpe_stat[2][3];
+/* 1 = Ctrl + click on the trackpad is a right click (as on macOS) */
+int atopcase_ctrl_click = 1;
 /* Keyboard backlight at attach, percent (0 = off) */
 int atopcase_backlight = 0;
+/* 1 = swap the ISO keys left of 1 and right of left Shift (Apple ISO) */
+int atopcase_iso_swap = 0;
 
 atopcase_t *atopcase_state;
 
@@ -221,6 +251,28 @@ atopcase_gpe_handler(ACPI_HANDLE gpe_dev, UINT32 gpe, void *ctx)
 	return (0);
 }
 
+/* Trackpad mode from the settings node: switched by the worker */
+void
+atopcase_request_multitouch(atopcase_t *sc, boolean_t on)
+{
+	mutex_enter(&sc->as_lock);
+	sc->as_mt_want = on;
+	sc->as_mt_pending = B_TRUE;
+	cv_signal(&sc->as_cv);
+	mutex_exit(&sc->as_lock);
+}
+
+/* Keyboard backlight from the settings node: set by the worker */
+void
+atopcase_request_backlight(atopcase_t *sc, int percent)
+{
+	mutex_enter(&sc->as_lock);
+	sc->as_bl_level = percent;
+	sc->as_bl_pending = B_TRUE;
+	cv_signal(&sc->as_cv);
+	mutex_exit(&sc->as_lock);
+}
+
 void
 atopcase_request_leds(atopcase_t *sc, int leds)
 {
@@ -235,14 +287,16 @@ static void
 atopcase_worker(void *arg)
 {
 	atopcase_t *sc = arg;
-	boolean_t busy = B_FALSE, held = B_FALSE, gpe, led;
+	boolean_t busy = B_FALSE, held = B_FALSE, gpe, led, bl, mt, mton;
 	clock_t ticks;
 	uint8_t ledrep[2];
-	int leds, n, err;
+	int leds, level, n, err;
+	hrtime_t last_read = 0;
 
 	mutex_enter(&sc->as_lock);
 	while (!sc->as_stop) {
-		if (!sc->as_led_pending && !sc->as_gpe_pending) {
+		if (!sc->as_led_pending && !sc->as_gpe_pending &&
+		    !sc->as_bl_pending && !sc->as_mt_pending) {
 			/*
 			 * With the GPE: sleep until it fires (1 s safety
 			 * poll), but poll at the busy rate while a key is
@@ -264,7 +318,19 @@ atopcase_worker(void *arg)
 		sc->as_led_pending = B_FALSE;
 		gpe = sc->as_gpe_pending;
 		sc->as_gpe_pending = B_FALSE;
+		bl = sc->as_bl_pending;
+		level = sc->as_bl_level;
+		sc->as_bl_pending = B_FALSE;
+		mt = sc->as_mt_pending;
+		mton = sc->as_mt_want;
+		sc->as_mt_pending = B_FALSE;
 		mutex_exit(&sc->as_lock);
+
+		if (mt)
+			atopcase_tpad_set_mode(sc, mton);
+
+		if (bl)
+			(void) atopcase_set_backlight(sc, level);
 
 		if (led) {
 			ledrep[0] = ATOPCASE_KBD_LED_RID;
@@ -275,7 +341,26 @@ atopcase_worker(void *arg)
 
 		/* Read until the topcase has nothing more (bounded) */
 		for (n = 0; n < 16; n++) {
+			ACPI_EVENT_STATUS st = 0;
+			int pend = 1, res;
+			hrtime_t now;
+
+			if (sc->as_gpe_known && !sc->as_use_gpe &&
+			    AcpiGetGpeStatus(NULL, sc->as_gpe, &st) == AE_OK)
+				pend = (st & ACPI_EVENT_FLAG_STATUS_SET) != 0;
+			now = gethrtime();
+			if (!pend && atopcase_gpe_gate && sc->as_gpe_known &&
+			    !sc->as_use_gpe && (n > 0 || now - last_read <
+			    MSEC2NSEC(atopcase_gate_safety_ms))) {
+				err = EAGAIN;
+				break;
+			}
+			last_read = now;
 			err = atopcase_receive_packet(sc);
+			res = (err == 0) ? 0 : (err == EAGAIN) ? 1 : 2;
+			atopcase_gpe_stat[pend][res]++;
+			if (sc->as_gpe_known && !sc->as_use_gpe && pend)
+				(void) AcpiClearGpe(NULL, sc->as_gpe);
 			if (err == EAGAIN)
 				break;
 		}
@@ -359,7 +444,7 @@ atopcase_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
 	sc->as_dip = dip;
 	sc->as_instance = ddi_get_instance(dip);
 	sc->as_spi_hz = ATOPCASE_SPI_DEFAULT_HZ;
-	sc->as_cs_delay_us = 10;	/* FreeBSD's default */
+	sc->as_cs_delay_us = atopcase_cs_delay_us;
 	mutex_init(&sc->as_lock, NULL, MUTEX_DRIVER, NULL);
 	cv_init(&sc->as_cv, NULL, CV_DRIVER, NULL);
 	atopcase_kbd_init(sc);
@@ -388,9 +473,11 @@ atopcase_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
 	}
 
 	/* GPE, unless polling is forced; must be ready before SIEN(1) */
-	if (!atopcase_force_poll &&
-	    acpica_eval_int(sc->as_handle, "_GPE", &gpe) == AE_OK) {
+	if (acpica_eval_int(sc->as_handle, "_GPE", &gpe) == AE_OK) {
 		sc->as_gpe = (uint32_t)gpe;
+		sc->as_gpe_known = B_TRUE;
+	}
+	if (!atopcase_force_poll && sc->as_gpe_known) {
 		if (ddi_intr_add_softint(dip, &sc->as_softint,
 		    DDI_INTR_SOFTPRI_DEFAULT, atopcase_softint, (caddr_t)sc) ==
 		    DDI_SUCCESS)
@@ -447,6 +534,10 @@ atopcase_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
 
 	if (atopcase_backlight > 0)
 		(void) atopcase_set_backlight(sc, atopcase_backlight);
+	sc->as_bl_level = atopcase_backlight;
+
+	/* The trackpad's multitouch mode, before the worker starts */
+	atopcase_tpad_raw_mode(sc);
 
 	(void) ddi_prop_update_byte_array(DDI_DEV_T_NONE, dip,
 	    "keyboard-hid-descriptor", sc->as_kb.acc_rdesc,
@@ -479,6 +570,11 @@ atopcase_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
 		dev_err(dip, CE_WARN, "cannot create the mouse node");
 		sc->as_tpad.at_parsed = B_FALSE;
 	}
+
+	/* Settings (atopcasectl): /dev/atopcase/ctl */
+	if (ddi_create_minor_node(dip, "ctl", S_IFCHR, ATOPCASE_MINOR_CTL,
+	    DDI_PSEUDO, 0) != DDI_SUCCESS)
+		dev_err(dip, CE_WARN, "cannot create the settings node");
 
 	ddi_report_dev(dip);
 	return (DDI_SUCCESS);
