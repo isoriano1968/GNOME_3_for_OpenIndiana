@@ -10,11 +10,11 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # HiDPI defaults for Intel Macs with Retina panels (MacBook Pro 2012-2017,
-# iMac 5K): the Spleen 32x64 console font through a /boot/conf.d loader
+# iMac 5K): the Spleen 16x32 console font through a /boot/conf.d loader
 # snippet, and GNOME at scale 2 (also for GDM) through a GSettings schema
 # override.  Installed per model by the OI-Apple updater (models.conf), not
 # on normal-DPI Macs.

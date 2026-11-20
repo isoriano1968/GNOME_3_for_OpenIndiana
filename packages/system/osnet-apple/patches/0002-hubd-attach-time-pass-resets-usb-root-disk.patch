@@ -1,0 +1,48 @@
+From 8f7aaa49a3dc0ab50405db01767eb49cb3037906 Mon Sep 17 00:00:00 2001
+From: isoriano1968 <isoriano1968@users.noreply.github.com>
+Date: Wed, 11 Nov 2026 21:37:02 +0100
+Subject: [PATCH 2/3] XXXXX attach-time hub pass resets the USB root disk after
+ boot
+
+---
+ usr/src/uts/common/io/usb/usba/hubdi.c | 24 +++++++++++++++++++++++-
+ 1 file changed, 23 insertions(+), 1 deletion(-)
+
+diff --git a/usr/src/uts/common/io/usb/usba/hubdi.c b/usr/src/uts/common/io/usb/usba/hubdi.c
+index fcb98b81..f69c104e 100644
+--- a/usr/src/uts/common/io/usb/usba/hubdi.c
++++ b/usr/src/uts/common/io/usb/usba/hubdi.c
+@@ -3981,7 +3981,29 @@ hubd_hotplug_thread(void *arg)
+ 			/*
+ 			 * Now check what changed on the port
+ 			 */
+-			if ((change & PORT_CHANGE_CSC) || attach_flg) {
++			/*
++			 * The pass queued at attach time enumerates devices
++			 * that were connected before the hub attached.  It is
++			 * held back until the root file system is mounted and
++			 * the console is ready, and by then the device may
++			 * already have been enumerated through BUS_CONFIG_ONE
++			 * or the pre-root device scan, e.g. the USB disk that
++			 * holds the root pool.  Treating such a device as
++			 * possibly re-plugged would post a removal event and
++			 * reset the port under the mounted root.  Instead,
++			 * configure it in place: nodes that could not attach
++			 * before the console was ready, such as a keyboard
++			 * whose console plumbing is deferred, attach now.
++			 */
++			if (attach_flg && was_connected &&
++			    (status & PORT_STATUS_CCS) &&
++			    !(change & PORT_CHANGE_CSC)) {
++				child_dip = hubd->h_children_dips[port];
++
++				mutex_exit(HUBD_MUTEX(hubd));
++				(void) ndi_devi_online(child_dip, NDI_CONFIG);
++				mutex_enter(HUBD_MUTEX(hubd));
++			} else if ((change & PORT_CHANGE_CSC) || attach_flg) {
+ 				if ((status & PORT_STATUS_CCS) &&
+ 				    (!was_connected)) {
+ 					/* new device plugged in */
+-- 
+2.56.0
+

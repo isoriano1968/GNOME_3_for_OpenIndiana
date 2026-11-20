@@ -1,0 +1,104 @@
+#!/bin/sh
+#
+# This file and its contents are supplied under the terms of the
+# Common Development and Distribution License ("CDDL"), version 1.0.
+# You may only use this file in accordance with the terms of version
+# 1.0 of the CDDL.
+#
+# A full copy of the text of the CDDL should have accompanied this
+# source.  A copy of the CDDL is also available via the Internet at
+# http://www.illumos.org/license/CDDL.
+#
+# Copyright 2026 isoriano1968
+#
+# svc:/system/oi-apple-live:default (system/oi-apple-live)
+#
+# On the OI-Apple live media (/.livecd exists): turns on the live-only
+# pieces, as links in the writable /etc:
+#   /etc/X11/xorg.conf.d/10-oi-apple-live-fb.conf   X on the firmware fb
+#   /etc/oi-apple/live/oi-apple-install             shows the launcher
+#                                                   "Install OpenIndiana"
+# On a system installed from the media (the installer copies the live
+# system, links included, and removes /.livecd): removes those links, and
+# once (first boot) hands GDM's automatic login from the live user to the
+# user the installer made, or turns it off.  Report:
+# /var/log/oi-apple-firstboot.log.
+#
+# Both: for the first 3 minutes after boot, clears gdm from maintenance
+# (at most 3 times; seen once on the live stick, cause not yet known).
+#
+. /lib/svc/share/smf_include.sh
+
+FB_LINK=/etc/X11/xorg.conf.d/10-oi-apple-live-fb.conf
+FB_CONF=/usr/share/oi-apple/live/10-oi-apple-live-fb.conf
+LIVE_DIR=/etc/oi-apple/live
+DONE=/etc/oi-apple/.firstboot-done
+LOG=/var/log/oi-apple-firstboot.log
+GDM=svc:/application/graphical-login/gdm:default
+
+gdm_retry() {
+	(
+		n=0 t=0
+		while [ $t -lt 180 ] && [ $n -lt 3 ]; do
+			sleep 10; t=$((t + 10))
+			s=$(/usr/bin/svcs -H -o state $GDM 2>/dev/null)
+			if [ "$s" = maintenance ]; then
+				n=$((n + 1))
+				/usr/bin/logger -p daemon.warning -t oi-apple-live \
+				    "gdm in maintenance after ${t}s, clearing (try $n)"
+				/usr/sbin/svcadm clear $GDM
+			fi
+		done
+	) </dev/null >/dev/null 2>&1 &
+}
+
+live() {
+	/usr/bin/mkdir -p $LIVE_DIR /etc/X11/xorg.conf.d
+	/usr/bin/ln -sf /usr/bin/oi-apple-install $LIVE_DIR/oi-apple-install
+	/usr/bin/ln -sf $FB_CONF $FB_LINK
+}
+
+installed() {
+	/usr/bin/rm -f $FB_LINK $LIVE_DIR/oi-apple-install
+	/usr/bin/rmdir $LIVE_DIR 2>/dev/null
+	[ -f $DONE ] && return
+	exec 3>&1 4>&2 >> $LOG 2>&1
+	echo "== OI-Apple first boot, $(/usr/bin/date)"
+	# GDM: log in the user the installer created, or nobody (the live
+	# media log in their live user "jack").
+	C=/etc/gdm/custom.conf
+	if [ -f $C ] && /usr/bin/grep -q '^AutomaticLogin=jack$' $C; then
+		U=$(/usr/bin/nawk -F: '$3 >= 101 && $3 < 60000 &&
+		    $1 != "jack" { print $1; exit }' /etc/passwd)
+		if [ -n "$U" ]; then
+			/usr/bin/sed "s/^AutomaticLogin=.*/AutomaticLogin=$U/" \
+			    $C > $C.new
+			echo "GDM logs in $U automatically"
+		else
+			/usr/bin/sed 's/^AutomaticLoginEnable=.*/AutomaticLoginEnable=False/' \
+			    $C > $C.new
+			echo "no user found: GDM automatic login off"
+		fi
+		/usr/bin/mv $C.new $C && /usr/bin/chmod 0644 $C
+	fi
+	/usr/bin/uname -v
+	/usr/bin/pkg publisher 2>&1
+	/usr/sbin/zpool status -x 2>&1
+	/usr/bin/mkdir -p $(/usr/bin/dirname $DONE) && /usr/bin/touch $DONE
+	echo "== done"
+	exec 1>&3 2>&4
+}
+
+case "$1" in
+start)
+	if [ -f /.livecd ]; then live; else installed; fi
+	gdm_retry
+	;;
+stop)
+	;;
+*)
+	echo "usage: $0 start|stop"
+	exit $SMF_EXIT_ERR_CONFIG
+	;;
+esac
+exit $SMF_EXIT_OK

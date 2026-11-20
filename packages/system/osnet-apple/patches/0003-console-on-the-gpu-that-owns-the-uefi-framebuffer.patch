@@ -1,0 +1,198 @@
+From f87d547c96b148b9ffabd6a548b77f2f5b687522 Mon Sep 17 00:00:00 2001
+From: isoriano1968 <isoriano1968@users.noreply.github.com>
+Date: Wed, 11 Nov 2026 21:37:02 +0100
+Subject: [PATCH 3/3] XXXXX console uses the wrong GPU on UEFI systems with two
+ display devices
+
+---
+ usr/src/uts/i86pc/io/consplat.c            | 31 ++++++++++++-
+ usr/src/uts/i86pc/io/gfx_private/gfxp_fb.c |  9 +++-
+ usr/src/uts/i86pc/os/ddi_impl.c            | 52 ++++++++++++++++++++++
+ usr/src/uts/i86pc/sys/framebuffer.h        |  4 ++
+ 4 files changed, 94 insertions(+), 2 deletions(-)
+
+diff --git a/usr/src/uts/i86pc/io/consplat.c b/usr/src/uts/i86pc/io/consplat.c
+index 4dca5d61..9b29516c 100644
+--- a/usr/src/uts/i86pc/io/consplat.c
++++ b/usr/src/uts/i86pc/io/consplat.c
+@@ -245,6 +245,7 @@ struct find_fb_dev_param
+ {
+ 	dev_info_t *found_dip;	/* dip found for VGA console */
+ 	int vga_enable;		/* check PCI_BCNF_BCNTRL_VGA_ENABLE or not */
++	int match_boot_fb;	/* only accept the device with the boot fb */
+ };
+ 
+ /*
+@@ -284,7 +285,7 @@ find_fb_dev(dev_info_t *dip, void *param)
+ 
+ 		ddi_prop_free(dev_type);
+ 
+-		if (!p->vga_enable)
++		if (!p->vga_enable || p->match_boot_fb)
+ 			return (DDI_WALK_CONTINUE);
+ 
+ 		nodename = ddi_node_name(dip);
+@@ -321,6 +322,16 @@ find_fb_dev(dev_info_t *dip, void *param)
+ 
+ 	ddi_prop_free(dev_type);
+ 
++	if (p->match_boot_fb) {
++		if (plat_dev_owns_boot_fb(dip) != 1)
++			return (DDI_WALK_PRUNECHILD);
++		/* bind the node so that its path has unit addresses */
++		if (i_ddi_attach_node_hierarchy(dip) != DDI_SUCCESS)
++			return (DDI_WALK_PRUNECHILD);
++		p->found_dip = dip;
++		return (DDI_WALK_TERMINATE);
++	}
++
+ 	if ((pdip = ddi_get_parent(dip)) == NULL)
+ 		return (DDI_WALK_PRUNECHILD);
+ 
+@@ -380,9 +391,27 @@ plat_fbpath(void)
+ 	static char *fbpath = NULL;
+ 	static char fbpath_buf[MAXPATHLEN];
+ 
++	/*
++	 * If the boot loader set up a framebuffer, the console is the
++	 * display device that owns it.
++	 */
++	if (fb_info.paddr != 0) {
++		param.found_dip = NULL;
++		param.vga_enable = 0;
++		param.match_boot_fb = 1;
++		ddi_walk_devs(ddi_root_node(), find_fb_dev, &param);
++
++		if (param.found_dip != NULL) {
++			(void) ddi_pathname(param.found_dip, fbpath_buf);
++			fbpath = fbpath_buf;
++			return (fbpath);
++		}
++	}
++
+ 	/* first round search */
+ 	param.found_dip = NULL;
+ 	param.vga_enable = 1;
++	param.match_boot_fb = 0;
+ 	ddi_walk_devs(ddi_root_node(), find_fb_dev, &param);
+ 
+ 	if (param.found_dip != NULL) {
+diff --git a/usr/src/uts/i86pc/io/gfx_private/gfxp_fb.c b/usr/src/uts/i86pc/io/gfx_private/gfxp_fb.c
+index 0d2d1fe1..c6719197 100644
+--- a/usr/src/uts/i86pc/io/gfx_private/gfxp_fb.c
++++ b/usr/src/uts/i86pc/io/gfx_private/gfxp_fb.c
+@@ -27,6 +27,7 @@
+ #include <sys/vgasubr.h>
+ #include <sys/pci.h>
+ #include <sys/boot_console.h>
++#include <sys/framebuffer.h>
+ #include <sys/kd.h>
+ #include <sys/fbio.h>
+ #include <sys/gfx_private.h>
+@@ -88,7 +89,13 @@ gfxp_check_for_console(dev_info_t *devi, struct gfxp_fb_softc *softc,
+ 	 * a valid framebuffer and we can use this device as a console.
+ 	 */
+ 	if (fb_info.paddr != 0) {
+-		softc->flags |= GFXP_FLAG_CONSOLE;
++		/*
++		 * With more than one display device, only the one that owns
++		 * the boot framebuffer is the console.  If this cannot be
++		 * told for this device, keep the old behaviour.
++		 */
++		if (plat_dev_owns_boot_fb(devi) != 0)
++			softc->flags |= GFXP_FLAG_CONSOLE;
+ 		return;
+ 	}
+ 
+diff --git a/usr/src/uts/i86pc/os/ddi_impl.c b/usr/src/uts/i86pc/os/ddi_impl.c
+index a616266f..06b47beb 100644
+--- a/usr/src/uts/i86pc/os/ddi_impl.c
++++ b/usr/src/uts/i86pc/os/ddi_impl.c
+@@ -71,6 +71,8 @@
+ #include <sys/x86_archext.h>
+ #include <sys/avl.h>
+ #include <sys/font.h>
++#include <sys/pci.h>
++#include <sys/framebuffer.h>
+ 
+ /*
+  * DDI Boot Configuration
+@@ -3006,3 +3008,53 @@ i_ddi_paddr_to_pfn(paddr_t paddr)
+ 
+ 	return (pfn);
+ }
++
++/*
++ * Does this display device own the framebuffer the boot loader set up?
++ * Returns 1 if one of its assigned memory BARs contains the physical
++ * address of the boot framebuffer, 0 if it has memory BARs but none of
++ * them does, and -1 if that cannot be told (no boot framebuffer, or no
++ * "assigned-addresses" property, e.g. a non-PCI device).
++ *
++ * On UEFI systems with more than one GPU, all of them may have I/O
++ * enabled and no bridge above them may have VGA Enable set (e.g. the
++ * Mac Pro 2013 with two FirePro GPUs), so this is the only reliable way
++ * to tell which device the boot console is drawn on.
++ */
++int
++plat_dev_owns_boot_fb(dev_info_t *dip)
++{
++	pci_regspec_t *regs;
++	uint_t len, nregs, i;
++	int owner = 0, nmem = 0;
++
++	if (fb_info.paddr == 0)
++		return (-1);
++
++	if (ddi_prop_lookup_int_array(DDI_DEV_T_ANY, dip, DDI_PROP_DONTPASS,
++	    "assigned-addresses", (int **)&regs, &len) != DDI_SUCCESS)
++		return (-1);
++
++	nregs = len * sizeof (int) / sizeof (pci_regspec_t);
++	for (i = 0; i < nregs; i++) {
++		uint32_t space = regs[i].pci_phys_hi & PCI_ADDR_MASK;
++		uint64_t base, size;
++
++		if (space != PCI_ADDR_MEM32 && space != PCI_ADDR_MEM64)
++			continue;
++		nmem++;
++
++		base = ((uint64_t)regs[i].pci_phys_mid << 32) |
++		    regs[i].pci_phys_low;
++		size = ((uint64_t)regs[i].pci_size_hi << 32) |
++		    regs[i].pci_size_low;
++
++		if (fb_info.paddr >= base && fb_info.paddr - base < size) {
++			owner = 1;
++			break;
++		}
++	}
++
++	ddi_prop_free(regs);
++	return (nmem == 0 ? -1 : owner);
++}
+diff --git a/usr/src/uts/i86pc/sys/framebuffer.h b/usr/src/uts/i86pc/sys/framebuffer.h
+index 3736fb2d..7427abf5 100644
+--- a/usr/src/uts/i86pc/sys/framebuffer.h
++++ b/usr/src/uts/i86pc/sys/framebuffer.h
+@@ -26,6 +26,7 @@
+ extern "C" {
+ #endif
+ 
++#include <sys/dditypes.h>
+ #include <sys/types.h>
+ #include <sys/font.h>
+ #include <sys/rgb.h>
+@@ -82,6 +83,9 @@ typedef struct fb_info {
+ } fb_info_t;
+ 
+ extern fb_info_t fb_info;
++#if defined(_KERNEL)
++extern int plat_dev_owns_boot_fb(dev_info_t *);
++#endif
+ void boot_fb_cursor(boolean_t);
+ extern uint32_t boot_color_map(uint8_t);
+ 
+-- 
+2.56.0
+

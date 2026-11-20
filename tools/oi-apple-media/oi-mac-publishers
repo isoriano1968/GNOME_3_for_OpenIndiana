@@ -1,0 +1,58 @@
+#!/bin/ksh93
+#
+# This file and its contents are supplied under the terms of the
+# Common Development and Distribution License ("CDDL"), version 1.0.
+# You may only use this file in accordance with the terms of version
+# 1.0 of the CDDL.
+#
+# A full copy of the text of the CDDL should have accompanied this
+# source.  A copy of the CDDL is also available via the Internet at
+# http://www.illumos.org/license/CDDL.
+#
+# Copyright 2026 isoriano1968
+#
+# distro_const finalizer for the OI Mac media (oi-mac-gnome.xml), right
+# after im_pop: im_pop has set the post-install publishers (openindiana.org,
+# hipster-encumbered) and removed the build's localhost depots.  This puts
+# oi-local and amix back in front, sticky and without an origin, so the
+# installed system keeps our builds (pkg update does not replace them with
+# hipster's) and names no build host or home directory.  oi-apple-update
+# adds an origin later (the medium's p5p archives).  Then the live boot's
+# /etc/system.d/.self-assembly (apix_enable = 0 of macbookpro-2017).
+#
+# Args (as every DC finalizer): reader socket, pkg image area, tmp dir,
+# boot archive build area, media area.
+#
+if [ "$#" != "5" ] ; then
+	print -u2 "Usage: $0: Requires 5 args"
+	exit 1
+fi
+IMG=$2
+set -e
+PKG="/usr/bin/pkg -R $IMG"
+
+$PKG set-publisher --sticky --search-first oi-local
+$PKG set-publisher --sticky --search-after=oi-local amix
+$PKG set-publisher --sticky openindiana.org
+$PKG publisher
+# nothing may point at the build: no file:// or localhost origin
+if $PKG publisher -F tsv | grep -E 'file:|localhost|127\.0\.0\.1'; then
+	print -u2 "$0: build origin left in the image"
+	exit 1
+fi
+
+# /etc/system.d for the live boot: bootadm assembles the fragments into
+# .self-assembly (which the kernel reads), but the medium's boot archive is
+# made by distro_const without bootadm.  Same order as bootadm (sorted, no
+# dot files); the installer's bootadm update-archive makes its own.
+SD=$IMG/etc/system.d
+if [[ -d $SD ]]; then
+	rm -f $SD/.self-assembly
+	for f in $(cd $SD && ls | sort); do
+		[[ -f $SD/$f ]] && cat $SD/$f
+	done > $SD/.self-assembly.tmp
+	mv $SD/.self-assembly.tmp $SD/.self-assembly
+	chmod 0644 $SD/.self-assembly
+	grep -n apix_enable $SD/.self-assembly
+fi
+exit 0

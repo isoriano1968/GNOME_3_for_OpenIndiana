@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # userland-incorporation-apple: OpenIndiana's
@@ -23,7 +23,9 @@
 #
 # Pristine source: OI's own package (manifest) from the hipster repository.
 # The transform is made from what oi-local carries at build time
-# (gen-mog.sh), so it follows the merged repository.
+# (gen-mog.sh), so it follows the merged repository; with PINS, from an
+# image's version list instead (35449.3: pins-oi-mac-r1, the OI Mac r1
+# image).
 #
 #   gmake            fetch, transform -> build/manifest
 #   gmake publish    into $(REPO)
@@ -32,7 +34,8 @@
 COMPONENT_NAME=		userland-incorporation-apple
 FMRI=			consolidation/userland/userland-incorporation
 UL_VERSION=		0.5.11-2026.0.0.35449
-APPLE_REV=		2
+APPLE_REV=		3
+PINS?=			$(CURDIR)/pins-oi-mac-r1
 HIPSTER=		https://pkg.openindiana.org/hipster
 REPO?=			$(HOME)/oi-local-repo
 LINT_CACHE?=		$(HOME)/src/lint-cache-hipster
@@ -48,9 +51,9 @@ $(BUILD_DIR)/.fetched:
 	cp $(BUILD_DIR)/raw/*/*/manifest $(BUILD_DIR)/manifest.oi
 	touch $@
 
-$(BUILD_DIR)/apple.mog: $(BUILD_DIR)/.fetched gen-mog.sh
+$(BUILD_DIR)/apple.mog: $(BUILD_DIR)/.fetched gen-mog.sh $(PINS)
 	sh gen-mog.sh $(REPO) $(BUILD_DIR)/manifest.oi \
-	    $(UL_VERSION).$(APPLE_REV) > $@
+	    $(UL_VERSION).$(APPLE_REV) $(PINS) > $@
 
 $(BUILD_DIR)/manifest: $(BUILD_DIR)/apple.mog
 	/usr/bin/pkgmogrify $(BUILD_DIR)/manifest.oi $(BUILD_DIR)/apple.mog > $@

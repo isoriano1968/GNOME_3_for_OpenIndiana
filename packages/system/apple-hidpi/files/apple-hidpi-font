@@ -6,7 +6,8 @@
 # The loader reads /boot/conf.d twice (OI 2026.10).  In the second pass
 # loadfont finds a font of the same size already in its list and only marks
 # it for reload, dropping the manual choice, so the automatic font (14x28
-# at 1280x800) wins.  Setting screen-font after it selects 32x64 again (its
-# hook marks the font manual), in both passes.
-exec="loadfont /boot/fonts/spleen-32x64.fnt"
-screen-font="32x64"
+# at 1280x800) wins.  Setting screen-font after it selects 16x32 again (its
+# hook marks the font manual), in both passes.  16x32, as on the
+# MacBookPro14,3 (2880x1800: 180x56 characters).
+exec="loadfont /boot/fonts/spleen-16x32.fnt"
+screen-font="16x32"

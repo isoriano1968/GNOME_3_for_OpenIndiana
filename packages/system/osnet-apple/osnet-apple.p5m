@@ -1,0 +1,39 @@
+#
+# This file and its contents are supplied under the terms of the
+# Common Development and Distribution License ("CDDL"), version 1.0.
+# You may only use this file in accordance with the terms of version
+# 1.0 of the CDDL.
+#
+# A full copy of the text of the CDDL should have accompanied this
+# source.  A copy of the CDDL is also available via the Internet at
+# http://www.illumos.org/license/CDDL.
+#
+
+#
+# Copyright 2026 isoriano1968
+#
+
+# osnet-apple: pkgmogrify transform applied to each package the patched
+# nightly made (see the Makefile).  The packages keep their names, files,
+# drivers and licences; only the version (23395.$(APPLE_REV), set by the
+# nightly's PKGVERS_BRANCH), the dependencies and a few attributes change.
+
+# The nightly resolves dependencies on its own build (…23395.$(APPLE_REV)).
+# Only six of its packages are republished; every other osnet package stays
+# OI's 23395, so the dependencies point at that build (23395.$(APPLE_REV)
+# still satisfies them where it is one of ours).
+<transform depend fmri=.*-$(OSNET_BRANCH)\.$(APPLE_REV)(:.*)?$ -> \
+    edit fmri "-$(OSNET_BRANCH)\.$(APPLE_REV)(:.*)?$" "-$(OSNET_BRANCH)">
+
+# Tie each package to the osnet build it was made for: pkg update to a newer
+# build stops until osnet-apple is rebuilt for it, instead of going back to
+# the stock modules (a USB-root system would no longer boot).
+<transform set name=pkg.fmri -> emit depend type=incorporate \
+    fmri=consolidation/osnet/osnet-incorporation@$(OSNET_VERSION)>
+
+<transform set name=pkg.fmri -> emit set name=illumos-gate.info.git-remote \
+    value=https://github.com/illumos/illumos-gate.git>
+<transform set name=pkg.fmri -> emit set name=illumos-gate.info.git-rev \
+    value=$(GATE_COMMIT)>
+<transform set name=pkg.description -> edit value "$" \
+    " (OI-Apple: illumos-gate $(GATE_SHORT) with the osnet-apple patches)">

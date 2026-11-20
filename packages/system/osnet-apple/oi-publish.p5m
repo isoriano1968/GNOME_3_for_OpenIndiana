@@ -1,0 +1,63 @@
+#
+# This file and its contents are supplied under the terms of the
+# Common Development and Distribution License ("CDDL"), version 1.0.
+# You may only use this file in accordance with the terms of version
+# 1.0 of the CDDL.
+#
+# A full copy of the text of the CDDL should have accompanied this
+# source.  A copy of the CDDL is also available via the Internet at
+# http://www.illumos.org/license/CDDL.
+#
+
+#
+# Copyright 2026 isoriano1968
+#
+
+# The publish transforms OpenIndiana applies to its own osnet build
+# (oi-userland components/openindiana/illumos-gate/Makefile at
+# OI_USERLAND_REV, target publish.transforms), for the packages republished
+# here.  The overlay-file and ignored-package transforms are generated from
+# that component by the Makefile (build/oi-overlay.p5m); osnet-apple.p5m
+# comes after both.
+
+<transform set name=pkg.fmri -> emit set name=userland.info.git-remote \
+    value=https://github.com/OpenIndiana/oi-userland.git>
+<transform set name=pkg.fmri -> emit set name=userland.info.git-rev \
+    value=$(OI_USERLAND_REV)>
+<transform set name=pkg.fmri -> emit set name=userland.info.component \
+    value=openindiana/illumos-gate>
+<transform set name=pkg.fmri -> emit set name=illumos-gate.info.git-branch \
+    value=master>
+<transform set name=pkg.fmri -> emit set name=pkg.human-version \
+    value=$(GATE_SHORT)>
+
+# Man pages of the sun-solaris Perl module (conflicts between versions).
+<transform file path=usr/share/man/man3perl/.* -> drop>
+
+# MTA replacement.
+<transform depend type=require fmri=pkg:/service/network/smtp/sendmail@.* -> \
+    emit depend type=require fmri=pkg:/system/mta>
+<transform depend type=require fmri=pkg:/service/network/smtp/sendmail@.* -> drop>
+<transform depend type=require fmri=service/network/smtp/sendmail -> \
+    emit depend type=require fmri=pkg:/system/mta>
+<transform depend type=require fmri=service/network/smtp/sendmail -> drop>
+
+# Any version of agpgart.
+<transform depend type=require fmri=pkg:/driver/graphics/agpgart@.* -> \
+    emit depend type=require fmri=pkg:/driver/graphics/agpgart>
+<transform depend type=require fmri=pkg:/driver/graphics/agpgart@.* -> drop>
+
+# Loader branding (files from the overlay).
+<transform set name=pkg.fmri value=pkg://[^/]*/system/boot/loader@.* -> \
+    emit file path=boot/loader.conf group=sys mode=0644 owner=root preserve=true>
+<transform set name=pkg.fmri value=pkg://[^/]*/system/boot/loader@.* -> \
+    emit file path=boot/openindiana.png group=sys mode=0444 owner=root>
+<transform set name=pkg.fmri value=pkg://[^/]*/system/boot/loader@.* -> \
+    emit file path=boot/forth/brand-hipster.4th group=sys mode=0444 owner=root>
+<transform set name=pkg.fmri value=pkg://[^/]*/system/boot/loader@.* -> \
+    emit file path=boot/forth/logo-openindiana.4th group=sys mode=0444 owner=root>
+
+# Renamed Java packages; no GCC compat links.
+<transform depend fmri=runtime/java$ -> set fmri runtime/java/openjdk8>
+<transform depend fmri=runtime/java/runtime64$ -> set fmri runtime/java/openjdk8>
+<transform depend fmri=pkg:/system/library/gcc-.*-compat-links -> drop>

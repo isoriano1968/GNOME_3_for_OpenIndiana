@@ -1,0 +1,30 @@
+From: isoriano1968 <81116077+isoriano1968@users.noreply.github.com>
+Date: Fri, 20 Nov 2026 15:10:00 +0100
+Subject: [PATCH] boot: no build host paths in the loaders
+
+The loaders carry __FILE__ in panic and assert messages, so a build in a
+home directory puts that path (and the login name) into loader64.efi,
+cdboot and the other loaders.  Map the workspace to "illumos-gate" and the
+rest of $HOME to /build with -ffile-prefix-map (GCC 8+), as reproducible
+builds do.  Local to osnet-apple (OI Mac r1 clean rebuild); a candidate
+for illumos-gate.
+---
+ usr/src/boot/Makefile.inc | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/usr/src/boot/Makefile.inc b/usr/src/boot/Makefile.inc
+index e4fa4c8e..600fe500 100644
+--- a/usr/src/boot/Makefile.inc
++++ b/usr/src/boot/Makefile.inc
+@@ -54,6 +54,11 @@ CFLAGS +=	-_gcc=-mno-avx -_gcc=-mno-aes
+ CFLAGS +=	-_gcc=-Wall -_gcc=-Werror
+ CFLAGS +=	$(CCNOAUTOINLINE) $(CCNOREORDER) $(CSTD_GNU99)
+ CFLAGS +=	$(CSOURCEDEBUGFLAGS)
++# No build host path in the loaders (__FILE__ in panic and assert
++# messages, debug info): the workspace maps to illumos-gate, the rest of
++# $(HOME) to /build.
++CFLAGS +=	-_gcc=-ffile-prefix-map=$(HOME)=/build
++CFLAGS +=	-_gcc=-ffile-prefix-map=$(CODEMGR_WS)=illumos-gate
+ CCASFLAGS=	-Wa,--divide
+ ASFLAGS=	-Wa,--divide
+ ASFLAGS64=	-Wa,--divide

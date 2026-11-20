@@ -1,0 +1,252 @@
+#
+# This file and its contents are supplied under the terms of the
+# Common Development and Distribution License ("CDDL"), version 1.0.
+# You may only use this file in accordance with the terms of version
+# 1.0 of the CDDL.
+#
+# A full copy of the text of the CDDL should have accompanied this
+# source.  A copy of the CDDL is also available via the Internet at
+# http://www.illumos.org/license/CDDL.
+#
+
+#
+# Copyright 2026 isoriano1968
+#
+
+# osnet-apple: the OS packages of OpenIndiana's osnet build 23395 that carry
+# our Apple fixes, rebuilt as a whole from illumos-gate 586678ac1b (the
+# commit of that build) plus patches/, and republished under their own names
+# at version 23395.1 for the OI-Apple installer and updater
+# (notes/oi-apple-installer-eval.md, option a):
+#
+#   driver/usb                         0001 0002  hubd: root pool on USB
+#   system/kernel/platform             0003       console on the GPU that owns
+#                                                 the UEFI framebuffer (unix,
+#                                                 consconfig_dacf, gfx_private)
+#                                      0004       AP-start reports (unix)
+#                                      0005       boot_fb: fonts up to 32x64
+#   system/boot/loader                 0006       loadfont of a known size
+#   SUNWcs                             0007       installboot: ESP on 4Kn disks
+#   system/extended-system-utilities   0008       mkfs pcfs: FAT16 on 4Kn ESPs
+#   driver/network/bge                 0009-0011  BCM57766/57765 hardening
+#
+# Every package is the nightly's own package of the patched tree, never a
+# single file.  osnet-apple.p5m (a pkgmogrify transform) lowers their
+# dependencies on the other osnet packages to OI's 23395 and ties each one to
+# osnet-incorporation 23395 (incorporate): a newer osnet build then waits for
+# a rebuild here instead of silently putting the stock modules back.
+#
+# Pristine source: the GitHub snapshot of the commit (as ports/bge-57766).
+# OI does not build that tree as it is: oi-userland's
+# components/openindiana/illumos-gate adds its patches (useradd, passwd,
+# DEFAULT_MAXPID, TCP buffers, gettext, ...), build settings (Perl, Python,
+# boot banner), overlay files (loader branding, /etc/profile, ...) and
+# publish transforms.  They are taken from oi-userland at the commit OI's
+# 23395 packages name (userland.info.git-rev, OI_USERLAND_REV), from a local
+# oi-userland clone (OI_USERLAND), and applied first, then patches/.
+# The nightly runs with illumos.sh from the same tree plus osnet-apple.env.
+#
+# Run on OpenIndiana with GNU make (about 45 min at -j14; an LLVM-size build
+# must not run at the same time):
+#   gmake prep      download, verify, extract, patch (git repo for nightly)
+#   gmake build     nightly -> build/.../packages/i386/nightly-nd/repo.redist
+#   gmake publish   the eight packages above, transformed, into $(REPO)
+#   gmake compare   file lists against OI's own 23395 packages
+#   gmake lint      pkglint of the transformed manifests (hipster cache)
+#   gmake clean
+
+COMPONENT_NAME=		osnet-apple
+GATE_COMMIT=		586678ac1bcbd77644a6ec4dac7f79d676cfb4ec
+GATE_SHORT=		586678ac1b
+OSNET_VERSION=		0.5.11-2026.0.0.23395
+OSNET_BRANCH=		2026.0.0.23395
+# .1: first OI-Apple respin (r1)
+APPLE_REV=		2
+COMPONENT_SRC=		illumos-gate-$(GATE_COMMIT)
+COMPONENT_ARCHIVE=	$(COMPONENT_SRC).tar.gz
+COMPONENT_ARCHIVE_HASH=	\
+	sha256:ad278ac9dcb58e92e0a441a5a302c25692ca4c1ee435d7464b79858c04e40acf
+COMPONENT_ARCHIVE_URL=	\
+	https://github.com/illumos/illumos-gate/archive/$(GATE_COMMIT).tar.gz
+COMPONENT_LICENSE=	CDDL-1.0
+COMPONENT_LICENSE_FILE=	$(COMPONENT_NAME).license
+
+# oi-userland commit of OI's own 23395 build (its packages'
+# userland.info.git-rev); https://github.com/OpenIndiana/oi-userland
+OI_USERLAND_REV=	221d36b0d4eb91c42667184ce7f76b06806f84dd
+OI_USERLAND?=		$(HOME)/src/oi-userland
+OI_COMPONENT=		components/openindiana/illumos-gate
+
+PACKAGES=	driver/usb system/kernel/platform system/boot/loader SUNWcs \
+		system/extended-system-utilities driver/network/bge
+
+ARCHIVE_DIR?=		$(HOME)/src/oi-userland/archives
+BUILD_DIR=		$(CURDIR)/build
+SRC_DIR=		$(BUILD_DIR)/$(COMPONENT_SRC)
+OI_DIR=			$(BUILD_DIR)/oi
+NIGHTLY_REPO=		$(SRC_DIR)/packages/i386/nightly-nd/repo.redist
+REPO?=			$(HOME)/oi-local-repo
+# the oi-userland publish gate (tools/oi-manifest-gate.sh, installed by
+# tools/oi-sync.sh): new version, no build-host names
+GATE=			$(CURDIR)/../../../tools/oi-manifest-gate
+PUBLISHER=		oi-local
+LINT_CACHE?=		$(HOME)/src/lint-cache-hipster
+GTAR=			/usr/bin/gtar
+GPATCH=			/usr/bin/gpatch
+GIT=			/usr/bin/git
+
+all: build
+
+$(ARCHIVE_DIR)/$(COMPONENT_ARCHIVE):
+	mkdir -p $(ARCHIVE_DIR)
+	/usr/bin/curl -fL -o $@.part $(COMPONENT_ARCHIVE_URL)
+	mv $@.part $@
+
+$(BUILD_DIR)/.unpacked: $(ARCHIVE_DIR)/$(COMPONENT_ARCHIVE)
+	test "sha256:`/usr/bin/digest -a sha256 $<`" = \
+	    "$(COMPONENT_ARCHIVE_HASH)" || \
+	    { echo "$<: wrong sha256" >&2; exit 1; }
+	rm -rf $(SRC_DIR)
+	mkdir -p $(BUILD_DIR)
+	$(GTAR) -xzf $< -C $(BUILD_DIR)
+	touch $@
+
+# OI's recipe for the same build: its patches, overlay files, ignored
+# packages and the runtime/perl manifest, from oi-userland at OI_USERLAND_REV.
+$(BUILD_DIR)/.oi:
+	$(GIT) -C $(OI_USERLAND) cat-file -e $(OI_USERLAND_REV)^{commit}
+	rm -rf $(OI_DIR)
+	mkdir -p $(OI_DIR)
+	$(GIT) -C $(OI_USERLAND) archive $(OI_USERLAND_REV) \
+	    $(OI_COMPONENT) tools/runtime-perl.p5m | $(GTAR) -xf - -C $(OI_DIR)
+	ln -s $(OI_COMPONENT) $(OI_DIR)/component
+	touch $@
+
+# nightly takes the workspace from git (CODEMGR_WS, BUILDVERSION): the
+# pristine tree is one commit, each patch one more, so `git log` in the
+# build tree shows what the packages carry.
+# Always from a freshly extracted tree, so a changed patch never meets an
+# already patched one.
+# OI's patches go in as OI's Makefile applies them, which ignores gpatch's
+# status: at 586678ac the useradd.8 hunks of its 0002 fail, so OI's 23395
+# was built without them, and so is this one.  Our own patches must apply.
+$(BUILD_DIR)/.patched: $(BUILD_DIR)/.unpacked $(BUILD_DIR)/.oi \
+		$(wildcard patches/*.patch) \
+		$(COMPONENT_NAME).env
+	rm -rf $(SRC_DIR)
+	$(GTAR) -xzf $(ARCHIVE_DIR)/$(COMPONENT_ARCHIVE) -C $(BUILD_DIR)
+	cd $(SRC_DIR) && rm -rf .git && $(GIT) init -q && \
+	    $(GIT) -c user.name=osnet-apple -c user.email=osnet-apple@localhost \
+	    add -A -f . >/dev/null && \
+	    $(GIT) -c user.name=osnet-apple -c user.email=osnet-apple@localhost \
+	    commit -q -m "illumos-gate $(GATE_COMMIT) (pristine)"
+	for p in `ls $(OI_DIR)/component/patches/*.patch | LC_ALL=C sort` \
+	    patches/*.patch; do \
+		echo "== $$p"; \
+		case $$p in \
+		*/component/*) \
+			$(GPATCH) -d $(SRC_DIR) -p1 -N --no-backup-if-mismatch \
+			    --reject-file=- < $$p || \
+			    echo "== failed hunks dropped, as in OI's own build";; \
+		*) \
+			$(GPATCH) -d $(SRC_DIR) -p1 -N --no-backup-if-mismatch \
+			    < $$p || exit 1;; \
+		esac; \
+		(cd $(SRC_DIR) && $(GIT) add -A -f . && \
+		    $(GIT) -c user.name=osnet-apple \
+		    -c user.email=osnet-apple@localhost commit -q -m "`echo $$p | sed 's,.*/component/,oi-userland: ,'`") \
+		    || exit 1; \
+	done
+	cp $(SRC_DIR)/usr/src/tools/env/illumos.sh $(SRC_DIR)/illumos.sh
+	cat $(COMPONENT_NAME).env >> $(SRC_DIR)/illumos.sh
+	touch $@
+
+prep: $(BUILD_DIR)/.patched
+
+# NIGHTLY_ARGS=-i: incremental (no clobber) after a fix to a failed build.
+NIGHTLY_ARGS?=
+
+$(BUILD_DIR)/.built: $(BUILD_DIR)/.patched
+	cd $(SRC_DIR) && \
+	    OSNET_APPLE_BRANCH=$(OSNET_BRANCH).$(APPLE_REV) \
+	    OSNET_APPLE_VERSION="illumos-$(GATE_SHORT)-apple$(APPLE_REV)" \
+	    /opt/onbld/bin/nightly $(NIGHTLY_ARGS) ./illumos.sh; \
+	    tail -40 log/latest/nightly.log
+	test -d $(NIGHTLY_REPO)
+	for p in $(PACKAGES); do \
+		/usr/bin/pkgrepo list -s $(NIGHTLY_REPO) $$p >/dev/null || \
+		    { echo "nightly made no $$p" >&2; exit 1; }; \
+	done
+	touch $@
+
+build: $(BUILD_DIR)/.built
+
+# The nightly's packages, as they are, into a raw directory; each manifest
+# through osnet-apple.p5m; then republished with its own files.
+RAW=	$(BUILD_DIR)/raw
+MANIFESTS=	$(BUILD_DIR)/manifests
+OVERLAY=	$(BUILD_DIR)/overlay
+
+$(BUILD_DIR)/.transformed: $(BUILD_DIR)/.built $(COMPONENT_NAME).p5m oi-publish.p5m
+	rm -rf $(RAW) $(MANIFESTS) $(OVERLAY)
+	mkdir -p $(RAW) $(MANIFESTS)
+	cp -RP $(OI_DIR)/component/overlay $(OVERLAY)
+	cp $(OVERLAY)/boot/splashimage.xpm $(OVERLAY)/boot/solaris.xpm
+	( for i in `cd $(OVERLAY) && find . -type f | cut -c 3- | LC_ALL=C sort`; do \
+		echo "<transform file path=$$i -> set action.hash $$i >"; \
+		echo "<transform file path=$$i -> delete chash .* >"; \
+	  done; \
+	  sed 's,.*,<transform depend fmri=pkg:/&@.* -> drop>,' \
+	    $(OI_DIR)/component/packages.ignore.in ) > $(BUILD_DIR)/oi-overlay.p5m
+	/usr/bin/pkgrecv -s $(NIGHTLY_REPO) -d $(RAW) --raw -m latest $(PACKAGES)
+	for m in $(RAW)/*/*/manifest; do \
+		n=`echo $$m | sed 's,^$(RAW)/,,; s,/manifest$$,,; s,/,@,'`; \
+		/usr/bin/pkgmogrify -D OSNET_VERSION=$(OSNET_VERSION) \
+		    -D OSNET_BRANCH=$(OSNET_BRANCH) -D APPLE_REV=$(APPLE_REV) \
+		    -D GATE_COMMIT=$(GATE_COMMIT) -D GATE_SHORT=$(GATE_SHORT) \
+		    $$m oi-publish.p5m $(BUILD_DIR)/oi-overlay.p5m \
+		    $(COMPONENT_NAME).p5m | /usr/bin/sed '/^#/d; /^$$/d' \
+		    > $(MANIFESTS)/$$n.p5m || exit 1; \
+		ln -sf `dirname $$m` $(MANIFESTS)/$$n.dir; \
+	done
+	ls $(MANIFESTS)/*.p5m | wc -l | grep -qw `echo $(PACKAGES) | wc -w`
+	touch $@
+
+# Same paths and dependencies as OI's own 23395 packages (a difference means
+# the build or the transforms differ from OI's), apart from the incorporate
+# dependency osnet-apple.p5m adds.
+PATHS=	sed -n 's/.* path=\([^ ]*\).*/\1/p' | LC_ALL=C sort -u
+DEPS=	sed -n '/^depend /{/type=incorporate/d;s/:[0-9TZ]*\( \|$$\)/\1/g;p;}' | \
+	tr ' ' '\n' | sed -n 's/^fmri=//p' | LC_ALL=C sort -u
+compare: $(BUILD_DIR)/.transformed
+	for p in $(PACKAGES); do \
+		n=`echo $$p | sed 's,/,%2F,g'`; m=`ls $(MANIFESTS)/$$n@*.p5m`; \
+		stock=`sed -n 's,.*name=pkg.fmri value=pkg://$(PUBLISHER)/\(.*\)\.$(APPLE_REV):.*,\1,p' $$m`; \
+		/usr/bin/pkg contents -m -r pkg://openindiana.org/$$stock \
+		    > $(BUILD_DIR)/stock.p5m; \
+		echo "== $$p (against $$stock)"; \
+		cat $(BUILD_DIR)/stock.p5m | $(PATHS) > $(BUILD_DIR)/stock.paths; \
+		cat $$m | $(PATHS) > $(BUILD_DIR)/ours.paths; \
+		diff $(BUILD_DIR)/stock.paths $(BUILD_DIR)/ours.paths; \
+		cat $(BUILD_DIR)/stock.p5m | $(DEPS) > $(BUILD_DIR)/stock.deps; \
+		cat $$m | $(DEPS) > $(BUILD_DIR)/ours.deps; \
+		diff $(BUILD_DIR)/stock.deps $(BUILD_DIR)/ours.deps; \
+	done; true
+
+lint: $(BUILD_DIR)/.transformed
+	/usr/bin/pkglint -c $(LINT_CACHE) $(MANIFESTS)/*.p5m
+
+publish: $(BUILD_DIR)/.transformed
+	test -d $(REPO) || { echo "no repository $(REPO)" >&2; exit 1; }
+	for m in $(MANIFESTS)/*.p5m; do \
+		OI_GATE_SKIP='^usr/share/man/' $(GATE) $(REPO) $$m \
+		    $(OVERLAY) $${m%.p5m}.dir || exit 1; \
+		/usr/bin/pkgsend -s $(REPO) publish -d $(OVERLAY) -d $${m%.p5m}.dir \
+		    --fmri-in-manifest $$m || exit 1; \
+	done
+	/usr/bin/pkgrepo refresh -s $(REPO)
+
+clean:
+	rm -rf $(BUILD_DIR)
+
+.PHONY: all prep build compare lint publish clean

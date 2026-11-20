@@ -1,0 +1,7 @@
+* system/apple/macbookpro-2017: kernel settings for the MacBook Pro 2017
+* (MacBookPro14,1, 14,2, 14,3).
+*
+* The MacBookPro14,3 runs with the pcplusmp interrupt module, not apix (as
+* the working installation does since 2026-11-17).  Remove the package, or
+* this file, and run bootadm update-archive for the stock choice.
+set apix_enable = 0

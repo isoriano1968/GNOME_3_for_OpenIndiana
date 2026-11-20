@@ -1,0 +1,25 @@
+#
+# This file and its contents are supplied under the terms of the
+# Common Development and Distribution License ("CDDL"), version 1.0.
+# You may only use this file in accordance with the terms of version
+# 1.0 of the CDDL.
+#
+# A full copy of the text of the CDDL should have accompanied this
+# source.  A copy of the CDDL is also available via the Internet at
+# http://www.illumos.org/license/CDDL.
+#
+
+#
+# Copyright 2026 isoriano1968
+#
+
+set name=pkg.fmri value=pkg:/$(COMPONENT_FMRI)@$(COMPONENT_VERSION),$(BUILD_VERSION)
+set name=pkg.summary value="$(COMPONENT_SUMMARY)"
+set name=pkg.description \
+    value="Kernel settings for the MacBook Pro 2017 (MacBookPro14,1, 14,2, 14,3) as the /etc/system.d fragment apple-macbookpro-2017: the pcplusmp interrupt module instead of apix (set apix_enable = 0). Removing the package returns to the stock choice after bootadm update-archive."
+set name=info.classification value="org.opensolaris.category.2008:$(COMPONENT_CLASSIFICATION)"
+set name=org.opensolaris.consolidation value=$(CONSOLIDATION)
+license $(COMPONENT_LICENSE_FILE) license='$(COMPONENT_LICENSE)'
+file files/apple-macbookpro-2017 path=etc/system.d/apple-macbookpro-2017 \
+    mode=0444 reboot-needed=true
+depend type=require fmri=pkg:/SUNWcs

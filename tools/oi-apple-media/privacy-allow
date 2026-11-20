@@ -1,0 +1,5 @@
+# privacy-allow: accepted hits of privacy-scan.sh (extended regex on the
+# hit line "label: detail"), one per line, each with its reason above it.
+
+# OI's own sudo setting (system/security/sudo), no user in it.
+^sudo: etc/sudoers\.d/_illumos_nopty: Defaults !use_pty *$
