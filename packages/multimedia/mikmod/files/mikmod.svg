@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- mikmod.svg - application icon for the OpenIndiana mikmod package:
      tracker pattern rows with channel level meters.
-     Copyright 2026 Ignacio Soriano. SPDX-License-Identifier: MIT -->
+     Copyright 2026 isoriano1968. SPDX-License-Identifier: MIT -->
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">

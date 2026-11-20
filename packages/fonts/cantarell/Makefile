@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # Cantarell 0.301, GNOME's UI font (gnome-shell's default), as in Solaris

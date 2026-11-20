@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # Cheese 44.1, GNOME's webcam application (photos, videos, effects), and

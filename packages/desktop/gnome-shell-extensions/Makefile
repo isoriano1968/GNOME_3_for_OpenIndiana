@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # GNOME Shell Extensions 45.2, the extensions GNOME itself maintains for

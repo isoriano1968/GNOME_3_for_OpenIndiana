@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # Eye of GNOME (Image Viewer) 45.4, the bug-fix release of the 45.2 that

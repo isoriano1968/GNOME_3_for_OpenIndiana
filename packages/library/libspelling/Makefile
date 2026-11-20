@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # libspelling 0.4.11 (GNOME 47): spell checking for GTK 4 and GtkSourceView

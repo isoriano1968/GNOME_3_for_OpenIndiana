@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # GNOME Settings (gnome-control-center) 41.7, GTK 3 + libhandy, as in Solaris

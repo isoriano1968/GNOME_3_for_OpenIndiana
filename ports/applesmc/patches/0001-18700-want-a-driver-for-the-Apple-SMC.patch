@@ -77,7 +77,7 @@ index 00000000..7ecd6864
 +#
 +
 +#
-+# Copyright 2026 Ignacio Soriano
++# Copyright 2026 isoriano1968
 +#
 +
 +PROG=		smcstat
@@ -119,7 +119,7 @@ index 00000000..eb5e194f
 + */
 +
 +/*
-+ * Copyright 2026 Ignacio Soriano
++ * Copyright 2026 isoriano1968
 + */
 +
 +/*
@@ -524,7 +524,7 @@ index 00000000..e448d657
 +.\" http://www.illumos.org/license/CDDL.
 +.\"
 +.\"
-+.\" Copyright 2026 Ignacio Soriano
++.\" Copyright 2026 isoriano1968
 +.\"
 +.Dd November 13, 2026
 +.Dt APPLESMC 4D
@@ -655,7 +655,7 @@ index 00000000..0e7f12ed
 +.\" http://www.illumos.org/license/CDDL.
 +.\"
 +.\"
-+.\" Copyright 2026 Ignacio Soriano
++.\" Copyright 2026 isoriano1968
 +.\"
 +.Dd November 13, 2026
 +.Dt SMCSTAT 8
@@ -756,7 +756,7 @@ index 00000000..f40acab4
 +#
 +
 +#
-+# Copyright 2026 Ignacio Soriano
++# Copyright 2026 isoriano1968
 +#
 +
 +<include global_zone_only_component>
@@ -824,7 +824,7 @@ index 00000000..be7b336d
 + */
 +
 +/*
-+ * Copyright 2026 Ignacio Soriano
++ * Copyright 2026 isoriano1968
 + */
 +
 +#ifndef _SYS_APPLESMC_H
@@ -1004,7 +1004,7 @@ index 00000000..3ac934f5
 + */
 +
 +/*
-+ * Copyright 2026 Ignacio Soriano
++ * Copyright 2026 isoriano1968
 + */
 +
 +/*
@@ -1656,7 +1656,7 @@ index 00000000..f24e748d
 +# This file and its contents are supplied under the terms of the
 +# Common Development and Distribution License ("CDDL"), version 1.0.
 +#
-+# Copyright 2026 Ignacio Soriano
++# Copyright 2026 isoriano1968
 +#
 +name="applesmc" parent="pseudo" instance=0;
 +ddi-forceattach=1;

@@ -114,7 +114,7 @@ index 9a3eea35..df8902ec 100644
  
  /*
   * Copyright (c) 2018, Joyent, Inc.
-+ * Copyright 2026 Ignacio Soriano
++ * Copyright 2026 isoriano1968
   */
  
  /*
@@ -375,7 +375,7 @@ index db327ba4..250a2ae6 100644
  /*
   * Copyright 2008 Sun Microsystems, Inc.  All rights reserved.
   * Use is subject to license terms.
-+ * Copyright 2026 Ignacio Soriano
++ * Copyright 2026 isoriano1968
   */
  
  
@@ -881,7 +881,7 @@ index c552217a..cb619268 100644
  /*
   * Copyright 2008 Sun Microsystems, Inc.  All rights reserved.
   * Use is subject to license terms.
-+ * Copyright 2026 Ignacio Soriano
++ * Copyright 2026 isoriano1968
   */
  
  #ifndef _SYS_USB_USBVC_H
@@ -943,7 +943,7 @@ index 31a6a9fd..bf847ba9 100644
  /*
   * Copyright 2010 Sun Microsystems, Inc.  All rights reserved.
   * Use is subject to license terms.
-+ * Copyright 2026 Ignacio Soriano
++ * Copyright 2026 isoriano1968
   */
  
  #ifndef _SYS_USB_USBVC_VAR_H
@@ -989,7 +989,7 @@ index f675901c..21f4a701 100644
  /*
   * Copyright 2008 Sun Microsystems, Inc.  All rights reserved.
   * Use is subject to license terms.
-+ * Copyright 2026 Ignacio Soriano
++ * Copyright 2026 isoriano1968
   */
  
  #ifndef __LINUX_VIDEODEV2_H

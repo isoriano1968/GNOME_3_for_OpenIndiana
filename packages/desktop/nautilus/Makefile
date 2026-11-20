@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # Files (Nautilus) 47.6, GNOME 47 release on GTK 4 and libadwaita 1.6

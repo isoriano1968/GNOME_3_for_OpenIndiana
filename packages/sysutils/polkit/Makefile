@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # polkit 125 as in Solaris 11.4 (solaris-userland components/desktop/polkit

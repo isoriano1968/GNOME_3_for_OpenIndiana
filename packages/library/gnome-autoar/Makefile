@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # gnome-autoar 0.4.5 (archive helper library; gnome-shell 45 needs it), as in

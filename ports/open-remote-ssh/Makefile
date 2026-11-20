@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # open-remote-ssh: VSCodium's Remote - SSH extension (jeanp413), patched so

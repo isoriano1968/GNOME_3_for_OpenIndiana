@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # File Roller (Archive Manager) 44.7, GTK 4 and libadwaita, with libarchive

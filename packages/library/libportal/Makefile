@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # libportal 0.11.0 with the GTK 3 and GTK 4 backends (no Qt). Nautilus 47

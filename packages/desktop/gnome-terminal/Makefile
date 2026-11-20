@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # gnome-terminal 3.60.0: GTK3 + libhandy + vte 0.84, matching OpenIndiana's

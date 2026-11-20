@@ -1,5 +1,5 @@
 // rings.glsl - glslbench example shader (two passes, procedural noise).
-// Copyright 2026 Ignacio Soriano. SPDX-License-Identifier: MIT
+// Copyright 2026 isoriano1968. SPDX-License-Identifier: MIT
 //
 // Buffer pass: animated rings over value noise from iChannel0, blended with
 // the previous frame read from iChannel1 (the pass's own buffer).

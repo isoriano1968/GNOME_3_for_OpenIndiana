@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # GSound 1.0.3 (GObject wrapper for libcanberra; gnome-control-center), as in

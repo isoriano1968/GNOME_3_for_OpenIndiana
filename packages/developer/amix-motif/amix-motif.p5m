@@ -9,7 +9,7 @@
 # http://www.illumos.org/license/CDDL.
 #
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 #

@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # baobab (Disk Usage Analyzer) 47.0, GNOME 47 release on GTK 4 and

@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # GNOME Video Effects 0.6.0: the GStreamer effect descriptions (.effect

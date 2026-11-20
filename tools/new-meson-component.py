@@ -40,7 +40,7 @@ head = """#
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 """

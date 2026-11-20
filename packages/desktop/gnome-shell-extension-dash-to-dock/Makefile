@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # Dash to Dock v90 (extensions.gnome.org release 90, for GNOME Shell 45 and

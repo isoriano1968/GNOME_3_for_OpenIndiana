@@ -10,7 +10,7 @@
  */
 
 /*
- * Copyright 2026 Ignacio Soriano
+ * Copyright 2026 isoriano1968
  */
 
 #ifndef _SYS_APPLEGMUX_H

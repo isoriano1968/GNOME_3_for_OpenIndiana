@@ -5,7 +5,7 @@
 # You may only use this file in accordance with the terms of version
 # 1.0 of the CDDL.
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 # svc:/system/applesmc-fancurve: run applesmc-fancurve(8) in the
 # background; stopping the service (SIGTERM to its contract) gives the fans

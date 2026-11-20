@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 # Generated with gmake sample-manifest (tools/oi-pipeline.sh), then reduced
 # to the client library parts gnome-shell needs: libgdm, Gdm-1.0 GIR and

@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # geocode-glib 3.26.4 built against libsoup 3 (-Dsoup2=false): API

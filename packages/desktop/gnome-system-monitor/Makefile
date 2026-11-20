@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # gnome-system-monitor 42.0, the last GTK3 release (43+ need gtkmm-4.0,

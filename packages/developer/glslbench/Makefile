@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # glslbench: runs Shadertoy-style GLSL shaders locally (X11, GLX, OpenGL 3.3

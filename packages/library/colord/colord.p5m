@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 # Generated with gmake sample-manifest, then: /var/lib/colord owned by
 # daemon (colord's user; its install script chowns only as root), and

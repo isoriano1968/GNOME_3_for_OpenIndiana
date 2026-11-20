@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 # Takes effect once hald runs with HALD_RUNNER_PATH=/usr/lib/hal/oi (see
 # system/hal/probe-storage-gpt).

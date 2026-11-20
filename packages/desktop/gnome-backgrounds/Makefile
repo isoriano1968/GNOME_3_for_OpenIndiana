@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # GNOME's wallpapers, 47.0 (Solaris 11.4: 41.0 plus Solaris branding, which

@@ -1,7 +1,7 @@
 applegmux: src/applegmux.c, src/applegmux.h, files/gmuxctl.c,
 files/applegmux_link.c, files/applegmux_test.c, CDDL 1.0.
 
-  Copyright 2026 Ignacio Soriano
+  Copyright 2026 isoriano1968
 
   The contents of these files are subject to the terms of the Common
   Development and Distribution License, Version 1.0 only (the "License").

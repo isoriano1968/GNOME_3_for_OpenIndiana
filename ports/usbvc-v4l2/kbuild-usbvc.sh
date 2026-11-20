@@ -3,7 +3,7 @@
 # This file and its contents are supplied under the terms of the
 # Common Development and Distribution License ("CDDL"), version 1.0.
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 # Out-of-tree build of usbvc from an illumos-gate worktree with the gate's
 # amd64 kernel flags (as ports/bge-57766/Makefile), against the worktree's

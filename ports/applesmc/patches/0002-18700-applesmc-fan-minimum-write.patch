@@ -66,7 +66,7 @@ index 0000000..f2d2a55
 +#
 +
 +#
-+# Copyright 2026 Ignacio Soriano
++# Copyright 2026 isoriano1968
 +#
 +
 +PROG=		smcfan
@@ -125,7 +125,7 @@ index 0000000..901236b
 + source.  A copy of the CDDL is also available via the Internet at
 + http://www.illumos.org/license/CDDL.
 +
-+ Copyright 2026 Ignacio Soriano
++ Copyright 2026 isoriano1968
 +-->
 +
 +<service_bundle type="manifest" name="driver/sensor/applesmc:applesmc-fan">
@@ -240,7 +240,7 @@ index 0000000..a1a243c
 + */
 +
 +/*
-+ * Copyright 2026 Ignacio Soriano
++ * Copyright 2026 isoriano1968
 + */
 +
 +/*
@@ -592,7 +592,7 @@ index 0000000..812c8db
 +#
 +
 +#
-+# Copyright 2026 Ignacio Soriano
++# Copyright 2026 isoriano1968
 +#
 +
 +#
@@ -647,7 +647,7 @@ index e448d65..1702b85 100644
 +++ b/usr/src/man/man4d/applesmc.4d
 @@ -11,12 +11,12 @@
  .\"
- .\" Copyright 2026 Ignacio Soriano
+ .\" Copyright 2026 isoriano1968
  .\"
 -.Dd November 13, 2026
 +.Dd November 14, 2026
@@ -766,7 +766,7 @@ index 0000000..b0ecb08
 +.\" http://www.illumos.org/license/CDDL.
 +.\"
 +.\"
-+.\" Copyright 2026 Ignacio Soriano
++.\" Copyright 2026 isoriano1968
 +.\"
 +.Dd November 14, 2026
 +.Dt SMCFAN 8

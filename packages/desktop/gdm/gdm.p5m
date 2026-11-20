@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 # The gdm display manager; its client library is library/desktop/libgdm
 # (libgdm.p5m).  From gmake sample-manifest, with modes and preserve

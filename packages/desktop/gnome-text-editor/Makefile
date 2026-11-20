@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # GNOME Text Editor 47.4, GNOME's default editor since 42 (Solaris 11.4

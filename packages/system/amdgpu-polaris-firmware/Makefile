@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # The AMD microcode amdgpu loads for Polaris GPUs (Polaris 10/11/12 and

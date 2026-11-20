@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 # File list after Solaris 11.4's polkit.p5m (solaris-userland @9d7a655),
 # without gtk-doc and the examples.  The D-Bus policy file refreshes

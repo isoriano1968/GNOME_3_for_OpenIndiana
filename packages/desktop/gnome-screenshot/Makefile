@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # gnome-screenshot 41.0 as in Solaris 11.4 (solaris-userland

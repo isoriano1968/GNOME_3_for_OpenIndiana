@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # hal-ntfs: OpenIndiana's service/hal with the removable-media fixes of

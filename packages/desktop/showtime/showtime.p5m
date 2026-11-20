@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 # Generated with gmake sample-manifest (tools/oi-pipeline.sh); the
 # numbered patch backups (*.~1~) that meson's install_subdir copies are left

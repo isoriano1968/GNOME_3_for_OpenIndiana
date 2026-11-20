@@ -25,7 +25,7 @@ a = ap.parse_args()
 
 text = open(a.sample).read()
 text = text.replace("# Copyright 2026 <contributor>\n#\n",
-                    "# Copyright 2026 Ignacio Soriano\n#\n" +
+                    "# Copyright 2026 isoriano1968\n#\n" +
                     "".join("# " + l + "\n" if l else "#\n"
                             for l in a.note.splitlines()) +
                     ("#\n" if a.note else ""))

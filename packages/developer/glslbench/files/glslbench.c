@@ -1,7 +1,7 @@
 /*
  * glslbench - run Shadertoy-style GLSL shaders locally and measure them.
  *
- * Copyright 2026 Ignacio Soriano
+ * Copyright 2026 isoriano1968
  * SPDX-License-Identifier: MIT
  *
  * The window title shows the frame rate of the last second.

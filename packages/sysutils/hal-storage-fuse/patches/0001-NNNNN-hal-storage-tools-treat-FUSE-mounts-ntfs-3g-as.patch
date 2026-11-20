@@ -18,7 +18,7 @@ index 910cba8..3d2f6b5 100644
   * hal-storage-mount.c : Mount wrapper
   *
   * Copyright (C) 2006 David Zeuthen, <david@fubar.dk>
-+ * Copyright 2026 Ignacio Soriano
++ * Copyright 2026 isoriano1968
   *
   * This program is free software; you can redistribute it and/or modify
   * it under the terms of the GNU General Public License as published by
@@ -41,7 +41,7 @@ index 775e1ed..a40979a 100644
   * hal-storage-mount.c : Mount wrapper
   *
   * Copyright (C) 2006 David Zeuthen, <david@fubar.dk>
-+ * Copyright 2026 Ignacio Soriano
++ * Copyright 2026 isoriano1968
   *
   * This program is free software; you can redistribute it and/or modify
   * it under the terms of the GNU General Public License as published by
@@ -110,7 +110,7 @@ index 9fa7fae..580d386 100644
   * hal-storage-mount.c : Mount wrapper
   *
   * Copyright (C) 2006 David Zeuthen, <david@fubar.dk>
-+ * Copyright 2026 Ignacio Soriano
++ * Copyright 2026 isoriano1968
   *
   * This program is free software; you can redistribute it and/or modify
   * it under the terms of the GNU General Public License as published by

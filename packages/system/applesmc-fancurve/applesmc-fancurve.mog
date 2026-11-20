@@ -2,7 +2,7 @@
 # This file and its contents are supplied under the terms of the
 # Common Development and Distribution License ("CDDL"), version 1.0.
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 # applesmc-fancurve is a shell script: any SUNWcs and bash will do.
 # pkgdepend resolve pins both to the build machine's versions, which a

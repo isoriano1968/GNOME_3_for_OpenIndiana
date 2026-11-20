@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # colord-gtk 0.3.1 (GTK widgets for colord; gnome-control-center's Color
