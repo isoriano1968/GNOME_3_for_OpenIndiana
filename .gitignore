@@ -25,5 +25,7 @@ notes/macpro-2013/linux-*.txt
 notes/macpro-2013/dpm6/dpm6-boot-messages.txt
 
 # non-public files and directories carry .local in their name: never committed
+# private files (addresses, access details, correspondence): the name
+# carries ".local", and they are never published
 *.local
 *.local.*

@@ -14,7 +14,7 @@ device but no volumes for its partitions. USB drives formatted by Windows
 sticks with GPT, are affected. MBR (fdisk) and VTOC disks work.
 
 Seen on an iMac13,2 running OpenIndiana 2026.10 (illumos-08e59b676b) with
-a Seagate Expansion 4 TB USB 3 drive (scsa2usb, sd), GPT with two
+a 4 TB USB 3 drive (scsa2usb, sd), GPT with two
 partitions. `lshal` shows for the disk
 
     storage.partitioning_scheme = 'gpt'

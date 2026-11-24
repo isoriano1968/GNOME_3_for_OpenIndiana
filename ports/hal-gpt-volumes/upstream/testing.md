@@ -26,7 +26,7 @@ hald was started with HALD_RUNNER_PATH=/usr/lib/hal/oi (so the stock
 
 | What | Result |
 |---|---|
-| stock prober: Seagate Expansion USB 3, GPT (s0 Microsoft reserved, s1 NTFS) | `vtoc_slices = false`, no volumes (2026-11-09) |
+| stock prober: 4 TB USB 3 drive, GPT (s0 Microsoft reserved, s1 NTFS) | `vtoc_slices = false`, no volumes (2026-11-09) |
 | fdi policy merging `vtoc_slices=true` | merged, then reset by the next rescan; no volumes |
 | patched prober, `svcadm restart hal` | `vtoc_slices = true`; volumes s0..s15 added and probed (hald --verbose) |
 | s1 (NTFS) | probed; identified once a libfstyp module for ntfs-3g was installed (OI's ntfsprogs ships only a shell script, a separate OpenIndiana issue); then `volume.fstype = 'ntfs-3g'`, label read, rmvolmgr mounted it at /media/<label> |
