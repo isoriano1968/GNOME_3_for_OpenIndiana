@@ -10,7 +10,7 @@
 #
 
 #
-# Copyright 2026 Ignacio Soriano
+# Copyright 2026 isoriano1968
 #
 
 # mutter 45.7 as in Solaris 11.4 (solaris-userland components/gnome/mutter
@@ -26,6 +26,7 @@ include ../../../make-rules/shared-macros.mk
 
 COMPONENT_NAME=		mutter
 HUMAN_VERSION=		45.7
+COMPONENT_REVISION=	1
 COMPONENT_PROJECT_URL=	https://gitlab.gnome.org/GNOME/mutter
 COMPONENT_SUMMARY=	mutter - GNOME window manager and compositor
 COMPONENT_ARCHIVE_HASH=	\
