@@ -24,6 +24,12 @@
 BUILD_BITS=		64
 BUILD_STYLE=		configure
 
+# gcc 14 is not yet available on OpenIndiana SPARC: the release compiler
+# there is gcc 13 (x86 unchanged).
+ifeq ($(shell uname -p),sparc)
+GCC_VERSION=	13
+endif
+
 include ../../../make-rules/shared-macros.mk
 
 COMPONENT_NAME=		gnome-flashback
@@ -33,7 +39,7 @@ COMPONENT_ARCHIVE_HASH=	\
 	sha256:d04c434822022c9fa7e60874e5c8cd2060c8f3c0703c19f2b4032be254272afe
 COMPONENT_FMRI=		gnome/gnome-flashback
 # 1: /etc/pam.d/gnome-flashback for the screen lock
-COMPONENT_REVISION=	1
+COMPONENT_REVISION=	2
 COMPONENT_CLASSIFICATION=	Desktop (GNOME)/Sessions
 COMPONENT_LICENSE=	GPL-3.0-or-later
 COMPONENT_LICENSE_FILE=	$(COMPONENT_NAME).license
@@ -56,12 +62,18 @@ CONFIGURE_OPTIONS +=	--disable-static
 CONFIGURE_OPTIONS +=	--without-systemd
 CONFIGURE_OPTIONS +=	--disable-systemd-session
 CONFIGURE_OPTIONS +=	--without-compiz-session
+# Screen lock: illumos pam_unix cannot authenticate an unprivileged caller;
+# use OpenIndiana's setuid mate-screensaver PAM helper (patches/02).
+CONFIGURE_OPTIONS +=	--with-passwd-helper=$(USRLIBEXECDIR)/mate/mate-screensaver/mate-screensaver-pam-helper
 
 # the screen lock needs a PAM service file (files/gnome-flashback.pam)
 COMPONENT_POST_INSTALL_ACTION += \
 	$(MKDIR) $(PROTO_DIR)/etc/pam.d ; \
 	$(INSTALL) -m 0644 $(COMPONENT_DIR)/files/gnome-flashback.pam \
-	    $(PROTO_DIR)/etc/pam.d/gnome-flashback ;
+	    $(PROTO_DIR)/etc/pam.d/gnome-flashback ; \
+	$(INSTALL) -m 0444 \
+	    $(COMPONENT_DIR)/files/10_gnome-flashback-lock.gschema.override \
+	    $(PROTO_DIR)$(USRSHAREDIR)/glib-2.0/schemas/ ;
 # Auto-generated dependencies
 REQUIRED_PACKAGES += gnome/accessibility/at-spi2-core
 REQUIRED_PACKAGES += gnome/gnome-panel
@@ -87,3 +99,4 @@ REQUIRED_PACKAGES += x11/library/libxi
 REQUIRED_PACKAGES += x11/library/libxkbfile
 REQUIRED_PACKAGES += x11/library/libxrandr
 REQUIRED_PACKAGES += x11/library/libxxf86vm
+REQUIRED_PACKAGES += desktop/mate/mate-screensaver

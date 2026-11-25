@@ -30,6 +30,8 @@ license $(COMPONENT_LICENSE_FILE) license='$(COMPONENT_LICENSE)'
 depend type=require fmri=gnome/gnome-session
 depend type=require fmri=gnome/gnome-settings-daemon
 depend type=require fmri=gnome/window-manager/metacity
+# the setuid PAM helper the screen lock runs (patches/02)
+depend type=require fmri=desktop/mate/mate-screensaver
 
 file path=etc/pam.d/gnome-flashback mode=0644 preserve=true
 file path=etc/xdg/autostart/gnome-flashback-clipboard.desktop
@@ -49,6 +51,8 @@ file path=usr/share/applications/gnome-flashback.desktop
 file path=usr/share/desktop-directories/X-GNOME-Flashback-Settings-System.directory
 file path=usr/share/desktop-directories/X-GNOME-Flashback-Settings.directory
 file path=usr/share/glib-2.0/schemas/00_gnome-flashback.gschema.override
+file path=usr/share/glib-2.0/schemas/10_gnome-flashback-lock.gschema.override \
+    mode=0444
 file path=usr/share/glib-2.0/schemas/org.gnome.gnome-flashback.desktop.background.gschema.xml
 file path=usr/share/glib-2.0/schemas/org.gnome.gnome-flashback.desktop.enums.xml
 file path=usr/share/glib-2.0/schemas/org.gnome.gnome-flashback.desktop.gschema.xml

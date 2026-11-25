@@ -1,0 +1,7 @@
+# Interim, until the PAM-helper unlock (patches/02) is confirmed on the
+# hardware: GNOME Flashback's screen lock does not lock by default, so a
+# failing unlock cannot shut the user out (U45, 2026-11-25).  A user setting
+# (gsettings set org.gnome.desktop.screensaver lock-enabled true) still
+# enables it.  To be removed in the next revision once tested.
+[org.gnome.desktop.screensaver]
+lock-enabled=false

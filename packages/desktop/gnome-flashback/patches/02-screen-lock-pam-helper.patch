@@ -1,0 +1,290 @@
+Screen lock: authenticate through a setuid PAM helper when not root
+
+gnome-flashback runs pam_authenticate() in its own (unprivileged) process.
+Linux-PAM's pam_unix gets the shadow entry through the setuid unix_chkpwd;
+illumos' pam_unix_auth has no such helper and fails for every user, so the
+screen lock can never be unlocked (OpenIndiana, 2026-11-25).  OpenIndiana's
+mate-screensaver solves the same problem with mate-screensaver's setuid
+pam-helper (installed mode 4555).  This patch adds --with-passwd-helper=PATH;
+when built with it and not running as root, gf-auth runs that helper as
+"helper gnome-flashback USER" (PAM service gnome-flashback) and passes the
+PAM conversation through its pipe protocol to the lock dialog.
+
+Not upstream; an upstream issue for a passwd-helper option in
+gnome-flashback is to be filed (https://gitlab.gnome.org/GNOME/gnome-flashback).
+
+--- gnome-flashback-3.50.0.orig/configure.ac
++++ gnome-flashback-3.50.0/configure.ac
+@@ -396,6 +396,20 @@
+   AC_MSG_ERROR([PAM library not found])
+ ])
+ 
++dnl A setuid helper that runs the PAM conversation for the screen lock when
++dnl gnome-flashback cannot authenticate itself (pam_unix without a setuid
++dnl unix_chkpwd, e.g. on illumos).  Wire protocol of mate-screensaver's
++dnl pam-helper: "helper SERVICE USER", prompts and replies on stdin/stdout.
++AC_ARG_WITH([passwd-helper],
++            [AS_HELP_STRING([--with-passwd-helper=PATH],
++                            [authenticate through this setuid PAM helper])],
++            [], [with_passwd_helper=no])
++
++AS_IF([test "x$with_passwd_helper" != "xno"], [
++  AC_DEFINE_UNQUOTED([PASSWD_HELPER_PROGRAM], ["$with_passwd_helper"],
++                     [Full path of the setuid PAM helper])
++])
++
+ dnl **************************************************************************
+ dnl Required components from GNOME Settings Daemon
+ dnl **************************************************************************
+--- gnome-flashback-3.50.0.orig/gnome-flashback/libscreensaver/gf-auth.c
++++ gnome-flashback-3.50.0/gnome-flashback/libscreensaver/gf-auth.c
+@@ -19,8 +19,18 @@
+ #include "gf-auth.h"
+ 
+ #include <glib/gi18n.h>
++#include <glib/gstdio.h>
+ #include <security/pam_appl.h>
+ 
++#ifdef PASSWD_HELPER_PROGRAM
++#include <errno.h>
++#include <signal.h>
++#include <string.h>
++#include <sys/types.h>
++#include <sys/wait.h>
++#include <unistd.h>
++#endif
++
+ #include "gf-screensaver-enum-types.h"
+ 
+ typedef struct
+@@ -281,6 +291,215 @@
+            status, pam_strerror (NULL, status));
+ }
+ 
++#ifdef PASSWD_HELPER_PROGRAM
++/*
++ * Without privileges pam_unix cannot read the shadow file, and illumos has
++ * no setuid unix_chkpwd that Linux-PAM uses for this.  Run the PAM
++ * conversation through a setuid helper instead, as mate-screensaver does:
++ * "helper SERVICE USER"; it writes each PAM message as an int style
++ * (0 echo on, 1 echo off, 2 error, 3 info) and a size_t length + text,
++ * reads one size_t length + text reply per message, and exits 0 when the
++ * user authenticated.
++ */
++#define HELPER_MAXLEN 1024
++
++static gboolean
++helper_io (gboolean  do_read,
++           int       fd,
++           void     *buf,
++           size_t    count,
++           gboolean *eof)
++{
++  size_t done;
++
++  done = 0;
++  while (done < count)
++    {
++      ssize_t n;
++
++      if (do_read)
++        n = read (fd, (char *) buf + done, count - done);
++      else
++        n = write (fd, (char *) buf + done, count - done);
++
++      if (n < 0 && errno == EINTR)
++        continue;
++
++      if (n == 0 && do_read && done == 0 && eof != NULL)
++        *eof = TRUE;
++
++      if (n <= 0)
++        return FALSE;
++
++      done += n;
++    }
++
++  return TRUE;
++}
++
++static int
++pam_style_from_helper (int helper_style)
++{
++  switch (helper_style)
++    {
++      case 0:
++        return PAM_PROMPT_ECHO_ON;
++      case 1:
++        return PAM_PROMPT_ECHO_OFF;
++      case 2:
++        return PAM_ERROR_MSG;
++      default:
++        return PAM_TEXT_INFO;
++    }
++}
++
++static void
++verify_with_helper (GTask  *task,
++                    GfAuth *self)
++{
++  int to_helper[2];
++  int from_helper[2];
++  pid_t pid;
++  int status;
++  gboolean failed;
++
++  if (pipe (to_helper) < 0)
++    {
++      g_task_return_new_error (task, gf_auth_error_quark (), PAM_SYSTEM_ERR,
++                               "pipe: %s", g_strerror (errno));
++      return;
++    }
++
++  if (pipe (from_helper) < 0)
++    {
++      close (to_helper[0]);
++      close (to_helper[1]);
++      g_task_return_new_error (task, gf_auth_error_quark (), PAM_SYSTEM_ERR,
++                               "pipe: %s", g_strerror (errno));
++      return;
++    }
++
++  pid = fork ();
++
++  if (pid < 0)
++    {
++      close (to_helper[0]);
++      close (to_helper[1]);
++      close (from_helper[0]);
++      close (from_helper[1]);
++      g_task_return_new_error (task, gf_auth_error_quark (), PAM_SYSTEM_ERR,
++                               "fork: %s", g_strerror (errno));
++      return;
++    }
++
++  if (pid == 0)
++    {
++      dup2 (to_helper[0], STDIN_FILENO);
++      dup2 (from_helper[1], STDOUT_FILENO);
++      close (to_helper[0]);
++      close (to_helper[1]);
++      close (from_helper[0]);
++      close (from_helper[1]);
++
++      execl (PASSWD_HELPER_PROGRAM, PASSWD_HELPER_PROGRAM,
++             "gnome-flashback", self->username, (char *) NULL);
++      _exit (127);
++    }
++
++  close (to_helper[0]);
++  close (from_helper[1]);
++
++  failed = FALSE;
++  for (;;)
++    {
++      int helper_style;
++      size_t length;
++      char buf[HELPER_MAXLEN];
++      struct pam_message message;
++      const struct pam_message *messages[1];
++      struct pam_response *response;
++      const char *reply;
++      size_t reply_length;
++      gboolean eof;
++
++      eof = FALSE;
++      if (!helper_io (TRUE, from_helper[0], &helper_style,
++                      sizeof (helper_style), &eof))
++        {
++          failed = !eof;
++          break;
++        }
++
++      if (!helper_io (TRUE, from_helper[0], &length, sizeof (length), NULL) ||
++          length >= sizeof (buf) ||
++          !helper_io (TRUE, from_helper[0], buf, length, NULL))
++        {
++          failed = TRUE;
++          break;
++        }
++      buf[length] = '\0';
++
++      message.msg_style = pam_style_from_helper (helper_style);
++      message.msg = buf;
++      messages[0] = &message;
++      response = NULL;
++
++      if (conversation_cb (1, messages, &response, task) != PAM_SUCCESS)
++        {
++          failed = TRUE;
++          break;
++        }
++
++      reply = (response != NULL && response[0].resp != NULL) ?
++        response[0].resp : "";
++      reply_length = strlen (reply);
++
++      if (!helper_io (FALSE, to_helper[1], &reply_length,
++                      sizeof (reply_length), NULL) ||
++          !helper_io (FALSE, to_helper[1], (void *) reply, reply_length,
++                      NULL))
++        failed = TRUE;
++
++      if (response != NULL)
++        {
++          if (response[0].resp != NULL)
++            {
++              memset (response[0].resp, 0, strlen (response[0].resp));
++              free (response[0].resp);
++            }
++          free (response);
++        }
++
++      if (failed)
++        break;
++    }
++
++  close (to_helper[1]);
++  close (from_helper[0]);
++
++  if (failed)
++    kill (pid, SIGTERM);
++
++  while (waitpid (pid, &status, 0) < 0 && errno == EINTR)
++    ;
++
++  if (g_task_had_error (task))
++    return;
++
++  if (g_task_return_error_if_cancelled (task))
++    return;
++
++  if (failed || !WIFEXITED (status) || WEXITSTATUS (status) != 0)
++    {
++      g_task_return_new_error (task, gf_auth_error_quark (), PAM_AUTH_ERR,
++                               "%s", pam_strerror (NULL, PAM_AUTH_ERR));
++      return;
++    }
++
++  g_task_return_boolean (task, TRUE);
++}
++#endif
++
+ static void
+ verify_in_thread_cb (GTask        *task,
+                      gpointer      source_object,
+@@ -297,6 +516,14 @@
+ 
+   self = g_task_get_task_data (task);
+ 
++#ifdef PASSWD_HELPER_PROGRAM
++  if (geteuid () != 0 && g_access (PASSWD_HELPER_PROGRAM, X_OK) == 0)
++    {
++      verify_with_helper (task, self);
++      return;
++    }
++#endif
++
+   conv.conv = conversation_cb;
+   conv.appdata_ptr = task;
+ 
