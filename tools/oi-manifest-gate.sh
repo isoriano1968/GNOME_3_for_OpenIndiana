@@ -51,13 +51,14 @@ if ggrep -n -E "$pat" "$man" >/dev/null; then
 	bad=1
 fi
 # delivered files: "file SRC path=..." or "file NOHASH path=..." (source =
-# path, looked up in the proto dirs in order)
+# path, looked up in the proto dirs in order).  OI_GATE_SKIP matches the
+# delivered path, also where the source is a hash (republished stock files).
 nawk '$1 == "file" {
 	src = $2; p = ""
 	for (i = 2; i <= NF; i++) if ($i ~ /^path=/) p = substr($i, 6)
 	if (src == "NOHASH" || src ~ /=/) src = p
-	print src }' "$man" | sort -u | while read -r src; do
-	[ -n "${OI_GATE_SKIP:-}" ] && echo "$src" | ggrep -q -E "$OI_GATE_SKIP" &&
+	print src, p }' "$man" | sort -u | while read -r src path; do
+	[ -n "${OI_GATE_SKIP:-}" ] && echo "$path" | ggrep -q -E "$OI_GATE_SKIP" &&
 	    continue
 	for d in "$@"; do
 		[ -f "$d/$src" ] || continue
