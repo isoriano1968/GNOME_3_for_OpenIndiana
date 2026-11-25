@@ -47,6 +47,16 @@ GMP_ARCHIVE_HASH= sha256:ac28211a7cfb609bae2e2c8d6058d66c8fe96434f740cf6fe2e47b0
 
 include $(WS_MAKE_RULES)/gcc-component.mk
 
+# Neutral build paths (make-rules gcc_PATH_MAP) for what gcc installs:
+# the bootstrap stages 2/3 (BOOT_CFLAGS) and the target libraries
+# (libstdc++, libgcc, libgfortran, libgo, ...: *_FOR_TARGET).  The recipe's
+# own CFLAGS only reach stage 1, which is not installed.  gcc's defaults
+# are "-g -O2".
+COMPONENT_BUILD_ARGS += 'BOOT_CFLAGS=-g -O2 $(gcc_PATH_MAP)'
+COMPONENT_BUILD_ARGS += 'CFLAGS_FOR_TARGET=-g -O2 $(gcc_PATH_MAP)'
+COMPONENT_BUILD_ARGS += 'CXXFLAGS_FOR_TARGET=-g -O2 $(gcc_PATH_MAP)'
+COMPONENT_BUILD_ARGS += 'GOCFLAGS_FOR_TARGET=-g -O2 $(gcc_PATH_MAP)'
+
 ifeq ($(COMPONENT_BOOTSTRAP),yes)
 CC=/usr/gcc/13/bin/gcc
 CXX=/usr/gcc/13/bin/g++
@@ -67,6 +77,12 @@ PKG_VARS += GCC_MAJOR
 PKG_MACROS +=   GCC_MAJOR_VERSION=$(GCC_MAJOR)
 PKG_MACROS +=   GCC_VERSION=$(GCC_VERSION)
 PKG_MACROS +=   GCC_BASEDIR=usr/gcc/$(GCC_MAJOR)
+# The 32-bit multilib directory of libstdc++'s target headers: "32" on x86
+# (amd64 with a 32-bit multilib), "sparcv8plus" on SPARC (sparcv9 with a
+# v8plus multilib).
+GCC_MULTILIB32.i386 =	32
+GCC_MULTILIB32.sparc =	sparcv8plus
+PKG_MACROS +=   GCC_MULTILIB32=$(GCC_MULTILIB32.$(MACH))
 
 # Workaround platform definition inconsistency
 PARCH.i386= x86_64-pc
