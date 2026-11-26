@@ -20,7 +20,7 @@ include ../../../make-rules/shared-macros.mk
 
 COMPONENT_NAME=		xvr-300-config
 COMPONENT_VERSION=	1.0
-COMPONENT_REVISION=	3
+COMPONENT_REVISION=	4
 COMPONENT_SUMMARY=	Xorg and MATE settings for the Sun XVR-300
 COMPONENT_FMRI=		x11/server/xorg/config/xvr-300
 COMPONENT_CLASSIFICATION=	System/X11
@@ -49,6 +49,7 @@ build:: $(BUILD_DIR)/.prep
 install: $(BUILD_DIR)/.installed
 $(BUILD_DIR)/.installed: $(BUILD_DIR)/.prep $(wildcard files/*)
 	$(MKDIR) -p $(XORG_CONF_D) $(DCONF_D)
+	$(CP) files/40-radeon-kms.conf $(XORG_CONF_D)/
 	$(CP) files/60-xvr-300-keyboard.conf $(XORG_CONF_D)/
 	$(CP) files/50-xvr-300 $(DCONF_D)/
 	$(TOUCH) $@
