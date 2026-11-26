@@ -30,7 +30,7 @@ COMPONENT_BOOTSTRAP ?= yes
 endif
 
 COMPONENT_VERSION= 14.3.0
-COMPONENT_REVISION= 4
+COMPONENT_REVISION= 5
 COMPONENT_SRC= gcc-releases-gcc-$(COMPONENT_VERSION)
 COMPONENT_ARCHIVE= $(COMPONENT_NAME)-$(COMPONENT_VERSION).tar.gz
 COMPONENT_ARCHIVE_URL= https://github.com/gcc-mirror/gcc/archive/releases/$(COMPONENT_ARCHIVE)
@@ -57,11 +57,19 @@ COMPONENT_BUILD_ARGS += 'CFLAGS_FOR_TARGET=-g -O2 $(gcc_PATH_MAP)'
 COMPONENT_BUILD_ARGS += 'CXXFLAGS_FOR_TARGET=-g -O2 $(gcc_PATH_MAP)'
 COMPONENT_BUILD_ARGS += 'GOCFLAGS_FOR_TARGET=-g -O2 $(gcc_PATH_MAP)'
 
+# gcc records the configure command line ("gcc -v", configargs.h) and the
+# source paths it was built from (plugin headers, gtype.state, Go export
+# data and line tables, which the path maps above do not cover).  Run
+# configure through a relative path from the build directory, as Debian
+# does, so all of these are relative to the build tree.
+CONFIGURE_SCRIPT =	../../$(COMPONENT_SRC)/configure
+
 ifeq ($(COMPONENT_BOOTSTRAP),yes)
 CC=/usr/gcc/13/bin/gcc
 CXX=/usr/gcc/13/bin/g++
-# Use gcc's default flags
+# Use gcc's default flags (host FFLAGS are unused, and configure records them)
 CFLAGS=
+F77FLAGS=
 CPPFLAGS=
 CXXFLAGS=
 else
