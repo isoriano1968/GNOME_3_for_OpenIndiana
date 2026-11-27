@@ -5,7 +5,9 @@ Meson's host_machine.system() is "sunos" on illumos and Solaris
 the check for "solaris" rejects the option everywhere it is meant for, and
 at_console policies can never match there. Accept "sunos" as well.
 
-Not yet submitted upstream (https://gitlab.freedesktop.org/dbus/dbus).
+Backport of upstream 14917abf
+(https://gitlab.freedesktop.org/dbus/dbus/-/commit/14917abf), which is not in
+the 1.16.x branch; drop it with the move to dbus 1.17/1.18.
 
 --- dbus-1.16.2/meson.build
 +++ dbus-1.16.2/meson.build

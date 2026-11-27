@@ -37,7 +37,7 @@ include ../../../make-rules/shared-macros.mk
 
 COMPONENT_NAME= dbus
 COMPONENT_VERSION= 1.16.2
-COMPONENT_REVISION= 2
+COMPONENT_REVISION= 3
 COMPONENT_SUMMARY= Simple IPC library based on messages
 COMPONENT_PROJECT_URL= https://dbus.freedesktop.org
 COMPONENT_SRC= $(COMPONENT_NAME)-$(COMPONENT_VERSION)
@@ -72,15 +72,13 @@ CONFIGURE_OPTIONS += -Depoll=disabled
 CONFIGURE_OPTIONS += -Dinotify=disabled
 CONFIGURE_OPTIONS += -Dc_link_args=-lsocket
 
-# SPARC (OpenIndiana project; the x86 build is unchanged by this block):
-# the console owner check that dbus has for Solaris. Without it a policy's
-# at_console="true" is never true, so the console user may not mount
-# removable media through HAL (hal.conf) or use the other at_console
-# rules. /dev/vt/console_user follows the console's owner (logindevperm),
-# as Solaris' own dbus uses it.
-ifeq ($(MACH),sparc)
+# The console owner check that dbus has for Solaris and illumos. Without it
+# a policy's at_console="true" is never true, so the console user may not
+# mount removable media through HAL (hal.conf) or use the other at_console
+# rules. /dev/vt/console_user follows the console's owner (logindevperm) on
+# x86 and SPARC alike, as Solaris' own dbus uses it; upstream enables it by
+# default on Solaris and illumos since 095c199e (dbus 1.17).
 CONFIGURE_OPTIONS += -Dsolaris_console_owner_file=/dev/vt/console_user
-endif
 
 # We do not need to build these for 32-bit.  They are either overwritten by the
 # 64-bit build, or unused.
