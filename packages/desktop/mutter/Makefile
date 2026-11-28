@@ -31,7 +31,17 @@ endif
 
 COMPONENT_NAME=		mutter
 HUMAN_VERSION=		45.7
-COMPONENT_REVISION=	1
+# 2: patches 15 (underscan atom) and 16 (cursor names, the DnD BadCursor
+# abort)
+COMPONENT_REVISION=	2
+ifeq ($(MACH),sparc)
+# SPARC only: the first SPARC build (2026-11-24) had the build host's home
+# path in its files; the clean rebuild with neutral paths is the next
+# revision (x86 is unchanged); 3: patch 15 (underscan atom on LP64
+# big-endian, the RANDR BadValue abort); 4: patch 16 (cursor names, the
+# DnD BadCursor abort)
+COMPONENT_REVISION=	4
+endif
 COMPONENT_PROJECT_URL=	https://gitlab.gnome.org/GNOME/mutter
 COMPONENT_SUMMARY=	mutter - GNOME window manager and compositor
 COMPONENT_ARCHIVE_HASH=	\
