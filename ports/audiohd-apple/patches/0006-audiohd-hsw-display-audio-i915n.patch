@@ -1,0 +1,230 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: isoriano1968 <81116077+isoriano1968@users.noreply.github.com>
+Date: Sun, 15 Nov 2026 14:00:00 +0100
+Subject: [PATCH] NNNNN audiohd: Haswell/Broadwell display audio powered and
+ clocked by i915n
+
+The display HD audio controller of Haswell and Broadwell (8086:0a0c,
+0c0c, 0d0c, 160c) is part of the GPU: it and its HDMI/DisplayPort codec
+are powered by the display power well, and its 24 MHz link clock is
+derived from the display's CDCLK through the extended mode registers EM4
+and EM5 (BCLK = CDCLK * M / N). Without the power the codec answers its
+vendor ID and then times out on every verb: about 70 "timeout when get
+response from codec" warnings at each boot on an iMac14,1 and no HDMI
+audio.
+
+With i915n(4D) installed, audiohd attaches i915n's instances first,
+takes the display audio power from i915n's audio component
+(i915n_audio_power_get, found with ddi_modsym(9F) in drv/i915n), holds
+it while the controller is attached, and programs M/N from
+i915n_audio_cdclk_khz() before every controller reset (attach and
+resume), M/N in lowest terms. Without i915n, or with another driver
+bound to the GPU, nothing changes.
+---
+diff --git a/usr/src/uts/common/io/audio/drv/audiohd/audiohd.c b/usr/src/uts/common/io/audio/drv/audiohd/audiohd.c
+index 65b6ebf..38d0e95 100644
+--- a/usr/src/uts/common/io/audio/drv/audiohd/audiohd.c
++++ b/usr/src/uts/common/io/audio/drv/audiohd/audiohd.c
+@@ -28,6 +28,7 @@
+ #include <sys/note.h>
+ #include <sys/beep.h>
+ #include <sys/pci.h>
++#include <sys/modctl.h>
+ #include "audiohd.h"
+ 
+ #define	DRVNAME			"audiohd"
+@@ -76,6 +77,9 @@ static void audiohd_get_channels(audiohd_state_t *);
+ static void audiohd_init_path(audiohd_state_t *);
+ static void audiohd_del_controls(audiohd_state_t *);
+ static void audiohd_destroy(audiohd_state_t *);
++static void audiohd_i915n_hold(audiohd_state_t *, dev_info_t *);
++static void audiohd_i915n_release(audiohd_state_t *);
++static void audiohd_hsw_set_bclk(audiohd_state_t *);
+ static void audiohd_beep_on(void *);
+ static void audiohd_beep_off(void *);
+ static void audiohd_beep_freq(void *, int);
+@@ -331,6 +335,9 @@ audiohd_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
+ 	statep = kmem_zalloc(sizeof (*statep), KM_SLEEP);
+ 	ddi_set_driver_private(dip, statep);
+ 
++	/* A Haswell/Broadwell display controller needs the display's power */
++	audiohd_i915n_hold(statep, dip);
++
+ 	mutex_init(&statep->hda_mutex, NULL, MUTEX_DRIVER, 0);
+ 	mutex_enter(&statep->hda_mutex);
+ 
+@@ -346,6 +353,7 @@ audiohd_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
+ 		    "couldn't init pci regs");
+ 		goto error;
+ 	}
++	audiohd_hsw_set_bclk(statep);
+ 
+ 	audiohd_set_chipset_info(statep);
+ 
+@@ -544,10 +552,124 @@ audiohd_destroy(audiohd_state_t *statep)
+ 	audiohd_fini_pci(statep);
+ 	mutex_exit(&statep->hda_mutex);
+ 	mutex_destroy(&statep->hda_mutex);
++	audiohd_i915n_release(statep);
+ 	if (statep->adev)
+ 		audio_dev_free(statep->adev);
+ 	kmem_free(statep, sizeof (*statep));
+ }
++
++/*
++ * The display HD audio controller of Haswell and Broadwell (8086:0a0c,
++ * 0c0c, 0d0c and 160c) is part of the GPU: it and its HDMI/DisplayPort
++ * codec are powered by the display power well, and its link clock comes
++ * from the display's CDCLK. Without that power the codec times out on
++ * every verb. i915n(4D) provides both through its audio component
++ * (i915n_audio_power_get and _put, i915n_audio_cdclk_khz). Its instances
++ * are attached first, so that its display is up; the power is held while
++ * the controller is attached. Without i915n, or with another driver bound
++ * to the GPU, nothing changes.
++ */
++static boolean_t
++audiohd_is_hsw_display(dev_info_t *dip)
++{
++	int	vid, did;
++
++	vid = ddi_prop_get_int(DDI_DEV_T_ANY, dip, DDI_PROP_DONTPASS,
++	    "vendor-id", 0);
++	did = ddi_prop_get_int(DDI_DEV_T_ANY, dip, DDI_PROP_DONTPASS,
++	    "device-id", 0);
++	if (vid != AUDIOHD_VID_INTEL)
++		return (B_FALSE);
++	switch (did) {
++	case 0x0a0c:
++	case 0x0c0c:
++	case 0x0d0c:
++	case 0x160c:
++		return (B_TRUE);
++	default:
++		return (B_FALSE);
++	}
++}
++
++static void
++audiohd_i915n_hold(audiohd_state_t *statep, dev_info_t *dip)
++{
++	int		(*get)(unsigned long *);
++	ddi_modhandle_t	mod;
++	major_t		major;
++	int		err;
++
++	if (!audiohd_is_hsw_display(dip))
++		return;
++	major = ddi_name_to_major("i915n");
++	if (major == DDI_MAJOR_T_NONE)
++		return;
++	/* No instance attaches: another driver has the GPU. */
++	if (ddi_hold_installed_driver(major) == NULL)
++		return;
++	ddi_rele_driver(major);
++
++	mod = ddi_modopen("drv/i915n", KRTLD_MODE_FIRST, &err);
++	if (mod == NULL)
++		return;
++	get = (int (*)(unsigned long *))ddi_modsym(mod,
++	    "i915n_audio_power_get", &err);
++	statep->hda_i915n_put = (void (*)(unsigned long))ddi_modsym(mod,
++	    "i915n_audio_power_put", &err);
++	statep->hda_i915n_cdclk = (int (*)(void))ddi_modsym(mod,
++	    "i915n_audio_cdclk_khz", &err);
++	if (get == NULL || statep->hda_i915n_put == NULL ||
++	    statep->hda_i915n_cdclk == NULL ||
++	    get(&statep->hda_i915n_power) != 0) {
++		(void) ddi_modclose(mod);
++		statep->hda_i915n_put = NULL;
++		statep->hda_i915n_cdclk = NULL;
++		cmn_err(CE_NOTE, "!audiohd%d: no display power from i915n",
++		    ddi_get_instance(dip));
++		return;
++	}
++	statep->hda_i915n_mod = mod;
++}
++
++static void
++audiohd_i915n_release(audiohd_state_t *statep)
++{
++	if (statep->hda_i915n_mod == NULL)
++		return;
++	statep->hda_i915n_put(statep->hda_i915n_power);
++	(void) ddi_modclose(statep->hda_i915n_mod);
++	statep->hda_i915n_mod = NULL;
++	statep->hda_i915n_put = NULL;
++	statep->hda_i915n_cdclk = NULL;
++}
++
++/*
++ * BCLK = CDCLK * M / N = 24 MHz, M/N in lowest terms. The registers lose
++ * their values when the display power well goes off, so this runs before
++ * every controller reset.
++ */
++static void
++audiohd_hsw_set_bclk(audiohd_state_t *statep)
++{
++	uint32_t	m, n, a, b, t;
++	int		khz;
++
++	if (statep->hda_i915n_cdclk == NULL)
++		return;
++	khz = statep->hda_i915n_cdclk();
++	if (khz <= 0)
++		khz = AUDIOHD_HSW_CDCLK_KHZ;
++	m = AUDIOHD_HSW_BCLK_KHZ;
++	n = (uint32_t)khz;
++	for (a = m, b = n; b != 0; t = a % b, a = b, b = t)
++		;
++	m /= a;
++	n /= a;
++	AUDIOHD_REG_SET16(AUDIOHD_REG_HSW_EM4, (uint16_t)m);
++	AUDIOHD_REG_SET16(AUDIOHD_REG_HSW_EM5, (uint16_t)n);
++	cmn_err(CE_CONT, "?audiohd%d: display CDCLK %d kHz, BCLK M/N %u/%u\n",
++	    ddi_get_instance(statep->hda_dip), khz, m, n);
++}
+ /*
+  * get the max channels the hardware supported
+  */
+@@ -2503,6 +2625,7 @@ audiohd_reinit_hda(audiohd_state_t *statep)
+ 
+ 	/* set PCI configure space in case it's not restored OK */
+ 	(void) audiohd_init_pci(statep, &hda_dev_accattr);
++	audiohd_hsw_set_bclk(statep);
+ 
+ 	/* reset controller */
+ 	if (audiohd_reset_controller(statep) != DDI_SUCCESS)
+diff --git a/usr/src/uts/common/io/audio/drv/audiohd/audiohd.h b/usr/src/uts/common/io/audio/drv/audiohd/audiohd.h
+index 067d896..da19ff0 100644
+--- a/usr/src/uts/common/io/audio/drv/audiohd/audiohd.h
++++ b/usr/src/uts/common/io/audio/drv/audiohd/audiohd.h
+@@ -865,6 +865,12 @@ struct audiohd_state {
+ 	audio_dev_t	*adev;
+ 	uint32_t	devid;
+ 
++	/* Haswell/Broadwell display controller: power and CDCLK of i915n */
++	ddi_modhandle_t	hda_i915n_mod;
++	void		(*hda_i915n_put)(unsigned long);
++	int		(*hda_i915n_cdclk)(void);
++	unsigned long	hda_i915n_power;
++
+ 	int		hda_input_streams;	/* # of input stream */
+ 	int		hda_output_streams;	/* # of output stream */
+ 	int		hda_streams_nums;	/* # of stream */
+@@ -917,6 +923,16 @@ struct audiohd_state {
+ 
+ };
+ 
++/*
++ * Haswell/Broadwell display HD audio controller: extended mode registers
++ * that derive the 24 MHz link clock from the display's CDCLK,
++ * BCLK = CDCLK * M / N.
++ */
++#define	AUDIOHD_REG_HSW_EM4	0x100c	/* M */
++#define	AUDIOHD_REG_HSW_EM5	0x1010	/* N */
++#define	AUDIOHD_HSW_BCLK_KHZ	24000
++#define	AUDIOHD_HSW_CDCLK_KHZ	450000	/* the default CDCLK */
++
+ struct audiohd_codec_info {
+ 	uint32_t	devid;
+ 	const char	*buf;

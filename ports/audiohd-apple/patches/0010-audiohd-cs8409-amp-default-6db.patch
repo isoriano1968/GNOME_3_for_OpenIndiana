@@ -1,0 +1,38 @@
+audiohd: MacBook Pro 14,3 speakers at -6 dB by default (cs8409-amp-atten 12)
+
+The -24 dB of 0009 was a safe start for the first tests; at full mixer
+volume the speakers were too quiet. -6 dB was tested on the MacBook Pro
+14,3 (2026-11-18, cs8409-amp-atten=12 in audiohd.conf) and is now the
+default; 1 is still macOS' level.
+
+--- a/usr/src/uts/common/io/audio/drv/audiohd/audiohd.conf
++++ b/usr/src/uts/common/io/audio/drv/audiohd/audiohd.conf
+@@ -39,7 +39,7 @@
+ # cs8409-disable=1 leaves the bridge as without this support (silent), as
+ # does "set audiohd:audiohd_cs8409_enable = 0" in /etc/system.
+ # Starting levels: cs8409-amp-atten is the speaker amplifiers' attenuation
+-# in 0.5 dB steps (48 = -24 dB, the default; 1 = as macOS), cs8409-hp-atten
++# in 0.5 dB steps (12 = -6 dB, the default; 1 = as macOS), cs8409-hp-atten
+ # the headphone codec's in 1 dB steps (16 = -16 dB, the default; 63 = mute).
+ # cs8409-amp-mask selects the speaker amplifiers by TDM slot (bit 0 left,
+ # bit 1 right, bit 2 left, bit 3 right; tweeter or woofer to be found out),
+@@ -47,7 +47,7 @@
+ # bridge, amplifiers and headphone codec to the system log (at attach, about
+ # a second into each output, after it stops).
+ #cs8409-disable=1;
+-#cs8409-amp-atten=48;
++#cs8409-amp-atten=12;
+ #cs8409-hp-atten=16;
+ #cs8409-amp-mask=15;
+ #cs8409-debug=1;
+--- a/usr/src/uts/common/io/audio/drv/audiohd/audiohd.h
++++ b/usr/src/uts/common/io/audio/drv/audiohd/audiohd.h
+@@ -926,7 +926,7 @@
+ #define	CS8409_POLL_USEC	1000000	/* headphone jack poll */
+ 
+ /* safe default levels (attenuation): amplifier 0.5 dB, CS42L83 1 dB steps */
+-#define	CS8409_AMP_ATTEN_DEF	0x30	/* -24 dB */
++#define	CS8409_AMP_ATTEN_DEF	0x0c	/* -6 dB */
+ #define	CS8409_AMP_ATTEN_MIN	0x01	/* macOS' level */
+ #define	CS8409_AMP_ATTEN_MAX	0x7f
+ #define	CS8409_HP_ATTEN_DEF	0x10	/* -16 dB */

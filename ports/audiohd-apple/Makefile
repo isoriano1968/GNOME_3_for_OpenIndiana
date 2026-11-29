@@ -28,7 +28,9 @@
 #
 # Pristine source: the illumos-gate snapshot the iMac's kernel was built
 # from (uname -v: illumos-08e59b676b).  Only the audiohd directory is
-# extracted.  Built out of tree against the installed system headers, with
+# extracted, with the kernel header trees (uts/common, intel).  Built out of
+# tree against those headers only (-nostdinc, as the gate's uts builds with
+# CCYFLAG; 23395.1-.11 used the build host's system headers), with
 # the flags of usr/src/uts/Makefile.uts + uts/intel/Makefile.intel, linked
 # as uts/intel/audiohd/Makefile (ld -r -dy -N drv/audio).  Same method as
 # ports/bge-57766; same reason for having no IPS package (the file belongs
@@ -37,11 +39,11 @@
 #   gmake / gmake check / gmake clean     (GNU make, on OpenIndiana)
 
 COMPONENT_NAME=		audiohd-apple
-GATE_COMMIT=		586678ac1bcbd77644a6ec4dac7f79d676cfb4ec
+GATE_COMMIT=		e01c3f9b46a15b85e34bcc4c9d7fb31fb1f350ca
 COMPONENT_SRC=		illumos-gate-$(GATE_COMMIT)
 COMPONENT_ARCHIVE=	$(COMPONENT_SRC).tar.gz
 COMPONENT_ARCHIVE_HASH=	\
-	sha256:ad278ac9dcb58e92e0a441a5a302c25692ca4c1ee435d7464b79858c04e40acf
+	sha256:5e9cbe14e35bd81195bbefcaf68c5584927701f8f94c265444c22020178edde4
 COMPONENT_ARCHIVE_URL=	\
 	https://github.com/illumos/illumos-gate/archive/$(GATE_COMMIT).tar.gz
 COMPONENT_LICENSE=	CDDL-1.0
@@ -81,9 +83,10 @@ CFLAGS+=	--param=max-inline-insns-single=450
 CFLAGS+=	-fno-builtin -fident -gdwarf-2
 CPPFLAGS=	-D_ASM_INLINES -D_KERNEL -D_SYSCALL32 -D_SYSCALL32_IMPL \
 		-D_ELF64 -D_DDI_STRICT -Dsun -D__sun -D__SVR4 -I$(DRV_DIR)
-# <sys/beep.h> is a kernel-private header that system/header does not ship:
-# taken from the same source tree, searched after /usr/include.
-CPPFLAGS+=	-idirafter $(SRC_DIR)/usr/src/uts/common
+# the kernel headers of GATE_COMMIT only (<sys/beep.h> is kernel-private,
+# system/header does not ship it)
+CPPFLAGS+=	-nostdinc -I$(SRC_DIR)/usr/src/uts/intel \
+		-I$(SRC_DIR)/usr/src/uts/common
 # CERRWARN of uts/Makefile.uts (release) and uts/intel/audiohd/Makefile
 CWARN=		-Wall -Werror -Winline -Wno-missing-braces -Wno-sign-compare \
 		-Wno-unused-parameter -Wno-missing-field-initializers \
@@ -103,9 +106,10 @@ $(BUILD_DIR)/.unpacked: $(ARCHIVE_DIR)/$(COMPONENT_ARCHIVE)
 	    { echo "$<: wrong sha256" >&2; exit 1; }
 	rm -rf $(SRC_DIR)
 	mkdir -p $(BUILD_DIR)
-	$(GTAR) -xzf $< -C $(BUILD_DIR) \
+	$(GTAR) -xzf $< -C $(BUILD_DIR) --wildcards \
+	    '$(COMPONENT_SRC)/usr/src/uts/common/*.h' \
+	    '$(COMPONENT_SRC)/usr/src/uts/intel/*.h' \
 	    $(COMPONENT_SRC)/usr/src/uts/common/io/audio/drv/audiohd \
-	    $(COMPONENT_SRC)/usr/src/uts/common/sys/beep.h \
 	    $(COMPONENT_SRC)/usr/src/man/man4d/audiohd.4d
 	touch $@
 
@@ -128,8 +132,12 @@ $(BUILD_DIR)/$(MODULE): $(OBJS:%=$(BUILD_DIR)/%)
 
 # Every symbol the module leaves undefined must be defined by the running
 # kernel (unix, genunix) or by drv/audio (its -N dependency).
-KERNEL_OBJS=	/platform/i86pc/kernel/amd64/unix /kernel/amd64/genunix \
-		/kernel/drv/amd64/audio
+# KERNEL_ROOT: the kernel to check against (default: the running one; for
+# another osnet build its proto root, e.g. osnet-apple's)
+KERNEL_ROOT?=
+KERNEL_OBJS=	$(KERNEL_ROOT)/platform/i86pc/kernel/amd64/unix \
+		$(KERNEL_ROOT)/kernel/amd64/genunix \
+		$(KERNEL_ROOT)/kernel/drv/amd64/audio
 check: $(BUILD_DIR)/$(MODULE)
 	/usr/bin/nm -u -h $(BUILD_DIR)/$(MODULE) | awk '{print $$NF}' | \
 	    LC_ALL=C sort -u > $(BUILD_DIR)/undef.txt
@@ -144,11 +152,11 @@ check: $(BUILD_DIR)/$(MODULE)
 
 # The IPS package: our driver/audio/audiohd, same name and contents as
 # OpenIndiana's, at $(OSNET_VERSION).1 in our publisher (audiohd-apple.p5m).
-# OSNET_VERSION is the installed OS build, whose illumos-gate commit
+# OSNET_VERSION is the target OS build, whose illumos-gate commit
 # (pkg contents -m driver/audio/audiohd: illumos-gate.info.git-rev) must be
 # GATE_COMMIT.  For a new OS build: set both, the archive hash, gmake
 # clean publish, then pkg install the new version (notes, section 6).
-OSNET_VERSION=	0.5.11-2026.0.0.23395
+OSNET_VERSION=	0.5.11-2026.0.0.23464
 # .1 GPIO fix; .2 + HDMI/DP pins (0002); .3 + HDMI setup with a bring-up pin log;
 # .4 HDMI setup on ATI/AMD codecs (0003) without the log; .5 HDMI/DP output
 # only on GPU controllers without streams in GCAP (0004: O_RDWR was silent);
@@ -159,8 +167,10 @@ OSNET_VERSION=	0.5.11-2026.0.0.23395
 # converters and pins of Intel's Haswell..Kaby Lake HDMI codecs, in D0 (0008)
 # .9 MacBook Pro 14,3: Cirrus CS8409 bridge, MAX98706 amplifiers, CS42L83
 # headphones, 44.1 kHz/24 bit (0009; speakers play on the machine, final6)
-# .10 speakers at -6 dB by default (0010; -24 dB was too quiet)
-PKG_VERSION=	$(OSNET_VERSION).11
+# .10 speakers at -6 dB by default (0010; -24 dB was too quiet); .11 last
+# on 23395 (586678ac)
+# 23464.1: 0001-0010 on e01c3f9b46, gate headers only
+PKG_VERSION=	$(OSNET_VERSION).1
 GATE_SHORT=	$(shell echo $(GATE_COMMIT) | cut -c1-10)
 REPO?=		$(HOME)/oi-local-repo
 # the publish gate (tools/oi-manifest-gate.sh): new version, no

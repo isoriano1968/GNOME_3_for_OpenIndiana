@@ -1,0 +1,111 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: isoriano1968 <81116077+isoriano1968@users.noreply.github.com>
+Date: Sun, 15 Nov 2026 14:45:00 +0100
+Subject: [PATCH] NNNNN audiohd: all converters and pins of Intel's Haswell to
+ Kaby Lake HDMI codecs
+
+Intel's display codecs from Haswell to Kaby Lake (0x80862807 to
+0x8086280b) show one converter and one pin until bit 0 of their vendor
+widget's (node 0x08) vendor verb is set (get 0xf81, set 0x781); then
+they show all three converters and pins, one per display port. Their
+converters and pins may also stay in D3 after boot, and a pin can then
+only use the first converter. This is what Linux does for these codecs
+(intel_haswell_enable_all_pins(), haswell_verify_D0()).
+
+audiohd sets the bit before it reads the function group's node count,
+and puts every converter and pin of these codecs in D0 after creating
+their widgets. The codecs get their names (they were "Unknown HD codec").
+---
+diff --git a/usr/src/uts/common/io/audio/drv/audiohd/audiohd.c b/usr/src/uts/common/io/audio/drv/audiohd/audiohd.c
+index 76de5a0..c6d930f 100644
+--- a/usr/src/uts/common/io/audio/drv/audiohd/audiohd.c
++++ b/usr/src/uts/common/io/audio/drv/audiohd/audiohd.c
+@@ -167,6 +167,11 @@ static audiohd_codec_info_t audiohd_codecs[] = {
+ 	{0x14f15051, "Conexant CX20561", 0x0},
+ 	{0x434d4980, "CMedia CMI19880", 0x0},
+ 	{0x80862802, "Intel HDMI", 0x0},
++	{0x80862807, "Intel Haswell HDMI", 0x0},
++	{0x80862808, "Intel Broadwell HDMI", 0x0},
++	{0x80862809, "Intel Skylake HDMI", 0x0},
++	{0x8086280a, "Intel Broxton HDMI", 0x0},
++	{0x8086280b, "Intel Kaby Lake HDMI", 0x0},
+ 	{0x83847610, "Sigmatel STAC9230XN", 0x0},
+ 	{0x83847611, "Sigmatel STAC9230DN", 0x0},
+ 	{0x83847612, "Sigmatel STAC9230XT", 0x0},
+@@ -3294,6 +3299,28 @@ audiohd_create_codec(audiohd_state_t *statep)
+ 		(void) audioha_codec_verb_get(statep, i, wid,
+ 		    AUDIOHDC_VERB_SET_POWER_STATE, AUDIOHD_PW_D0);
+ 
++		/*
++		 * Intel's display codecs from Haswell to Kaby Lake show one
++		 * converter and one pin until bit 0 of the vendor widget's
++		 * (0x08) vendor verb is set (get 0xf81, set 0x781); then all
++		 * three of each, read below with the function group's node
++		 * count (Linux: intel_haswell_enable_all_pins()).
++		 */
++		if (AUDIOHD_INTEL_DISPLAY_CODEC(codec->vid)) {
++			uint32_t	v;
++
++			v = audioha_codec_verb_get(statep, i,
++			    AUDIOHD_INTEL_VENDOR_WID,
++			    AUDIOHDC_VERB_GET_INTEL_VENDOR, 0);
++			if (v != (uint32_t)(-1) &&
++			    (v & AUDIOHD_INTEL_EN_ALL_PIN_CVTS) == 0) {
++				(void) audioha_codec_verb_get(statep, i,
++				    AUDIOHD_INTEL_VENDOR_WID,
++				    AUDIOHDC_VERB_SET_INTEL_VENDOR,
++				    (uint8_t)(v | AUDIOHD_INTEL_EN_ALL_PIN_CVTS));
++			}
++		}
++
+ 		/* subsystem id is attached to funtion group */
+ 		codec->outamp_cap = audioha_codec_verb_get(statep, i, wid,
+ 		    AUDIOHDC_VERB_GET_PARAM, AUDIOHDC_PAR_OUTAMP_CAP);
+@@ -3348,6 +3375,25 @@ audiohd_create_codec(audiohd_state_t *statep)
+ 		statep->codec[i] = codec;
+ 		codec->statep = statep;
+ 		(void) audiohd_create_widgets(codec);
++
++		/*
++		 * The converters and pins of Intel's display codecs may stay in
++		 * D3 after boot, and a pin can then only use the first
++		 * converter: all of them to D0, as at resume.
++		 */
++		if (AUDIOHD_INTEL_DISPLAY_CODEC(codec->vid)) {
++			for (wid = codec->first_wid; wid <= codec->last_wid;
++			    wid++) {
++				if (codec->widget[wid] != NULL &&
++				    (codec->widget[wid]->widget_cap &
++				    AUDIOHD_WIDCAP_PWRCTRL) != 0) {
++					(void) audioha_codec_verb_get(statep,
++					    i, wid,
++					    AUDIOHDC_VERB_SET_POWER_STATE,
++					    AUDIOHD_PW_D0);
++				}
++			}
++		}
+ 	}
+ 
+ 	return (DDI_SUCCESS);
+diff --git a/usr/src/uts/common/io/audio/drv/audiohd/audiohd.h b/usr/src/uts/common/io/audio/drv/audiohd/audiohd.h
+index da19ff0..fd9ee08 100644
+--- a/usr/src/uts/common/io/audio/drv/audiohd/audiohd.h
++++ b/usr/src/uts/common/io/audio/drv/audiohd/audiohd.h
+@@ -343,6 +343,17 @@ extern "C" {
+ #define	AUDIOHDC_VERB_GET_POWER_STATE		0xf05
+ #define	AUDIOHDC_VERB_SET_POWER_STATE		0x705
+ 
++/*
++ * Intel display codecs (Haswell .. Kaby Lake HDMI/DisplayPort): the vendor
++ * widget and its verb, whose bit 0 shows all converters and pins.
++ */
++#define	AUDIOHD_INTEL_VENDOR_WID		0x08
++#define	AUDIOHDC_VERB_GET_INTEL_VENDOR		0xf81
++#define	AUDIOHDC_VERB_SET_INTEL_VENDOR		0x781
++#define	AUDIOHD_INTEL_EN_ALL_PIN_CVTS		0x01
++#define	AUDIOHD_INTEL_DISPLAY_CODEC(vid)	\
++	((vid) >= 0x80862807 && (vid) <= 0x8086280b)
++
+ #define	AUDIOHDC_VERB_GET_STREAM_CHANN		0xf06
+ #define	AUDIOHDC_VERB_SET_STREAM_CHANN		0x706
+ 

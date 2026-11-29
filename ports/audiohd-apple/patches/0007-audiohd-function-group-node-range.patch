@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: isoriano1968 <81116077+isoriano1968@users.noreply.github.com>
+Date: Sun, 15 Nov 2026 14:40:00 +0100
+Subject: [PATCH] NNNNN audiohd: one node past the end of each function group
+
+audiohd_create_codec() set last_wid to the first node plus the function
+group's node count, one past its last node, and every loop over the
+nodes runs up to last_wid inclusive: each codec had one more widget than
+nodes, built from verbs sent to a node that does not exist. Most codecs
+answer those with 0. Intel's HDMI codecs do not answer at all: on an
+iMac14,1 (Haswell HDMI, nodes 2 and 3) node 4 cost 68 "timeout when get
+response from codec" warnings at each boot (5 parameter reads, 63
+connection list reads) and appeared as a vendor widget.
+
+last_wid is now the function group's last node.
+---
+diff --git a/usr/src/uts/common/io/audio/drv/audiohd/audiohd.c b/usr/src/uts/common/io/audio/drv/audiohd/audiohd.c
+index 38d0e95..76de5a0 100644
+--- a/usr/src/uts/common/io/audio/drv/audiohd/audiohd.c
++++ b/usr/src/uts/common/io/audio/drv/audiohd/audiohd.c
+@@ -3333,7 +3333,13 @@ audiohd_create_codec(audiohd_state_t *statep)
+ 		wid = (nums >> AUDIOHD_CODEC_STR_OFF) & AUDIOHD_CODEC_STR_MASK;
+ 		nums = nums & AUDIOHD_CODEC_NUM_MASK;
+ 		codec->first_wid = wid;
+-		codec->last_wid = wid + nums;
++		/*
++		 * The function group's nodes are wid .. wid + nums - 1, and
++		 * every loop runs up to last_wid inclusive. A node past the
++		 * end does not exist; Intel's HDMI codecs do not answer it at
++		 * all (a timeout for each verb).
++		 */
++		codec->last_wid = nums != 0 ? wid + nums - 1 : wid;
+ 		codec->nnodes = nums;
+ 
+ 		/*
