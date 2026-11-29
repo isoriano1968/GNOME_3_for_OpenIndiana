@@ -15,12 +15,12 @@
 
 # osnet-apple: pkgmogrify transform applied to each package the patched
 # nightly made (see the Makefile).  The packages keep their names, files,
-# drivers and licences; only the version (23395.$(APPLE_REV), set by the
+# drivers and licences; only the version (OSNET_BRANCH.APPLE_REV, set by the
 # nightly's PKGVERS_BRANCH), the dependencies and a few attributes change.
 
-# The nightly resolves dependencies on its own build (…23395.$(APPLE_REV)).
+# The nightly resolves dependencies on its own build (…OSNET_BRANCH.APPLE_REV).
 # Only six of its packages are republished; every other osnet package stays
-# OI's 23395, so the dependencies point at that build (23395.$(APPLE_REV)
+# OI's, so the dependencies point at that build (OSNET_BRANCH.APPLE_REV
 # still satisfies them where it is one of ours).
 <transform depend fmri=.*-$(OSNET_BRANCH)\.$(APPLE_REV)(:.*)?$ -> \
     edit fmri "-$(OSNET_BRANCH)\.$(APPLE_REV)(:.*)?$" "-$(OSNET_BRANCH)">

@@ -13,10 +13,11 @@
 # Copyright 2026 isoriano1968
 #
 
-# osnet-apple: the OS packages of OpenIndiana's osnet build 23395 that carry
-# our Apple fixes, rebuilt as a whole from illumos-gate 586678ac1b (the
-# commit of that build) plus patches/, and republished under their own names
-# at version 23395.1 for the OI-Apple installer and updater
+# osnet-apple: the OS packages of OpenIndiana's osnet build (OSNET_VERSION)
+# that carry our Apple fixes, rebuilt as a whole from the illumos-gate commit
+# of that build (GATE_COMMIT) plus patches/, and republished under their own
+# names at OSNET_VERSION.APPLE_REV, one above OI's, for the OI-Apple
+# installer, the updater and the Macs
 # (notes/oi-apple-installer-eval.md, option a):
 #
 #   driver/usb                         0001 0002  hubd: root pool on USB
@@ -25,6 +26,9 @@
 #                                                 consconfig_dacf, gfx_private)
 #                                      0004       AP-start reports (unix)
 #                                      0005       boot_fb: fonts up to 32x64
+#                                      0014       pciehpc: slot with a stuck
+#                                                 power fault detector (misc/pcie,
+#                                                 Mac Pro 2013 second GPU)
 #   system/boot/loader                 0006       loadfont of a known size
 #   SUNWcs                             0007       installboot: ESP on 4Kn disks
 #   system/extended-system-utilities   0008       mkfs pcfs: FAT16 on 4Kn ESPs
@@ -32,8 +36,8 @@
 #
 # Every package is the nightly's own package of the patched tree, never a
 # single file.  osnet-apple.p5m (a pkgmogrify transform) lowers their
-# dependencies on the other osnet packages to OI's 23395 and ties each one to
-# osnet-incorporation 23395 (incorporate): a newer osnet build then waits for
+# dependencies on the other osnet packages to OI's OSNET_VERSION and ties each
+# one to osnet-incorporation OSNET_VERSION (incorporate): a newer osnet build then waits for
 # a rebuild here instead of silently putting the stock modules back.
 #
 # Pristine source: the GitHub snapshot of the commit (as ports/bge-57766).
@@ -42,7 +46,7 @@
 # DEFAULT_MAXPID, TCP buffers, gettext, ...), build settings (Perl, Python,
 # boot banner), overlay files (loader branding, /etc/profile, ...) and
 # publish transforms.  They are taken from oi-userland at the commit OI's
-# 23395 packages name (userland.info.git-rev, OI_USERLAND_REV), from a local
+# OSNET_VERSION packages name (userland.info.git-rev, OI_USERLAND_REV), from a local
 # oi-userland clone (OI_USERLAND), and applied first, then patches/.
 # The nightly runs with illumos.sh from the same tree plus osnet-apple.env.
 #
@@ -51,29 +55,33 @@
 #   gmake prep      download, verify, extract, patch (git repo for nightly)
 #   gmake build     nightly -> build/.../packages/i386/nightly-nd/repo.redist
 #   gmake publish   the eight packages above, transformed, into $(REPO)
-#   gmake compare   file lists against OI's own 23395 packages
+#   gmake compare   file lists against OI's own OSNET_VERSION packages
 #   gmake lint      pkglint of the transformed manifests (hipster cache)
 #   gmake clean
 
 COMPONENT_NAME=		osnet-apple
-GATE_COMMIT=		586678ac1bcbd77644a6ec4dac7f79d676cfb4ec
-GATE_SHORT=		586678ac1b
-OSNET_VERSION=		0.5.11-2026.0.0.23395
-OSNET_BRANCH=		2026.0.0.23395
-# .1: first OI-Apple respin (r1)
-APPLE_REV=		2
+# hipster osnet 23464 (2026-11-27): illumos-gate e01c3f9b46, oi-userland
+# 6945a247 (osnet-incorporation's illumos-gate.info.git-rev and
+# userland.info.git-rev).  Earlier: 23395 (586678ac1b, oi-userland
+# 221d36b0), revs .1 r1, .2 patch 0012, .3 patch 0013.
+GATE_COMMIT=		e01c3f9b46a15b85e34bcc4c9d7fb31fb1f350ca
+GATE_SHORT=		e01c3f9b46
+OSNET_VERSION=		0.5.11-2026.0.0.23464
+OSNET_BRANCH=		2026.0.0.23464
+# .1: first build on 23464 (patches 0001-0014)
+APPLE_REV=		1
 COMPONENT_SRC=		illumos-gate-$(GATE_COMMIT)
 COMPONENT_ARCHIVE=	$(COMPONENT_SRC).tar.gz
 COMPONENT_ARCHIVE_HASH=	\
-	sha256:ad278ac9dcb58e92e0a441a5a302c25692ca4c1ee435d7464b79858c04e40acf
+	sha256:5e9cbe14e35bd81195bbefcaf68c5584927701f8f94c265444c22020178edde4
 COMPONENT_ARCHIVE_URL=	\
 	https://github.com/illumos/illumos-gate/archive/$(GATE_COMMIT).tar.gz
 COMPONENT_LICENSE=	CDDL-1.0
 COMPONENT_LICENSE_FILE=	$(COMPONENT_NAME).license
 
-# oi-userland commit of OI's own 23395 build (its packages'
+# oi-userland commit of OI's own build (its packages'
 # userland.info.git-rev); https://github.com/OpenIndiana/oi-userland
-OI_USERLAND_REV=	221d36b0d4eb91c42667184ce7f76b06806f84dd
+OI_USERLAND_REV=	6945a2472e3145430bd4e37193e4eddfcfd70928
 OI_USERLAND?=		$(HOME)/src/oi-userland
 OI_COMPONENT=		components/openindiana/illumos-gate
 
@@ -88,7 +96,7 @@ NIGHTLY_REPO=		$(SRC_DIR)/packages/i386/nightly-nd/repo.redist
 REPO?=			$(HOME)/oi-local-repo
 # the oi-userland publish gate (tools/oi-manifest-gate.sh, installed by
 # tools/oi-sync.sh): new version, no build-host names
-GATE=			$(CURDIR)/../../../tools/oi-manifest-gate
+GATE?=			$(HOME)/src/oi-userland/tools/oi-manifest-gate
 PUBLISHER=		oi-local
 LINT_CACHE?=		$(HOME)/src/lint-cache-hipster
 GTAR=			/usr/bin/gtar
@@ -128,8 +136,9 @@ $(BUILD_DIR)/.oi:
 # Always from a freshly extracted tree, so a changed patch never meets an
 # already patched one.
 # OI's patches go in as OI's Makefile applies them, which ignores gpatch's
-# status: at 586678ac the useradd.8 hunks of its 0002 fail, so OI's 23395
-# was built without them, and so is this one.  Our own patches must apply.
+# status: at 586678ac and at e01c3f9b46 the useradd.8 hunks of its 0002
+# fail, so OI's 23395 and 23464 were built without them, and so is this
+# one.  Our own patches must apply.
 $(BUILD_DIR)/.patched: $(BUILD_DIR)/.unpacked $(BUILD_DIR)/.oi \
 		$(wildcard patches/*.patch) \
 		$(COMPONENT_NAME).env
@@ -212,7 +221,7 @@ $(BUILD_DIR)/.transformed: $(BUILD_DIR)/.built $(COMPONENT_NAME).p5m oi-publish.
 	ls $(MANIFESTS)/*.p5m | wc -l | grep -qw `echo $(PACKAGES) | wc -w`
 	touch $@
 
-# Same paths and dependencies as OI's own 23395 packages (a difference means
+# Same paths and dependencies as OI's own OSNET_VERSION packages (a difference means
 # the build or the transforms differ from OI's), apart from the incorporate
 # dependency osnet-apple.p5m adds.
 PATHS=	sed -n 's/.* path=\([^ ]*\).*/\1/p' | LC_ALL=C sort -u

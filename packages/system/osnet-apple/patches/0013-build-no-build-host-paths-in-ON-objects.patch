@@ -1,0 +1,45 @@
+From: isoriano1968 <81116077+isoriano1968@users.noreply.github.com>
+Date: Fri, 20 Nov 2026 21:50:00 +0100
+Subject: [PATCH] build: no build host paths in ON objects
+
+assert() and panic messages carry __FILE__, so a build in a home directory
+puts that path (and the login name) into the programs: in SUNWcs at least
+sbin/init and usr/sbin/smbios (common/ilstr), usr/bin/vtfontcvt
+(common/lz4) and usr/bin/geniconvtbl.  Map the workspace to "illumos-gate"
+and the rest of $HOME to /build with -ffile-prefix-map (GCC 8+) for every
+C and C++ compile, native ones included, as reproducible builds do.  Patch
+0012 did this for the loaders only.  Local to osnet-apple (OI Mac r1 clean
+rebuild); a candidate for illumos-gate.
+---
+ usr/src/Makefile.master | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+--- a/usr/src/Makefile.master
++++ b/usr/src/Makefile.master
+@@ -573,6 +573,17 @@
+ 
+ NATIVE_ASFLAGS=	$(NATIVE_CFLAGS)
+ 
++#
++# No build host paths in the objects (__FILE__ in assert and panic
++# messages, debug info): the workspace maps to illumos-gate, the rest of
++# $(HOME) to /build (GCC uses the last matching map).
++#
++BUILD_PATH_MAP=	-_gcc=-ffile-prefix-map=$(HOME)=/build \
++		-_gcc=-ffile-prefix-map=$(CODEMGR_WS)=illumos-gate
++CFLAGS +=	$(BUILD_PATH_MAP)
++CFLAGS64 +=	$(BUILD_PATH_MAP)
++NATIVE_CFLAGS +=	$(BUILD_PATH_MAP)
++
+ NATIVE_CCFLAGS=	$(CCOPTFLAG) $($(NATIVE_MACH)_CCFLAGS) $(CCSOURCEDEBUGFLAGS) \
+ 		$(CCUSERFLAGS)
+ 
+@@ -642,6 +653,8 @@
+ 		$(CCUSERFLAGS)
+ CCFLAGS64=	$(CCOPTFLAG64) $($(MACH64)_CCFLAGS) $(CCSOURCEDEBUGFLAGS) \
+ 		$(CCUSERFLAGS64)
++CCFLAGS +=	$(BUILD_PATH_MAP)
++CCFLAGS64 +=	$(BUILD_PATH_MAP)
+ 
+ #
+ #

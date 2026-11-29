@@ -1,0 +1,103 @@
+From: isoriano1968 <81116077+isoriano1968@users.noreply.github.com>
+Date: Wed, 11 Nov 2026 22:49:37 +0100
+Subject: [PATCH] pciehpc powers off a slot whose power fault detector is stuck
+
+The Mac Pro (Late 2013) slot of its second FirePro D500 reports Power
+Fault Detected all the time: the RW1C bit is set again right after it is
+cleared.  With PWR_FAULT_EN on, pciehpc's power fault handler then powers
+the slot off and the GPU is gone at every boot.  Clear the bit once, and
+if it stays set, leave the power fault interrupt off for that slot (Linux
+does not power a slot off on a power fault either).  Tested on the Mac Pro
+(notes/illumos-drm-amdgpu/first-boot-test.md, pcie v3); the module the
+Mac Pro runs since 2026-11-12.  A candidate for illumos-gate.
+---
+ usr/src/uts/common/io/pciex/hotplug/pciehpc.c | 51 +++++++++++++++++--
+ 1 file changed, 47 insertions(+), 4 deletions(-)
+
+diff --git a/usr/src/uts/common/io/pciex/hotplug/pciehpc.c b/usr/src/uts/common/io/pciex/hotplug/pciehpc.c
+index 330be869..6d895d7d 100644
+--- a/usr/src/uts/common/io/pciex/hotplug/pciehpc.c
++++ b/usr/src/uts/common/io/pciex/hotplug/pciehpc.c
+@@ -466,6 +466,7 @@ static int pciehpc_slot_get_property(pcie_hp_slot_t *slot_p,
+ static int pciehpc_slot_set_property(pcie_hp_slot_t *slot_p,
+     uintptr_t arg, uintptr_t rval);
+ static void pciehpc_issue_hpc_command(pcie_hp_ctrl_t *ctrl_p, uint16_t control);
++static boolean_t pciehpc_pwr_fault_stuck(pcie_hp_ctrl_t *ctrl_p);
+ static void pciehpc_attn_btn_handler(pcie_hp_ctrl_t *ctrl_p);
+ static pcie_hp_led_state_t pciehpc_led_state_to_hpc(uint16_t state);
+ 
+@@ -1893,6 +1894,33 @@ pciehpc_enable_state_sync(pcie_hp_ctrl_t *ctrl_p)
+ 	}
+ }
+ 
++/*
++ * Power Fault Detected in the Slot Status register is RW1C.  If it is still
++ * set right after we cleared it, the slot's power fault detector is stuck
++ * and its power fault interrupt would fire as soon as it is enabled, making
++ * us power off a slot whose device is fine.  The Mac Pro (Late 2013) has
++ * such a slot for its second GPU.  Linux does not act on power faults with
++ * a power off either.  Clear the bit and report whether it stayed set.
++ */
++static boolean_t
++pciehpc_pwr_fault_stuck(pcie_hp_ctrl_t *ctrl_p)
++{
++	pcie_bus_t	*bus_p = PCIE_DIP2BUS(ctrl_p->hc_dip);
++	uint16_t	status;
++
++	status = pciehpc_reg_get16(ctrl_p,
++	    bus_p->bus_pcie_off + PCIE_SLOTSTS);
++	if ((status & PCIE_SLOTSTS_PWR_FAULT_DETECTED) == 0)
++		return (B_FALSE);
++
++	pciehpc_reg_put16(ctrl_p, bus_p->bus_pcie_off + PCIE_SLOTSTS,
++	    PCIE_SLOTSTS_PWR_FAULT_DETECTED);
++	status = pciehpc_reg_get16(ctrl_p,
++	    bus_p->bus_pcie_off + PCIE_SLOTSTS);
++
++	return ((status & PCIE_SLOTSTS_PWR_FAULT_DETECTED) != 0);
++}
++
+ /*
+  * Enable hot plug interrupts.
+  * Note: this is only for Native hot plug mode.
+@@ -1911,8 +1939,14 @@ pciehpc_enable_intr(pcie_hp_ctrl_t *ctrl_p)
+ 	 * power fault detection interrupt is enabled only
+ 	 * when the slot is powered ON
+ 	 */
+-	if (slot_p->hs_info.cn_state < DDI_HP_CN_STATE_POWERED)
++	if (slot_p->hs_info.cn_state < DDI_HP_CN_STATE_POWERED) {
++		intr_mask &= ~PCIE_SLOTCTL_PWR_FAULT_EN;
++	} else if (pciehpc_pwr_fault_stuck(ctrl_p)) {
++		dev_err(ctrl_p->hc_dip, CE_NOTE, "!slot %d: power fault "
++		    "detected cannot be cleared; not enabling power fault "
++		    "detection", slot_p->hs_phy_slot_num);
+ 		intr_mask &= ~PCIE_SLOTCTL_PWR_FAULT_EN;
++	}
+ 
+ 	/*
+ 	 * enable interrupt sources but leave the top-level
+@@ -2378,9 +2412,18 @@ alreadyon:
+ 	pciehpc_reg_put16(ctrl_p, bus_p->bus_pcie_off + PCIE_SLOTSTS,
+ 	    status);
+ 
+-	/* enable power fault detection interrupt */
+-	control |= PCIE_SLOTCTL_PWR_FAULT_EN;
+-	pciehpc_issue_hpc_command(ctrl_p, control);
++	/*
++	 * enable power fault detection interrupt, unless the detector is
++	 * stuck (see pciehpc_pwr_fault_stuck())
++	 */
++	if (pciehpc_pwr_fault_stuck(ctrl_p)) {
++		dev_err(ctrl_p->hc_dip, CE_NOTE, "!slot %d: power fault "
++		    "detected cannot be cleared; not enabling power fault "
++		    "detection", slot_p->hs_phy_slot_num);
++	} else {
++		control |= PCIE_SLOTCTL_PWR_FAULT_EN;
++		pciehpc_issue_hpc_command(ctrl_p, control);
++	}
+ 
+ 	/* 4. Set power LED to be ON */
+ 	slot_p->hs_led_plat_en[PCIE_LL_POWER_TRANSITION] = false;
+-- 
+2.56.0
+
