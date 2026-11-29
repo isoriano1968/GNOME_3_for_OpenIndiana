@@ -22,10 +22,12 @@
 # Source: src/ (driver, ioctl header), files/ (gmuxctl, devfsadm link
 # module, the protocol unit test).
 #
-# illumos does not install acpica.h or the ACPICA headers, so they are
-# taken from the pristine illumos-gate snapshot of the kernel the module is
-# built for: c893fd03ad = osnet 23344 = OpenIndiana 2026.10 (as
-# ports/atopcase).
+# The kernel headers (uts/common, intel, i86pc) come from the pristine
+# illumos-gate snapshot of the osnet build the module is made for
+# (GATE_COMMIT), and only from there (-nostdinc, as the gate's own uts
+# builds with CCYFLAG; as ports/atopcase): illumos does not install
+# acpica.h or the ACPICA headers, and the build host's system/header may
+# be another osnet build than the target's.
 #
 # Run on OpenIndiana with GNU make:
 #   gmake            extract headers, build ./build/applegmux and gmuxctl
@@ -34,13 +36,15 @@
 #   gmake clean      remove ./build
 
 COMPONENT_NAME=		applegmux
-GATE_COMMIT=		586678ac1bcbd77644a6ec4dac7f79d676cfb4ec
-GATE_SHORT=		586678ac1b
-OSNET_VERSION=		0.5.11-2026.0.0.23395
+# the illumos-gate commit of hipster's osnet build OSNET_VERSION
+# (osnet-incorporation's illumos-gate.info.git-rev)
+GATE_COMMIT=		e01c3f9b46a15b85e34bcc4c9d7fb31fb1f350ca
+GATE_SHORT=		e01c3f9b46
+OSNET_VERSION=		0.5.11-2026.0.0.23464
 COMPONENT_SRC=		illumos-gate-$(GATE_COMMIT)
 COMPONENT_ARCHIVE=	$(COMPONENT_SRC).tar.gz
 COMPONENT_ARCHIVE_HASH=	\
-	sha256:ad278ac9dcb58e92e0a441a5a302c25692ca4c1ee435d7464b79858c04e40acf
+	sha256:5e9cbe14e35bd81195bbefcaf68c5584927701f8f94c265444c22020178edde4
 COMPONENT_ARCHIVE_URL=	\
 	https://github.com/illumos/illumos-gate/archive/$(GATE_COMMIT).tar.gz
 COMPONENT_LICENSE=	CDDL-1.0
@@ -51,7 +55,9 @@ BUILD_DIR=		$(CURDIR)/build
 HDR_DIR=		$(BUILD_DIR)/$(COMPONENT_SRC)/usr/src/uts
 SRC=			$(CURDIR)/src
 
-PKG_VERSION=		0.5.11-2026.0.0.23395.2
+# 23395.1-.2 on 586678ac; 23464.1: the same driver on e01c3f9b46, built
+# with the gate's own kernel headers only
+PKG_VERSION=		$(OSNET_VERSION).1
 REPO?=			$(HOME)/oi-local-repo
 # the publish gate (tools/oi-manifest-gate.sh): new version, no
 # build-host paths or names
@@ -87,7 +93,8 @@ CFLAGS+=	--param=max-inline-insns-single=450
 CFLAGS+=	-fno-builtin -fident -gdwarf-2
 CPPFLAGS=	-D_ASM_INLINES -D_KERNEL -D_SYSCALL32 -D_SYSCALL32_IMPL \
 		-D_ELF64 -D_DDI_STRICT -Dsun -D__sun -D__SVR4 \
-		-I$(SRC) -I$(HDR_DIR)/intel -I$(HDR_DIR)/common
+		-I$(SRC) -nostdinc -I$(HDR_DIR)/i86pc -I$(HDR_DIR)/intel \
+		-I$(HDR_DIR)/common
 CWARN=		-Wall -Werror -Wno-missing-braces -Wno-sign-compare \
 		-Wno-unused-parameter -Wno-missing-field-initializers \
 		-Wno-empty-body -Wno-parentheses
@@ -99,15 +106,16 @@ $(ARCHIVE_DIR)/$(COMPONENT_ARCHIVE):
 	/usr/bin/curl -fL -o $@.part $(COMPONENT_ARCHIVE_URL)
 	mv $@.part $@
 
-# Only the headers the system does not install
+# The kernel header trees of GATE_COMMIT
 $(BUILD_DIR)/.headers: $(ARCHIVE_DIR)/$(COMPONENT_ARCHIVE)
 	test "sha256:`/usr/bin/digest -a sha256 $<`" = \
 	    "$(COMPONENT_ARCHIVE_HASH)" || \
 	    { echo "$<: wrong sha256" >&2; exit 1; }
 	mkdir -p $(BUILD_DIR)
-	$(GTAR) -xzf $< -C $(BUILD_DIR) \
-	    $(COMPONENT_SRC)/usr/src/uts/intel/sys/acpica.h \
-	    $(COMPONENT_SRC)/usr/src/uts/intel/sys/acpi
+	$(GTAR) -xzf $< -C $(BUILD_DIR) --wildcards \
+	    '$(COMPONENT_SRC)/usr/src/uts/common/*.h' \
+	    '$(COMPONENT_SRC)/usr/src/uts/intel/*.h' \
+	    '$(COMPONENT_SRC)/usr/src/uts/i86pc/*.h'
 	touch $@
 
 $(BUILD_DIR)/applegmux.o: $(SRC)/applegmux.c $(SRC)/applegmux.h \
@@ -147,8 +155,12 @@ $(BUILD_DIR)/applegmux_test: files/applegmux_test.c \
 
 # Every symbol the module leaves undefined must be defined by the running
 # kernel (unix, genunix) or by misc/acpica.
-KERNEL_OBJS=	/platform/i86pc/kernel/amd64/unix /kernel/amd64/genunix \
-		/kernel/misc/amd64/acpica
+# KERNEL_ROOT: the kernel to check against (default: the running one; for
+# another osnet build its proto root, e.g. osnet-apple's)
+KERNEL_ROOT?=
+KERNEL_OBJS=	$(KERNEL_ROOT)/platform/i86pc/kernel/amd64/unix \
+		$(KERNEL_ROOT)/kernel/amd64/genunix \
+		$(KERNEL_ROOT)/kernel/misc/amd64/acpica
 
 check: $(BUILD_DIR)/applegmux $(BUILD_DIR)/applegmux_test
 	$(BUILD_DIR)/applegmux_test
