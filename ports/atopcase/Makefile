@@ -24,11 +24,12 @@
 # atopcase_acpi.c,atopcase_reg.h} and sys/dev/intel/{spi.c,lpss.h}
 # (freebsd-src main, 2026-11).
 #
-# illumos does not install kbtrans.h, pci_cap.h, acpica.h or the ACPICA
-# headers, so they are taken from the pristine illumos-gate snapshot of
-# the kernel the module is built for: c893fd03ad = osnet 23344 = OpenIndiana 2026.10, the
-# kernel of the text-install medium (notes/oi-apple-installer-eval.md 1.5)
-# and of the OI VM.
+# The kernel headers (uts/common, intel, i86pc) come from the pristine
+# illumos-gate snapshot of the osnet build the module is made for
+# (GATE_COMMIT), and only from there (-nostdinc, as the gate's own uts
+# builds with CCYFLAG): illumos does not install kbtrans.h, pci_cap.h,
+# acpica.h or the ACPICA headers, and the build host's system/header may
+# be another osnet build than the target's.
 #
 # Run on OpenIndiana with GNU make:
 #   gmake            extract headers, build ./build/atopcase
@@ -37,13 +38,15 @@
 #   gmake clean      remove ./build
 
 COMPONENT_NAME=		atopcase
-GATE_COMMIT=		586678ac1bcbd77644a6ec4dac7f79d676cfb4ec
-GATE_SHORT=		586678ac
-OSNET_VERSION=		0.5.11-2026.0.0.23395
+# the illumos-gate commit of hipster's osnet build OSNET_VERSION
+# (osnet-incorporation's illumos-gate.info.git-rev)
+GATE_COMMIT=		e01c3f9b46a15b85e34bcc4c9d7fb31fb1f350ca
+GATE_SHORT=		e01c3f9b46
+OSNET_VERSION=		0.5.11-2026.0.0.23464
 COMPONENT_SRC=		illumos-gate-$(GATE_COMMIT)
 COMPONENT_ARCHIVE=	$(COMPONENT_SRC).tar.gz
 COMPONENT_ARCHIVE_HASH=	\
-	sha256:ad278ac9dcb58e92e0a441a5a302c25692ca4c1ee435d7464b79858c04e40acf
+	sha256:5e9cbe14e35bd81195bbefcaf68c5584927701f8f94c265444c22020178edde4
 COMPONENT_ARCHIVE_URL=	\
 	https://github.com/illumos/illumos-gate/archive/$(GATE_COMMIT).tar.gz
 COMPONENT_LICENSE=	BSD-2-Clause AND CDDL-1.0
@@ -55,8 +58,10 @@ HDR_DIR=		$(BUILD_DIR)/$(COMPONENT_SRC)/usr/src/uts
 SRC=			$(CURDIR)/src
 
 # As ports/applesmc: 0.5.11 like the osnet drivers, branch part = year,
-# our revision; built against (and incorporated with) osnet 23344.
-PKG_VERSION=		0.5.11-2026.0.0.23395.12
+# our revision; built against (and incorporated with) osnet OSNET_VERSION.
+# 23395.1-.13 on 586678ac; 23464.1: the same driver on e01c3f9b46, built
+# with the gate's own kernel headers only (-nostdinc, as uts' CCYFLAG)
+PKG_VERSION=		$(OSNET_VERSION).1
 REPO?=			$(HOME)/oi-local-repo
 # the publish gate (tools/oi-manifest-gate.sh): new version, no
 # build-host paths or names
@@ -95,7 +100,8 @@ CFLAGS+=	--param=max-inline-insns-single=450
 CFLAGS+=	-fno-builtin -fident -gdwarf-2
 CPPFLAGS=	-D_ASM_INLINES -D_KERNEL -D_SYSCALL32 -D_SYSCALL32_IMPL \
 		-D_ELF64 -D_DDI_STRICT -Dsun -D__sun -D__SVR4 \
-		-I$(SRC) -I$(HDR_DIR)/intel -I$(HDR_DIR)/common
+		-I$(SRC) -nostdinc -I$(HDR_DIR)/i86pc -I$(HDR_DIR)/intel \
+		-I$(HDR_DIR)/common
 CWARN=		-Wall -Werror -Wno-missing-braces -Wno-sign-compare \
 		-Wno-unused-parameter -Wno-missing-field-initializers \
 		-Wno-empty-body -Wno-parentheses
@@ -113,11 +119,10 @@ $(BUILD_DIR)/.headers: $(ARCHIVE_DIR)/$(COMPONENT_ARCHIVE)
 	    "$(COMPONENT_ARCHIVE_HASH)" || \
 	    { echo "$<: wrong sha256" >&2; exit 1; }
 	mkdir -p $(BUILD_DIR)
-	$(GTAR) -xzf $< -C $(BUILD_DIR) \
-	    $(COMPONENT_SRC)/usr/src/uts/common/sys/kbtrans.h \
-	    $(COMPONENT_SRC)/usr/src/uts/common/sys/pci_cap.h \
-	    $(COMPONENT_SRC)/usr/src/uts/intel/sys/acpica.h \
-	    $(COMPONENT_SRC)/usr/src/uts/intel/sys/acpi
+	$(GTAR) -xzf $< -C $(BUILD_DIR) --wildcards \
+	    '$(COMPONENT_SRC)/usr/src/uts/common/*.h' \
+	    '$(COMPONENT_SRC)/usr/src/uts/intel/*.h' \
+	    '$(COMPONENT_SRC)/usr/src/uts/i86pc/*.h'
 	touch $@
 
 $(BUILD_DIR)/%.o: $(SRC)/%.c $(SRC)/atopcase.h $(SRC)/atopcase_io.h \
@@ -146,8 +151,13 @@ $(BUILD_DIR)/atopcasectl: files/atopcasectl.c $(SRC)/atopcase_io.h
 	$(CC) -m64 -O2 -std=gnu99 -Wall -Wextra -Werror -I$(SRC) -o $(@:$(CURDIR)/%=%) \
 	    files/atopcasectl.c
 
-KERNEL_OBJS=	/platform/i86pc/kernel/amd64/unix /kernel/amd64/genunix \
-		/kernel/misc/amd64/kbtrans /kernel/misc/amd64/acpica
+# KERNEL_ROOT: the kernel to check against (default: the running one; for
+# another osnet build its proto root, e.g. osnet-apple's)
+KERNEL_ROOT?=
+KERNEL_OBJS=	$(KERNEL_ROOT)/platform/i86pc/kernel/amd64/unix \
+		$(KERNEL_ROOT)/kernel/amd64/genunix \
+		$(KERNEL_ROOT)/kernel/misc/amd64/kbtrans \
+		$(KERNEL_ROOT)/kernel/misc/amd64/acpica
 # The trackpad HID parser, cut out of src/atopcase_tpad.c, and its userland
 # unit test (files/atopcase_tpad_test.c).
 $(BUILD_DIR)/atopcase_tpad_parser.h: $(SRC)/atopcase_tpad.c

@@ -12,8 +12,10 @@
 
  Copyright 2026 isoriano1968
 
- atopcase settings: apply /etc/atopcase/settings (trackpad gestures,
- ISO key swap, keyboard backlight) with atopcasectl apply at boot.
+ atopcase settings: at boot, before gdm, link Xorg's trackpad snippet
+ only while /dev/atopcase/mouse exists, and apply /etc/atopcase/settings
+ (trackpad gestures, ISO key swap, keyboard backlight) with atopcasectl
+ apply.
 -->
 <service_bundle type="manifest" name="driver/input/atopcase:settings">
   <service name="system/input/atopcase-settings" type="service" version="1">
@@ -27,6 +29,11 @@
         type="service">
       <service_fmri value="svc:/system/device/local"/>
     </dependency>
+    <!-- gdm (Xorg) reads the trackpad snippet this service links -->
+    <dependent name="atopcase-settings_gdm" grouping="optional_all"
+        restart_on="none">
+      <service_fmri value="svc:/application/graphical-login/gdm"/>
+    </dependent>
     <exec_method type="method" name="start"
         exec="/lib/svc/method/atopcase-settings" timeout_seconds="30"/>
     <exec_method type="method" name="stop" exec=":true"

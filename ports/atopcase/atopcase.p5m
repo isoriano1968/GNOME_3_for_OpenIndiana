@@ -25,7 +25,7 @@
 set name=pkg.fmri value=pkg:/driver/input/atopcase@$(PKG_VERSION)
 set name=pkg.summary value="Apple MacBook SPI keyboard and trackpad driver (topcase)"
 set name=pkg.description \
-    value="Driver for the internal keyboard of the 2015-2017 Intel MacBooks and MacBook Pros (Apple topcase on the Intel LPSS SPI controller, ACPI APP000D), a port of FreeBSD's atopcase(4) and intelspi(4) with an illumos kbtrans console keyboard; Fn+digits give F1-F12 and Fn+` gives Esc on Touch Bar models. The trackpad runs in multitouch mode with two-finger scrolling, tap to click and two-finger right click made by the driver, as a mouse on /dev/atopcase/mouse (VUID events) read by Xorg through an xorg.conf.d snippet; atopcasectl(8) changes the settings (OpenIndiana project)"
+    value="Driver for the internal keyboard of the 2015-2017 Intel MacBooks and MacBook Pros (Apple topcase on the Intel LPSS SPI controller, ACPI APP000D), a port of FreeBSD's atopcase(4) and intelspi(4) with an illumos kbtrans console keyboard; Fn+digits give F1-F12 and Fn+` gives Esc on Touch Bar models. The trackpad runs in multitouch mode with two-finger scrolling, tap to click and two-finger right click made by the driver, as a mouse on /dev/atopcase/mouse (VUID events) read by Xorg through an xorg.conf.d snippet the boot service links when the trackpad exists; atopcasectl(8) changes the settings (OpenIndiana project)"
 set name=info.classification value="org.opensolaris.category.2008:Drivers/Other Peripherals"
 set name=info.upstream-url value=https://cgit.freebsd.org/src/tree/sys/dev/atopcase
 set name=illumos-gate.info.git-rev value=$(GATE_COMMIT)
@@ -57,10 +57,14 @@ driver name=atopcase perms="* 0666 root sys" \
 # /dev/atopcase/keyboard, /dev/atopcase/mouse and /dev/atopcase/ctl
 file atopcase_link.so path=usr/lib/devfsadm/linkmod/atopcase_link.so \
     group=sys mode=0755 owner=root variant.opensolaris.zone=global
-# Xorg: the trackpad as a relative mouse (VUID)
+# Xorg: the trackpad as a relative mouse (VUID).  Not in xorg.conf.d: the
+# boot service links it to /etc/X11/xorg.conf.d only while
+# /dev/atopcase/mouse exists (Xorg's mouse driver crashes without it)
+dir path=usr/share/atopcase group=sys mode=0755 owner=root \
+    variant.opensolaris.zone=global
 file 60-atopcase-trackpad.conf \
-    path=usr/share/X11/xorg.conf.d/60-atopcase-trackpad.conf group=bin \
-    mode=0444 owner=root variant.opensolaris.zone=global
+    path=usr/share/atopcase/60-atopcase-trackpad.conf group=bin mode=0444 \
+    owner=root variant.opensolaris.zone=global
 
 # Settings (trackpad gestures, ISO key swap, keyboard backlight): the tool,
 # the boot service applying /etc/atopcase/settings, and the RBAC profile

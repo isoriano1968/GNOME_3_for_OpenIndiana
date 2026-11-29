@@ -11,10 +11,43 @@
 #
 # Copyright 2026 isoriano1968
 #
-# Apply the saved atopcase settings; nothing to do without the driver
-# (not a MacBook) or without saved settings.
+# At every boot, before gdm (a dependent of this service):
+# 1. Xorg's trackpad: /etc/X11/xorg.conf.d/60-atopcase-trackpad.conf, a
+#    link to /usr/share/atopcase, only while /dev/atopcase/mouse exists.
+#    The snippet makes Xorg open that device, and Xorg's mouse driver
+#    crashes when it is missing (no topcase, or the link not made yet):
+#    gdm restarts X in a loop.  When the driver is attached but the links
+#    are not there yet, devfsadm makes them; wait for them a few seconds.
+# 2. The saved settings: nothing to do without the driver (not a MacBook)
+#    or without saved settings.
 
 . /lib/svc/share/smf_include.sh
+
+MOUSE=/dev/atopcase/mouse
+SNIPPET=/usr/share/atopcase/60-atopcase-trackpad.conf
+XCONF=/etc/X11/xorg.conf.d/60-atopcase-trackpad.conf
+
+# the driver attached to a topcase (prtconf -D: bound, and not "driver
+# not attached")
+attached() {
+	/usr/sbin/prtconf -D 2>/dev/null | /usr/bin/grep '(driver name: atopcase)' |
+	    /usr/bin/grep -v 'not attached' >/dev/null
+}
+
+if [ ! -c $MOUSE ] && attached; then
+	/usr/sbin/devfsadm -i atopcase
+	n=0
+	while [ ! -c $MOUSE ] && [ $n -lt 10 ]; do
+		sleep 1
+		n=`expr $n + 1`
+	done
+fi
+if [ -c $MOUSE ]; then
+	/usr/bin/mkdir -p /etc/X11/xorg.conf.d
+	/usr/bin/ln -sf $SNIPPET $XCONF
+else
+	/usr/bin/rm -f $XCONF
+fi
 
 [ -c /dev/atopcase/ctl ] || exit $SMF_EXIT_OK
 [ -f /etc/atopcase/settings ] || exit $SMF_EXIT_OK
