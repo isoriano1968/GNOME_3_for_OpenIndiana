@@ -32,9 +32,26 @@
 COMPONENT_NAME=		appletb
 COMPONENT_LICENSE=	CDDL-1.0
 COMPONENT_LICENSE_FILE=	$(COMPONENT_NAME).license
-# Built against the OS's own headers (sys/usb/usba.h is in system/header).
-OSNET_VERSION=		0.5.11-2026.0.0.23395
-PKG_VERSION=		0.5.11-2026.0.0.23395.3
+# The kernel headers (uts/common, intel) come from the pristine
+# illumos-gate snapshot of the osnet build the module is made for
+# (GATE_COMMIT), and only from there (-nostdinc, as the gate's own uts
+# builds with CCYFLAG; as ports/atopcase): the build host's system/header
+# may be another osnet build than the target's.  23395.1-.3 were built
+# against the build host's system/header 23395.
+# GATE_COMMIT: the illumos-gate commit of hipster's osnet build
+# OSNET_VERSION (osnet-incorporation's illumos-gate.info.git-rev)
+GATE_COMMIT=		e01c3f9b46a15b85e34bcc4c9d7fb31fb1f350ca
+OSNET_VERSION=		0.5.11-2026.0.0.23464
+COMPONENT_SRC=		illumos-gate-$(GATE_COMMIT)
+COMPONENT_ARCHIVE=	$(COMPONENT_SRC).tar.gz
+COMPONENT_ARCHIVE_HASH=	\
+	sha256:5e9cbe14e35bd81195bbefcaf68c5584927701f8f94c265444c22020178edde4
+COMPONENT_ARCHIVE_URL=	\
+	https://github.com/illumos/illumos-gate/archive/$(GATE_COMMIT).tar.gz
+ARCHIVE_DIR?=		$(HOME)/src/oi-userland/archives
+GTAR=			/usr/bin/gtar
+# 23464.1: the same driver on e01c3f9b46, gate headers only
+PKG_VERSION=		$(OSNET_VERSION).1
 REPO?=			$(HOME)/oi-local-repo
 # the publish gate (tools/oi-manifest-gate.sh): new version, no
 # build-host paths or names
@@ -46,6 +63,7 @@ GATE?=		$(HOME)/src/oi-userland/tools/oi-manifest-gate
 ALS_IF?=		3
 
 BUILD_DIR=		$(CURDIR)/build
+HDR_DIR=		$(BUILD_DIR)/$(COMPONENT_SRC)/usr/src/uts
 PROTO=			$(BUILD_DIR)/proto
 SRC=			$(CURDIR)/src
 
@@ -72,16 +90,33 @@ CFLAGS+=	-fno-aggressive-loop-optimizations
 CFLAGS+=	--param=max-inline-insns-single=450
 CFLAGS+=	-fno-builtin -fident -gdwarf-2
 CPPFLAGS=	-D_ASM_INLINES -D_KERNEL -D_SYSCALL32 -D_SYSCALL32_IMPL \
-		-D_ELF64 -D_DDI_STRICT -Dsun -D__sun -D__SVR4
+		-D_ELF64 -D_DDI_STRICT -Dsun -D__sun -D__SVR4 \
+		-nostdinc -I$(HDR_DIR)/intel -I$(HDR_DIR)/common
 CWARN=		-Wall -Werror -Wno-missing-braces -Wno-sign-compare \
 		-Wno-unused-parameter -Wno-missing-field-initializers \
 		-Wno-empty-body -Wno-parentheses
 
 all: $(BUILD_DIR)/appletb
 
-$(BUILD_DIR)/appletb.o: $(SRC)/appletb.c
+$(ARCHIVE_DIR)/$(COMPONENT_ARCHIVE):
+	mkdir -p $(ARCHIVE_DIR)
+	/usr/bin/curl -fL -o $@.part $(COMPONENT_ARCHIVE_URL)
+	mv $@.part $@
+
+# The kernel header trees of GATE_COMMIT
+$(BUILD_DIR)/.headers: $(ARCHIVE_DIR)/$(COMPONENT_ARCHIVE)
+	test "sha256:`/usr/bin/digest -a sha256 $<`" = \
+	    "$(COMPONENT_ARCHIVE_HASH)" || \
+	    { echo "$<: wrong sha256" >&2; exit 1; }
 	mkdir -p $(BUILD_DIR)
-	$(CC) $(CFLAGS) $(CPPFLAGS) $(CWARN) -c -o $@ $<
+	$(GTAR) -xzf $< -C $(BUILD_DIR) --wildcards \
+	    '$(COMPONENT_SRC)/usr/src/uts/common/*.h' \
+	    '$(COMPONENT_SRC)/usr/src/uts/intel/*.h'
+	touch $@
+
+$(BUILD_DIR)/appletb.o: $(SRC)/appletb.c $(BUILD_DIR)/.headers
+	mkdir -p $(BUILD_DIR)
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(CWARN) -c -o $@ $(SRC)/appletb.c
 
 $(BUILD_DIR)/appletb: $(BUILD_DIR)/appletb.o
 	# relative -o: ld -r names its output in a FILE symbol (no build path)
@@ -102,8 +137,12 @@ $(BUILD_DIR)/appletb_hid_test: files/appletb_hid_test.c \
 	$(CC) -m64 -O2 -std=gnu99 -Wall -Wextra -Werror -Wno-sign-compare \
 	    -I$(BUILD_DIR) -o $@ files/appletb_hid_test.c
 
-KERNEL_OBJS=	/platform/i86pc/kernel/amd64/unix /kernel/amd64/genunix \
-		/kernel/misc/amd64/usba
+# KERNEL_ROOT: the kernel to check against (default: the running one; for
+# another osnet build its proto root, e.g. osnet-apple's)
+KERNEL_ROOT?=
+KERNEL_OBJS=	$(KERNEL_ROOT)/platform/i86pc/kernel/amd64/unix \
+		$(KERNEL_ROOT)/kernel/amd64/genunix \
+		$(KERNEL_ROOT)/kernel/misc/amd64/usba
 check: $(BUILD_DIR)/appletb $(BUILD_DIR)/appletb_hid_test
 	$(BUILD_DIR)/appletb_hid_test
 	/usr/bin/nm -u -h $(BUILD_DIR)/appletb | awk '{print $$NF}' | \
