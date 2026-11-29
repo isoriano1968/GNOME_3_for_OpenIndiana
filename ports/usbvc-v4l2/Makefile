@@ -37,9 +37,10 @@
 # the usbvc sources, its headers, sys/videodev2.h, usbai_private.h and the
 # man page are extracted.  Built out of tree with the flags of usr/src/uts/Makefile.uts +
 # uts/intel/Makefile.intel, linked as uts/intel/usbvc/Makefile
-# (ld -r -dy -N misc/usba), against the patched extracted headers first and
-# the installed system headers for the rest.  Same method as
-# ports/audiohd-apple.
+# (ld -r -dy -N misc/usba), against the kernel headers of the patched
+# extracted tree only (uts/common, intel; -nostdinc, as the gate's uts
+# builds with CCYFLAG; 23395.1-.7 took the rest from the build host's
+# system headers).  Same method as ports/audiohd-apple.
 #
 # The package carries the module and the man page, not sys/videodev2.h:
 # that file belongs to system/header, and IPS does not install two packages
@@ -52,11 +53,11 @@
 #   gmake / gmake check / gmake publish / gmake clean  (GNU make, on OI)
 
 COMPONENT_NAME=		usbvc-v4l2
-GATE_COMMIT=		586678ac1bcbd77644a6ec4dac7f79d676cfb4ec
+GATE_COMMIT=		e01c3f9b46a15b85e34bcc4c9d7fb31fb1f350ca
 COMPONENT_SRC=		illumos-gate-$(GATE_COMMIT)
 COMPONENT_ARCHIVE=	$(COMPONENT_SRC).tar.gz
 COMPONENT_ARCHIVE_HASH=	\
-	sha256:ad278ac9dcb58e92e0a441a5a302c25692ca4c1ee435d7464b79858c04e40acf
+	sha256:5e9cbe14e35bd81195bbefcaf68c5584927701f8f94c265444c22020178edde4
 COMPONENT_ARCHIVE_URL=	\
 	https://github.com/illumos/illumos-gate/archive/$(GATE_COMMIT).tar.gz
 COMPONENT_LICENSE=	CDDL-1.0
@@ -95,11 +96,12 @@ CFLAGS+=	-fno-reorder-functions -fno-reorder-blocks-and-partition
 CFLAGS+=	-fno-aggressive-loop-optimizations
 CFLAGS+=	--param=max-inline-insns-single=450
 CFLAGS+=	-fno-builtin -fident -gdwarf-2
-# The extracted tree holds only the patched sys/videodev2.h, the usbvc
-# headers and the kernel-private <sys/usb/usba/usbai_private.h>, which
-# system/header does not ship: they come first, the rest from /usr/include.
+# The kernel headers of the extracted tree only, with the patched
+# sys/videodev2.h and the kernel-private <sys/usb/usba/usbai_private.h>,
+# which system/header does not ship.
 CPPFLAGS=	-D_ASM_INLINES -D_KERNEL -D_SYSCALL32 -D_SYSCALL32_IMPL \
-		-D_ELF64 -D_DDI_STRICT -Dsun -D__sun -D__SVR4 -I$(UTS_DIR)
+		-D_ELF64 -D_DDI_STRICT -Dsun -D__sun -D__SVR4 \
+		-nostdinc -I$(SRC_DIR)/usr/src/uts/intel -I$(UTS_DIR)
 # CERRWARN of uts/Makefile.uts (release)
 CWARN=		-Wall -Werror -Winline -Wno-missing-braces -Wno-sign-compare \
 		-Wno-unused-parameter -Wno-missing-field-initializers \
@@ -119,11 +121,10 @@ $(BUILD_DIR)/.unpacked: $(ARCHIVE_DIR)/$(COMPONENT_ARCHIVE)
 	    { echo "$<: wrong sha256" >&2; exit 1; }
 	rm -rf $(SRC_DIR)
 	mkdir -p $(BUILD_DIR)
-	$(GTAR) -xzf $< -C $(BUILD_DIR) \
+	$(GTAR) -xzf $< -C $(BUILD_DIR) --wildcards \
+	    '$(COMPONENT_SRC)/usr/src/uts/common/*.h' \
+	    '$(COMPONENT_SRC)/usr/src/uts/intel/*.h' \
 	    $(COMPONENT_SRC)/usr/src/uts/common/io/usb/clients/video/usbvc \
-	    $(COMPONENT_SRC)/usr/src/uts/common/sys/usb/clients/video/usbvc \
-	    $(COMPONENT_SRC)/usr/src/uts/common/sys/videodev2.h \
-	    $(COMPONENT_SRC)/usr/src/uts/common/sys/usb/usba/usbai_private.h \
 	    $(COMPONENT_SRC)/usr/src/man/man4d/usbvc.4d
 	touch $@
 
@@ -146,8 +147,12 @@ $(BUILD_DIR)/$(MODULE): $(OBJS:%=$(BUILD_DIR)/%)
 
 # Every symbol the module leaves undefined must be defined by the running
 # kernel (unix, genunix) or by misc/usba (its -N dependency).
-KERNEL_OBJS=	/platform/i86pc/kernel/amd64/unix /kernel/amd64/genunix \
-		/kernel/misc/amd64/usba
+# KERNEL_ROOT: the kernel to check against (default: the running one; for
+# another osnet build its proto root, e.g. osnet-apple's)
+KERNEL_ROOT?=
+KERNEL_OBJS=	$(KERNEL_ROOT)/platform/i86pc/kernel/amd64/unix \
+		$(KERNEL_ROOT)/kernel/amd64/genunix \
+		$(KERNEL_ROOT)/kernel/misc/amd64/usba
 check: $(BUILD_DIR)/$(MODULE)
 	/usr/bin/nm -u -h $(BUILD_DIR)/$(MODULE) | awk '{print $$NF}' | \
 	    LC_ALL=C sort -u > $(BUILD_DIR)/undef.txt
@@ -162,10 +167,10 @@ check: $(BUILD_DIR)/$(MODULE)
 
 # The IPS package: our driver/graphics/usbvc, same name, files and driver
 # action as OpenIndiana's, at $(OSNET_VERSION).1 in our publisher
-# (usbvc-v4l2.p5m).  OSNET_VERSION is the installed OS build, whose
+# (usbvc-v4l2.p5m).  OSNET_VERSION is the target OS build, whose
 # illumos-gate commit must be GATE_COMMIT.  For a new OS build: set both,
 # the archive hash, gmake clean publish.
-OSNET_VERSION=	0.5.11-2026.0.0.23395
+OSNET_VERSION=	0.5.11-2026.0.0.23464
 # .1 patches 0001-0004 (720p and sequence numbers tested on the MacBook Pro
 # 14,3 with a C920; published to oi-local 2026-11-18)
 # .2 + 0005-0007 (VIDIOC_ENUMINPUT, TRY_FMT, CROPCAP for GStreamer, no empty
@@ -184,7 +189,9 @@ OSNET_VERSION=	0.5.11-2026.0.0.23395
 # .6 + 0011 (several opens, as V4L2: Chromium enumerates during a call;
 # lost isoc packets mark the frame broken; a FID toggle without end of
 # frame completes the frame, as uvcvideo; published to oi-local 2026-11-20)
-PKG_VERSION=	$(OSNET_VERSION).7
+# .7 last on 23395 (586678ac)
+# 23464.1: 0001-0011 on e01c3f9b46, gate headers only
+PKG_VERSION=	$(OSNET_VERSION).1
 GATE_SHORT=	$(shell echo $(GATE_COMMIT) | cut -c1-10)
 REPO?=		$(HOME)/oi-local-repo
 # the publish gate (tools/oi-manifest-gate.sh): new version, no
