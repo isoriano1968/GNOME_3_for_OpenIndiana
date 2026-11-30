@@ -1,0 +1,21 @@
+#
+# This file and its contents are supplied under the terms of the
+# Common Development and Distribution License ("CDDL"), version 1.0.
+# You may only use this file in accordance with the terms of version
+# 1.0 of the CDDL.
+#
+# A full copy of the text of the CDDL should have accompanied this
+# source.  A copy of the CDDL is also available via the Internet at
+# http://www.illumos.org/license/CDDL.
+#
+# Copyright 2026 isoriano1968
+#
+# oi-local's library/audio/gstreamer/plugin/gtk4 (gst-plugins-rs 0.15.4,
+# rev 0-1) is now library/audio/gstreamer/plugin/rs, the name of the
+# oi-userland PR (next to plugin/base and plugin/good).  Renamed onto it, in
+# the style of oi-userland's components/meta-packages/history, so packages
+# that require plugin/gtk4 keep working.
+set name=pkg.fmri value=pkg:/library/audio/gstreamer/plugin/gtk4@0.15.4,5.11-2026.0.0.2
+set name=pkg.renamed value=true
+set name=variant.arch value=i386 value=sparc
+depend fmri=library/audio/gstreamer/plugin/rs@0.15.4-2026.0.0.2 type=require

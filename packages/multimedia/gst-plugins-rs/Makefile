@@ -29,7 +29,8 @@ include ../../../make-rules/shared-macros.mk
 
 COMPONENT_NAME=		gst-plugins-rs
 COMPONENT_VERSION=	0.15.4
-COMPONENT_REVISION=	1
+# revision 2: renamed from plugin/gtk4 to plugin/rs (as in the oi-userland PR)
+COMPONENT_REVISION=	2
 COMPONENT_SUMMARY=	GStreamer Rust plugins: gtk4paintablesink
 COMPONENT_PROJECT_URL=	https://gitlab.freedesktop.org/gstreamer/gst-plugins-rs
 COMPONENT_SRC=		$(COMPONENT_NAME)-$(COMPONENT_VERSION)
@@ -37,7 +38,7 @@ COMPONENT_ARCHIVE=	$(COMPONENT_SRC).tar.gz
 COMPONENT_ARCHIVE_HASH=	\
 	sha256:2c19ed8316695782b782135ba35601a78886e16f5197965aab66d26f477534ed
 COMPONENT_ARCHIVE_URL=	$(COMPONENT_PROJECT_URL)/-/archive/$(COMPONENT_VERSION)/$(COMPONENT_ARCHIVE)
-COMPONENT_FMRI=		library/audio/gstreamer/plugin/gtk4
+COMPONENT_FMRI=		library/audio/gstreamer/plugin/rs
 COMPONENT_CLASSIFICATION=	System/Multimedia Libraries
 COMPONENT_LICENSE=	MPL-2.0
 COMPONENT_LICENSE_FILE=	LICENSE-MPL-2.0

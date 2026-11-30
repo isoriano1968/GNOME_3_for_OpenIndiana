@@ -31,14 +31,14 @@ license $(COMPONENT_LICENSE_FILE) license='$(COMPONENT_LICENSE)'
 # Python application (pkgdepend finds Python and PyGObject): GTK 4,
 # libadwaita and GStreamer through PyGObject
 # (Python 3.9, patches/01-python39.patch).  The picture comes from
-# gtk4paintablesink (plugin/gtk4).  Showtime also needs GstPlay from
+# gtk4paintablesink (plugin/rs).  Showtime also needs GstPlay from
 # library/audio/gstreamer/plugin/bad, which is encumbered: pkglint
 # (userland.manifest1001) forbids that dependency, so plugin/bad is installed
 # separately (notes/gstreamer-errno.md).
 depend type=require fmri=library/audio/gstreamer
 depend type=require fmri=library/audio/gstreamer/plugin/base
 depend type=require fmri=library/audio/gstreamer/plugin/good
-depend type=require fmri=library/audio/gstreamer/plugin/gtk4
+depend type=require fmri=library/audio/gstreamer/plugin/rs
 depend type=require fmri=library/desktop/graphene
 depend type=require fmri=library/desktop/gtk4
 depend type=require fmri=library/desktop/libadwaita

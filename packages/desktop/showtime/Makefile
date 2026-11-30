@@ -27,7 +27,8 @@ include ../../../make-rules/shared-macros.mk
 
 COMPONENT_NAME=		showtime
 HUMAN_VERSION=		48.1
-COMPONENT_REVISION=	1
+# revision 2: gtk4paintablesink from plugin/rs (renamed from plugin/gtk4)
+COMPONENT_REVISION=	2
 COMPONENT_SUMMARY=	Showtime - GNOME video player
 COMPONENT_PROJECT_URL=	https://gitlab.gnome.org/GNOME/showtime
 COMPONENT_ARCHIVE_HASH=	\
