@@ -33,6 +33,12 @@
 #   SUNWcs                             0007       installboot: ESP on 4Kn disks
 #   system/extended-system-utilities   0008       mkfs pcfs: FAT16 on 4Kn ESPs
 #   driver/network/bge                 0009-0011  BCM57766/57765 hardening
+#   driver/storage/nvme                0015       Apple ANS2 (T2, 106b:2005)
+#                                                 quirks: one vector, shared
+#                                                 command IDs, 128-byte I/O
+#                                                 SQEs, CNS 0/1 only
+#                                                 (MacBook Pro 16,1); replaces
+#                                                 nvme, no second driver
 #
 # Every package is the nightly's own package of the patched tree, never a
 # single file.  osnet-apple.p5m (a pkgmogrify transform) lowers their
@@ -56,8 +62,9 @@
 #   gmake resolve-image  user image of hipster at the target build, for
 #                   pkgdepend resolve (also done by gmake build)
 #   gmake build     nightly -> build/.../packages/i386/nightly-nd/repo.redist
-#   gmake publish   the eight packages above, transformed, into $(REPO)
+#   gmake publish   the packages above, transformed, into $(REPO)
 #   gmake compare   file lists against OI's own OSNET_VERSION packages
+#   gmake check     userland tests of patched code (files/*_test.c)
 #   gmake lint      pkglint of the transformed manifests (hipster cache)
 #   gmake clean
 
@@ -71,8 +78,9 @@ GATE_SHORT=		e01c3f9b46
 OSNET_VERSION=		0.5.11-2026.0.0.23464
 OSNET_BRANCH=		2026.0.0.23464
 # .1: first build on 23464 (patches 0001-0014); .2: dependencies resolved
-# against an image of the target build (RESOLVE_IMAGE), not the build host
-APPLE_REV=		2
+# against an image of the target build (RESOLVE_IMAGE), not the build host;
+# .3: patch 0015 (ANS2 NVMe) and driver/storage/nvme
+APPLE_REV=		3
 COMPONENT_SRC=		illumos-gate-$(GATE_COMMIT)
 COMPONENT_ARCHIVE=	$(COMPONENT_SRC).tar.gz
 COMPONENT_ARCHIVE_HASH=	\
@@ -89,7 +97,8 @@ OI_USERLAND?=		$(HOME)/src/oi-userland
 OI_COMPONENT=		components/openindiana/illumos-gate
 
 PACKAGES=	driver/usb system/kernel/platform system/boot/loader SUNWcs \
-		system/extended-system-utilities driver/network/bge
+		system/extended-system-utilities driver/network/bge \
+		driver/storage/nvme
 
 ARCHIVE_DIR?=		$(HOME)/src/oi-userland/archives
 BUILD_DIR=		$(CURDIR)/build
@@ -310,7 +319,28 @@ publish: $(BUILD_DIR)/.transformed
 	done
 	/usr/bin/pkgrepo refresh -s $(REPO)
 
+# Userland tests of patched kernel code, taken from the patched tree (no
+# nightly needed, only gmake prep): nvme_ans2_test.c runs nvme_next_cid()
+# and NVME_SQ_ENTRY() of patch 0015 through the command ID ring and the
+# submission queue stride of an ANS2 I/O queue and of other controllers.
+NVME_SRC=	$(SRC_DIR)/usr/src/uts/common/io/nvme
+TEST_DIR=	$(BUILD_DIR)/test
+TEST_CC=	/usr/gcc/10/bin/gcc -m64 -O2 -std=gnu99 -Wall -Wextra -Werror \
+		-Wno-unused-parameter
+check: $(BUILD_DIR)/.patched
+	rm -rf $(TEST_DIR)
+	mkdir -p $(TEST_DIR)
+	/usr/bin/nawk '/^static uint16_t$$/ { h = $$0; next } \
+	    h != "" && /^nvme_next_cid\(/ { p = 1; print h } { h = "" } \
+	    p { print } p && /^}/ { p = 0 }' \
+	    $(NVME_SRC)/nvme.c > $(TEST_DIR)/next_cid.inc
+	/usr/bin/sed -n '/^#define[	 ]*NVME_SQ_ENTRY/,/^$$/p' \
+	    $(NVME_SRC)/nvme_var.h > $(TEST_DIR)/sq_entry.inc
+	test -s $(TEST_DIR)/next_cid.inc && test -s $(TEST_DIR)/sq_entry.inc
+	cd $(TEST_DIR) && $(TEST_CC) -I. -o nvme_ans2_test \
+	    $(CURDIR)/files/nvme_ans2_test.c && ./nvme_ans2_test
+
 clean:
 	rm -rf $(BUILD_DIR)
 
-.PHONY: all prep resolve-image build compare lint publish clean
+.PHONY: all prep resolve-image build check compare lint publish clean
