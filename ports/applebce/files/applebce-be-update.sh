@@ -18,7 +18,9 @@
 # environment, active for the next boot only.  The running driver holds the
 # internal keyboard (console input), so it cannot be swapped live.
 #
-#   sudo sh applebce-be-update.sh          make the BE, active once
+#   sudo sh applebce-be-update.sh [base]   make the BE (a clone of base,
+#                                          default the running BE), active
+#                                          for the next boot only
 #   sudo sh applebce-be-update.sh keep     after a good boot: keep this BE
 #
 # The module is ./applebce-test/applebce next to this script, checked
@@ -42,18 +44,20 @@ fi
 want=$(cat "$mod.sha256")
 have=$(digest -a sha256 "$mod")
 [ "$want" = "$have" ] || { echo "$mod: sha256 $have, expected $want"; exit 1; }
-grep -q '^applebce ' /etc/name_to_major || {
-	echo "applebce is not installed in this BE (use applebce-test.sh)"
-	exit 1
-}
 
-cur=$(beadm list -H | awk -F';' '$3 ~ /N/ {print $1}')
+cur=${1:-$(beadm list -H | awk -F';' '$3 ~ /N/ {print $1}')}
+beadm list -H | awk -F';' '{print $1}' | grep -qx "$cur" || {
+	echo "no BE $cur"; exit 1; }
 be=$(echo "$cur" | sed 's/-bce-[0-9a-f]*$//')-bce-$(echo "$have" | cut -c1-8)
 mnt=/tmp/applebce-be.$$
 echo "BE $cur -> $be (module $have)"
-beadm create "$be" || exit 1
+beadm create -e "$cur" "$be" || exit 1
 mkdir -p "$mnt"
 beadm mount "$be" "$mnt" || exit 1
+grep -q '^applebce ' "$mnt/etc/name_to_major" || {
+	echo "applebce is not installed in $cur (use applebce-test.sh)"
+	beadm umount "$be"; beadm destroy -F "$be"; exit 1
+}
 cp "$mod" "$mnt/kernel/drv/amd64/applebce"
 chmod 755 "$mnt/kernel/drv/amd64/applebce"
 rm -f "$mnt/etc/system.d/applebce-test"
@@ -65,5 +69,5 @@ beadm activate -t "$be" || exit 1
 beadm list
 echo
 echo "Reboot when ready: the next boot (only) uses $be."
-echo "If it hangs, power off and on: the Mac boots $cur again."
+echo "If it hangs, power off and on: the Mac boots its default BE again."
 echo "After a good boot: sudo sh $0 keep"
