@@ -1,0 +1,38 @@
+From: isoriano1968 <81116077+isoriano1968@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 22:45:00 +0100
+Subject: [PATCH] NNNNN usbvc: no VS commit at attach
+
+usbvc_set_default_stream_fmt() at attach probed the default format and
+then committed it (VS_COMMIT_CONTROL SET_CUR).  A commit tells the
+camera to prepare streaming; the FaceTime camera of the T2 Macs
+(05ac:8514) powers its sensor and its green privacy LED on at the
+commit and keeps them on, so the LED was lit from boot on while no
+program used the camera.  Linux uvcvideo probes at probe time and
+commits only when streaming starts; usbvc commits at every stream start
+too (0007, usbvc_open_isoc_pipe()), and VIDIOC_S_FMT commits its format,
+so the attach-time commit is not needed: probe only.
+
+--- a/usr/src/uts/common/io/usb/clients/video/usbvc/usbvc.c
++++ b/usr/src/uts/common/io/usb/clients/video/usbvc/usbvc.c
+@@ -4090,14 +4090,13 @@
+ 	USB_DPRINTF_L3(PRINT_MASK_DEVCTRL, usbvcp->usbvc_log_handle,
+ 	    "usbvc_set_default_stream_fmt: get bandwidth=%x", bandwidth);
+ 
+-	mutex_exit(&usbvcp->usbvc_mutex);
+-	if (usbvc_vs_set_probe_commit(usbvcp, strm_if, &ctrl_get,
+-	    VS_COMMIT_CONTROL) != USB_SUCCESS) {
+-
+-		return (USB_FAILURE);
+-	}
+-
+-	mutex_enter(&usbvcp->usbvc_mutex);
++	/*
++	 * Probe only, no commit: the format is committed at every stream
++	 * start (usbvc_open_isoc_pipe()), as Linux uvcvideo does.  A commit
++	 * here powered the camera on at attach: the T2 Macs' FaceTime camera
++	 * (05ac:8514) turned its sensor and green LED on and kept them on
++	 * while nothing used it.
++	 */
+ 
+ 	/*  it's good to check index here before use it */
+ 	index = ctrl_get.bFormatIndex - curr_fmtgrp->format->bFormatIndex;

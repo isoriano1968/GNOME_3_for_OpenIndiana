@@ -18,9 +18,11 @@
 # environment, active for the next boot only.  The running driver holds the
 # internal keyboard (console input), so it cannot be swapped live.
 #
-#   sudo sh applebce-be-update.sh [base]   make the BE (a clone of base,
+#   sudo sh applebce-be-update.sh [base [debug]]
+#                                          make the BE (a clone of base,
 #                                          default the running BE), active
-#                                          for the next boot only
+#                                          for the next boot only;
+#                                          debug: bring-up logging on
 #   sudo sh applebce-be-update.sh keep     after a good boot: keep this BE
 #
 # The module is ./applebce-test/applebce next to this script, checked
@@ -86,6 +88,23 @@ if [ -f "$tp/appletp" ]; then
 	    -i '"usbif5ac,340.config1.2"' appletp
 fi
 rm -f "$mnt/etc/system.d/applebce-test"
+# a patched usbvc (ports/usbvc-v4l2) for the test, if there is one
+if [ -f "$tp/usbvc" ]; then
+	if [ "$(cat "$tp/usbvc.sha256")" != "$(digest -a sha256 "$tp/usbvc")" ]
+	then
+		echo "usbvc: wrong sha256"
+		beadm umount "$be"; beadm destroy -F "$be"; exit 1
+	fi
+	echo "usbvc $(cat "$tp/usbvc.sha256")"
+	cp "$tp/usbvc" "$mnt/kernel/drv/amd64/usbvc"
+	chmod 755 "$mnt/kernel/drv/amd64/usbvc"
+fi
+# bring-up logging for the test boot (remove the file to quiet it)
+rm -f "$mnt/etc/system.d/applebce-debug"
+if [ "$2" = debug ]; then
+	echo "set applebce:applebce_debug = 1" > \
+	    "$mnt/etc/system.d/applebce-debug"
+fi
 digest -a sha256 "$mnt/kernel/drv/amd64/applebce"
 bootadm update-archive -R "$mnt"
 beadm umount "$be"

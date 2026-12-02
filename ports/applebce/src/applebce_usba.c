@@ -79,7 +79,7 @@
  * 1: log every control transfer to a device (setup and result) and every
  * new root hub port status in the system log; for bring-up.  0: quiet.
  */
-int applebce_debug = 1;
+int applebce_debug = 0;
 
 /*
  * Selective suspend, as Linux's USB autosuspend does it for the T2's

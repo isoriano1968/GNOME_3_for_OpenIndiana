@@ -285,3 +285,22 @@ the internal keyboard.
   - Test: files/applebce-be-update.sh installs appletp into the test BE
     too when applebce-test/ holds it (add_drv -b, link module, snippet,
     SMF). Not run yet (the camera-LED BE test first).
+- 2026-12-02 22:34 BE openindiana-mbp16-bce-e3265861 (user + coordinator):
+  multitouch trackpad works (report 2, 76 bytes, one finger). Camera LED
+  still on although port 2 is suspended: PORT_SUSPEND does not cut the
+  camera's power on this T2. The "all ports resume together" waves were
+  driver attaches at boot (22:34:59, 22:35:03: usbvc and hid attaching
+  again: string/report descriptors, SET_IDLE, SET_PROTOCOL), not periodic
+  and not applebce's.
+  Cause: usbvc's attach (usbvc_set_default_stream_fmt) probes AND
+  COMMITs the default format (log: 21 01 0100 / a1 81 0100 / 21 01 0200 on
+  interface 1). A VS commit makes a UVC camera ready to stream; Linux
+  uvcvideo only probes at probe time and commits at stream start, and
+  there the LED is off until a program streams. New ports/usbvc-v4l2 patch
+  0012: probe only at attach (usbvc commits at every stream start since
+  0007 and at S_FMT). Not yet verified on hardware. Also tried live: one
+  open/close of /dev/video0 (22:41:20) sends SET_INTERFACE alt 0 to the
+  streaming interface; ask the user whether the LED went off then.
+- applebce_debug defaults to 0 now; applebce-be-update.sh [base [debug]]
+  writes /etc/system.d/applebce-debug for a test boot, and installs a
+  patched usbvc from applebce-test/ too.
