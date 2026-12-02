@@ -134,6 +134,8 @@ struct applebce {
 
 /* applebce.c */
 extern applebce_t *applebce_from_dip(dev_info_t *);
+extern applebce_t *applebce_hold(void);	/* for appleaudio */
+extern void applebce_rele(applebce_t *);
 
 /* applebce_bce.c */
 extern int bce_init(applebce_t *);

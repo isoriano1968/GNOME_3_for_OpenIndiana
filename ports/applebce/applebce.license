@@ -1,0 +1,15 @@
+applebce: src/applebce.c, src/applebce_bce.c, src/applebce_vhci.c,
+src/applebce_usba.c, src/applebce.h, src/applebce_reg.h,
+src/applebce_vhci.h, CDDL 1.0.
+
+  Copyright 2026 isoriano1968
+
+  The contents of these files are subject to the terms of the Common
+  Development and Distribution License, Version 1.0 only (the "License").
+  You may not use these files except in compliance with the License.
+  A copy of the License is available at http://www.illumos.org/license/CDDL
+  and at https://opensource.org/licenses/CDDL-1.0.
+
+The register map of the T2's Buffer Copy Engine and the VHCI protocol
+follow what Linux's apple-bce driver (the t2linux project, GPL-2.0)
+documents.  No code is taken from it.

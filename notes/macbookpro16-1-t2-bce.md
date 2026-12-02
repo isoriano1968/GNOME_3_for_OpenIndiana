@@ -304,3 +304,33 @@ the internal keyboard.
 - applebce_debug defaults to 0 now; applebce-be-update.sh [base [debug]]
   writes /etc/system.d/applebce-debug for a test boot, and installs a
   patched usbvc from applebce-test/ too.
+- 2026-12-02 night, T2 audio: new driver ports/appleaudio (audio(4I)).
+  - The T2's audio is PCI function 3, pciex106b,1803 (prtconf names it
+    pci106b,1887 = subsystem; ACPI ADIO): BAR 0 4 MB (buffer struct and
+    the output rings), BAR 2 512 KB, BAR 4 64 KB (registers at 0xC000:
+    version, signature 0x19870423, buffer struct offset in BAR 0).
+  - Protocol (from t2linux aaudio, studied only): BCE queues
+    "com.apple.BridgeAudio.IntelToARM"/"ARMToIntel" (21 entries, 20
+    4-KB messages, one CQ of 0x80); message = tag "Snnn", type, device
+    id, message number, status, payload. ALIVE both ways, GET_DEVICE_LIST,
+    per device GET_PROPERTY uid/latency/'pft ' format, stream lists; the
+    buffer struct gives the output rings in BAR 0; the host gives the mic
+    a DMA ring (bytes/packet x 16640) + SET_INPUT_STREAM_ADDRESS_RANGES;
+    SET_REMOTE_ACCESS on. START_IO/STOP_IO per device; the T2 sends
+    UPDATE_TIMESTAMP commands (answered with their tag) while running.
+  - illumos: applebce exports applebce_hold()/rele() and its queue API;
+    appleaudio links -N drv/audio -N drv/applebce. One play engine
+    (stereo, S24 in the framework) to "Speaker", or "Codec Output" while
+    the jack is plugged (property listener on 'jack', chosen at engine
+    open); one record engine from "Digital Mic". ae_sync converts each
+    fragment into the T2's format (float32 by bit arithmetic, or integer;
+    L/R alternating over the speaker channels) in BAR 0, and back from
+    the mic ring. Position: host clock from START_IO, then whole
+    timestamp periods (measured over three, snapped to a fraction of the
+    ring). Soft volume (audio_dev_add_soft_volume).
+  - applebce.conf ddi-forceattach=1 (applebce before appleaudio; the
+    keyboard as console). Kit ~/t2-test3 on the Mac (everything:
+    applebce, appletp, usbvc 0012, appleaudio). Not run yet.
+  - Open questions for the first run (logged at boot with "?" lines):
+    the streams' formats and channel counts, ring sizes, the timestamp
+    period; whether the speakers need an amp/volume property set.

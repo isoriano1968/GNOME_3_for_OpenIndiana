@@ -30,7 +30,8 @@
 # appletp (the multitouch trackpad, with appletp.sha256, appletp_link.so,
 # 60-appletp-trackpad.conf, appletp-xorg, appletp-xorg.xml), it goes into
 # the BE too, with what its package would install, bound to the trackpad
-# interface instead of hid.  If the new driver hangs the Mac,
+# interface instead of hid.  The same for appleaudio (+ .conf, .sha256),
+# a patched usbvc and applebce.conf.  If the new driver hangs the Mac,
 # a power cycle boots the old BE again (beadm activate -t).
 
 PATH=/usr/sbin:/usr/bin:/sbin
@@ -98,6 +99,25 @@ if [ -f "$tp/usbvc" ]; then
 	echo "usbvc $(cat "$tp/usbvc.sha256")"
 	cp "$tp/usbvc" "$mnt/kernel/drv/amd64/usbvc"
 	chmod 755 "$mnt/kernel/drv/amd64/usbvc"
+fi
+rm -f "$mnt/etc/system.d/appleaudio-debug"
+# applebce.conf: attach at boot (before appleaudio)
+[ -f "$tp/applebce.conf" ] && cp "$tp/applebce.conf" "$mnt/kernel/drv/"
+# the T2's audio (ports/appleaudio), if there is one
+if [ -f "$tp/appleaudio" ]; then
+	if [ "$(cat "$tp/appleaudio.sha256")" != \
+	    "$(digest -a sha256 "$tp/appleaudio")" ]; then
+		echo "appleaudio: wrong sha256"
+		beadm umount "$be"; beadm destroy -F "$be"; exit 1
+	fi
+	echo "appleaudio $(cat "$tp/appleaudio.sha256")"
+	cp "$tp/appleaudio" "$mnt/kernel/drv/amd64/appleaudio"
+	chmod 755 "$mnt/kernel/drv/amd64/appleaudio"
+	cp "$tp/appleaudio.conf" "$mnt/kernel/drv/"
+	grep -q '^appleaudio ' "$mnt/etc/name_to_major" ||
+	    add_drv -b "$mnt" -n -i '"pciex106b,1803"' appleaudio
+	[ "$2" = debug ] && echo "set appleaudio:appleaudio_debug = 1" > \
+	    "$mnt/etc/system.d/appleaudio-debug"
 fi
 # bring-up logging for the test boot (remove the file to quiet it)
 rm -f "$mnt/etc/system.d/applebce-debug"

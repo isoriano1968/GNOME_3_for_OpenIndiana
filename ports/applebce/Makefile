@@ -26,10 +26,18 @@
 # Run on OpenIndiana with GNU make:
 #   gmake            build ./build/applebce
 #   gmake check      every undefined symbol must be in the kernel
+#   gmake publish    the IPS package driver/usb/applebce into REPO
 #   gmake clean      remove ./build
 
 COMPONENT_NAME=		applebce
 COMPONENT_LICENSE=	CDDL-1.0
+COMPONENT_LICENSE_FILE=	$(COMPONENT_NAME).license
+OSNET_VERSION=		0.5.11-2026.0.0.23395
+# .1: first package (VHCI host, selective suspend, quiet by default)
+PKG_VERSION=		$(OSNET_VERSION).1
+REPO?=			$(HOME)/oi-local-repo
+GATE?=			$(HOME)/src/oi-userland/tools/oi-manifest-gate
+PROTO=			$(BUILD_DIR)/proto
 
 BUILD_DIR=		$(CURDIR)/build
 SRC=			$(CURDIR)/src
@@ -110,8 +118,10 @@ $(BUILD_DIR)/applebce: $(OBJS)
 
 # Every symbol the module leaves undefined must be defined by the running
 # kernel (unix, genunix) or by misc/usba.
-KERNEL_OBJS=	/platform/i86pc/kernel/amd64/unix /kernel/amd64/genunix \
-		/kernel/misc/amd64/usba
+KERNEL_ROOT?=
+KERNEL_OBJS=	$(KERNEL_ROOT)/platform/i86pc/kernel/amd64/unix \
+		$(KERNEL_ROOT)/kernel/amd64/genunix \
+		$(KERNEL_ROOT)/kernel/misc/amd64/usba
 
 check: $(BUILD_DIR)/applebce
 	/usr/bin/nm -u -h $(BUILD_DIR)/applebce | awk '{print $$NF}' | \
@@ -124,7 +134,20 @@ check: $(BUILD_DIR)/applebce
 	echo "check: all `wc -l < $(BUILD_DIR)/undef.txt` undefined symbols \
 	    of applebce are in unix, genunix or misc/usba"
 
+publish: all check
+	rm -rf $(PROTO)
+	mkdir -p $(PROTO)
+	cp $(BUILD_DIR)/applebce $(COMPONENT_LICENSE_FILE) $(PROTO)/
+	/usr/bin/pkgmogrify -D PKG_VERSION=$(PKG_VERSION) \
+	    -D OSNET_VERSION=$(OSNET_VERSION) -D GATE_COMMIT=$(GATE_COMMIT) \
+	    -D COMPONENT_LICENSE="$(COMPONENT_LICENSE)" \
+	    $(COMPONENT_NAME).p5m > $(BUILD_DIR)/manifest
+	/usr/bin/pkglint $(BUILD_DIR)/manifest
+	$(GATE) $(REPO) $(BUILD_DIR)/manifest $(PROTO)
+	/usr/bin/pkgsend -s $(REPO) publish -d $(PROTO) \
+	    --fmri-in-manifest $(BUILD_DIR)/manifest
+
 clean:
 	rm -rf $(BUILD_DIR)
 
-.PHONY: all check clean
+.PHONY: all check publish clean

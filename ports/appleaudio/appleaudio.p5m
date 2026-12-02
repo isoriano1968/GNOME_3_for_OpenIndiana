@@ -1,0 +1,41 @@
+#
+# This file and its contents are supplied under the terms of the
+# Common Development and Distribution License ("CDDL"), version 1.0.
+# You may only use this file in accordance with the terms of version
+# 1.0 of the CDDL.
+#
+# A full copy of the text of the CDDL should have accompanied this
+# source.  A copy of the CDDL is also available via the Internet at
+# http://www.illumos.org/license/CDDL.
+#
+
+#
+# Copyright 2026 isoriano1968
+#
+
+set name=pkg.fmri value=pkg:/driver/audio/appleaudio@$(PKG_VERSION)
+set name=pkg.summary value="Apple T2 Mac audio driver"
+set name=pkg.description \
+    value="audio(4I) driver for the speakers, headphone jack and microphones of the 2018-2020 Intel Macs with the T2 chip (PCI 106b:1803, through the T2's BCE queues of driver/usb/applebce); playback goes to the speakers or, while plugged, the headphones (OpenIndiana project)"
+set name=info.classification value="org.opensolaris.category.2008:Drivers/Media"
+set name=illumos-gate.info.git-rev value=$(GATE_COMMIT)
+set name=variant.arch value=i386
+set name=variant.opensolaris.zone value=global value=nonglobal
+
+dir path=kernel group=sys mode=0755 owner=root variant.opensolaris.zone=global
+dir path=kernel/drv group=sys mode=0755 owner=root variant.opensolaris.zone=global
+dir path=kernel/drv/amd64 group=sys mode=0755 owner=root \
+    variant.opensolaris.zone=global
+file appleaudio path=kernel/drv/amd64/appleaudio group=sys mode=0755 \
+    owner=root reboot-needed=true variant.opensolaris.zone=global
+file appleaudio.conf path=kernel/drv/appleaudio.conf group=sys mode=0644 \
+    owner=root preserve=true variant.opensolaris.zone=global
+
+driver name=appleaudio alias=pciex106b,1803 variant.opensolaris.zone=global
+
+license appleaudio.license license="$(COMPONENT_LICENSE)"
+
+depend type=require fmri=driver/usb/applebce
+depend type=require fmri=system/kernel
+depend type=incorporate \
+    fmri=consolidation/osnet/osnet-incorporation@$(OSNET_VERSION)

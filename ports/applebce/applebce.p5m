@@ -1,0 +1,40 @@
+#
+# This file and its contents are supplied under the terms of the
+# Common Development and Distribution License ("CDDL"), version 1.0.
+# You may only use this file in accordance with the terms of version
+# 1.0 of the CDDL.
+#
+# A full copy of the text of the CDDL should have accompanied this
+# source.  A copy of the CDDL is also available via the Internet at
+# http://www.illumos.org/license/CDDL.
+#
+
+#
+# Copyright 2026 isoriano1968
+#
+
+set name=pkg.fmri value=pkg:/driver/usb/applebce@$(PKG_VERSION)
+set name=pkg.summary value="Apple T2 Buffer Copy Engine and virtual USB host"
+set name=pkg.description \
+    value="Driver for the Buffer Copy Engine of the Apple T2 chip (PCI 106b:1801) in the 2018-2020 Intel Macs, and the virtual USB host controller behind it, as a USBA host controller: the internal keyboard, the trackpad (see driver/input/appletp), the Touch Bar and the FaceTime camera appear as USB devices; idle devices are suspended (OpenIndiana project)"
+set name=info.classification value="org.opensolaris.category.2008:Drivers/Ports"
+set name=illumos-gate.info.git-rev value=$(GATE_COMMIT)
+set name=variant.arch value=i386
+set name=variant.opensolaris.zone value=global value=nonglobal
+
+dir path=kernel group=sys mode=0755 owner=root variant.opensolaris.zone=global
+dir path=kernel/drv group=sys mode=0755 owner=root variant.opensolaris.zone=global
+dir path=kernel/drv/amd64 group=sys mode=0755 owner=root \
+    variant.opensolaris.zone=global
+file applebce path=kernel/drv/amd64/applebce group=sys mode=0755 owner=root \
+    reboot-needed=true variant.opensolaris.zone=global
+
+# the T2's BCE function (the T2 also has other PCI functions)
+driver name=applebce perms="* 0644 root sys" alias=pciex106b,1801 \
+    variant.opensolaris.zone=global
+
+license applebce.license license="$(COMPONENT_LICENSE)"
+
+depend type=require fmri=system/kernel
+depend type=incorporate \
+    fmri=consolidation/osnet/osnet-incorporation@$(OSNET_VERSION)
