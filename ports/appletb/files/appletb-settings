@@ -1,0 +1,30 @@
+#!/sbin/sh
+#
+# This file and its contents are supplied under the terms of the
+# Common Development and Distribution License ("CDDL"), version 1.0.
+# You may only use this file in accordance with the terms of version
+# 1.0 of the CDDL.
+#
+# A full copy of the text of the CDDL should have accompanied this
+# source.  A copy of the CDDL is also available via the Internet at
+# http://www.illumos.org/license/CDDL.
+#
+# Copyright 2026 isoriano1968
+#
+# At boot: the saved Touch Bar mode (/etc/appletb/settings) to appletb.
+# On the T2 Macs the Touch Bar is a USB device behind the T2 (applebce),
+# found by hubd in the background: wait for it a little.
+
+. /lib/svc/share/smf_include.sh
+
+CTL=/dev/appletb/ctl
+[ -f /etc/appletb/settings ] || exit $SMF_EXIT_OK
+n=0
+while [ ! -c $CTL ] && [ $n -lt 20 ]; do
+	/usr/sbin/devfsadm -i appletb >/dev/null 2>&1
+	sleep 1
+	n=`expr $n + 1`
+done
+[ -c $CTL ] || exit $SMF_EXIT_OK
+/usr/sbin/appletbctl apply || exit $SMF_EXIT_ERR_CONFIG
+exit $SMF_EXIT_OK

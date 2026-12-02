@@ -1,0 +1,114 @@
+#!/usr/bin/python3.9
+#
+# This file and its contents are supplied under the terms of the
+# Common Development and Distribution License ("CDDL"), version 1.0.
+# You may only use this file in accordance with the terms of version
+# 1.0 of the CDDL.
+#
+# A full copy of the text of the CDDL should have accompanied this
+# source.  A copy of the CDDL is also available via the Internet at
+# http://www.illumos.org/license/CDDL.
+#
+
+#
+# Copyright 2026 isoriano1968
+#
+
+"""appletb-idle: dims the Touch Bar after dim-timeout seconds without
+keyboard or pointer input in the X session and turns it off off-timeout
+seconds later; any input turns it on again (as Linux's hid-appletb-kbd
+autodim).  The timeouts come from /etc/appletb/settings (appletbctl(8),
+the Mac Input settings app); the backlight goes through /dev/appletb/ctl.
+Started with the session (/etc/xdg/autostart/appletb-idle.desktop).
+"""
+
+import ctypes
+import ctypes.util
+import fcntl
+import os
+import struct
+import sys
+import time
+
+CTL = "/dev/appletb/ctl"
+SETTINGS = "/etc/appletb/settings"
+IOC_SET = (ord("a") << 16) | (ord("t") << 8) | 2
+VERS = 1
+OFF, DIM, ON = 0, 1, 2
+
+
+class XScreenSaverInfo(ctypes.Structure):
+    _fields_ = [("window", ctypes.c_ulong), ("state", ctypes.c_int),
+                ("kind", ctypes.c_int), ("til_or_since", ctypes.c_ulong),
+                ("idle", ctypes.c_ulong), ("eventMask", ctypes.c_ulong)]
+
+
+def timeouts():
+    dim, off = 60, 15
+    try:
+        with open(SETTINGS) as f:
+            for line in f:
+                k, _, v = line.strip().partition("=")
+                if k == "dim-timeout":
+                    dim = int(v)
+                elif k == "off-timeout":
+                    off = int(v)
+    except (OSError, ValueError):
+        pass
+    return dim, off
+
+
+def set_bright(b):
+    try:
+        fd = os.open(CTL, os.O_RDWR)
+    except OSError:
+        return False
+    try:
+        buf = bytearray(struct.pack("<Iiii4i", VERS, -1, b, 0, 0, 0, 0, 0))
+        fcntl.ioctl(fd, IOC_SET, buf)
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def main():
+    x11 = ctypes.CDLL(ctypes.util.find_library("X11") or "libX11.so.4")
+    xss = ctypes.CDLL(ctypes.util.find_library("Xss") or "libXss.so.1")
+    x11.XOpenDisplay.restype = ctypes.c_void_p
+    x11.XDefaultRootWindow.restype = ctypes.c_ulong
+    x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+    xss.XScreenSaverAllocInfo.restype = ctypes.POINTER(XScreenSaverInfo)
+    xss.XScreenSaverQueryInfo.argtypes = [
+        ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(XScreenSaverInfo)]
+    dpy = x11.XOpenDisplay(None)
+    if not dpy:
+        return 1
+    root = x11.XDefaultRootWindow(dpy)
+    info = xss.XScreenSaverAllocInfo()
+    state, last_read, dim, off = None, 0, 60, 15
+    while True:
+        now = time.monotonic()
+        if now - last_read > 30:
+            dim, off = timeouts()
+            last_read = now
+        if not os.path.exists(CTL):
+            time.sleep(10)
+            state = None
+            continue
+        if not xss.XScreenSaverQueryInfo(dpy, root, info):
+            return 1
+        idle = info.contents.idle / 1000.0
+        want = ON
+        if dim > 0 and idle >= dim:
+            want = DIM
+            if off > 0 and idle >= dim + off:
+                want = OFF
+        if want != state and set_bright(want):
+            state = want
+        time.sleep(0.5 if state != ON else 1.0)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

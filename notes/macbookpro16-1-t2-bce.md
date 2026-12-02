@@ -347,3 +347,28 @@ the internal keyboard.
   Touch Bar backlight device 8102 has no open pipe. Autosuspend is now
   only for applebce_autosuspend_ids (camera 8514, ALS 8262), and the
   removed-device port suspend too.
+- 2026-12-03, Touch Bar (T2): the bar stays blank with hid bound to
+  8302/8102 although nothing suspends them: the host must set the mode
+  (8302) and the backlight (8102), as Linux hid-appletb-kbd/-bl do. The
+  8302 has one interface in configuration 1 (the keys AND the mode
+  output report), so ports/appletb now binds usbif5ac,8302.config1.0
+  instead of hid and is that keyboard itself (appletb_kbd.c: kbtrans,
+  DDI_NT_KEYBOARD, linked under conskbd by the dacf ddi_keyboard rule, as
+  atopcase), and usbif5ac,8102.config1.0 for the backlight. Report
+  layouts come from the descriptors (appletb_report_layout(), unit test
+  13/13). T2 display states: on 1, dim 3, off 4 (T1: dim 2). Mode 1 Esc
+  and F1-F12; mode 2 (media icons) the T2 still sends F-keys: F10/F11/F12
+  become the keyboard page's Mute/Vol-/Vol+ (0x7f/0x81/0x80), F1-F9
+  nothing (no keyboard-page usage).
+  /dev/appletb/ctl (appletb_io.h, transparent or I_STR ioctls), the same
+  on T1 and T2: mode and backlight; appletbctl(8) (set/apply, saves
+  mode and dim/off timeouts in /etc/appletb/settings as root via the
+  "Mac Input Settings" profile); svc appletb-settings applies the mode at
+  boot; appletb-idle (XDG autostart, python + libXss) dims after
+  dim-timeout (60 s) and turns off off-timeout (15 s) later, any input on.
+  Mac Input 1.0-2026.0.0.3: "Touch Bar" section (mode, dim, off).
+- appleaudio 23395.1 published to oi-local with
+  /etc/pulse/default.pa.d/appleaudio.pa (no trailing .fail, so a user
+  default.pa loading the same module still starts).
+- Kit ~/t2-test6: applebce d79d9dfc, appleaudio 90f9da0e (= package),
+  appletp, usbvc, appletb aec36f0a + tools, mac-input.

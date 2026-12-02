@@ -114,10 +114,48 @@ if [ -f "$tp/appleaudio" ]; then
 	cp "$tp/appleaudio" "$mnt/kernel/drv/amd64/appleaudio"
 	chmod 755 "$mnt/kernel/drv/amd64/appleaudio"
 	cp "$tp/appleaudio.conf" "$mnt/kernel/drv/"
+	if [ -f "$tp/appleaudio.pa" ]; then
+		mkdir -p "$mnt/etc/pulse/default.pa.d"
+		cp "$tp/appleaudio.pa" "$mnt/etc/pulse/default.pa.d/"
+	fi
 	grep -q '^appleaudio ' "$mnt/etc/name_to_major" ||
 	    add_drv -b "$mnt" -n -i '"pciex106b,1803"' appleaudio
 	[ "$2" = debug ] && echo "set appleaudio:appleaudio_debug = 1" > \
 	    "$mnt/etc/system.d/appleaudio-debug"
+fi
+# the Touch Bar (ports/appletb) and its settings app, if there
+if [ -f "$tp/appletb" ]; then
+	if [ "$(cat "$tp/appletb.sha256")" != \
+	    "$(digest -a sha256 "$tp/appletb")" ]; then
+		echo "appletb: wrong sha256"
+		beadm umount "$be"; beadm destroy -F "$be"; exit 1
+	fi
+	echo "appletb $(cat "$tp/appletb.sha256")"
+	cp "$tp/appletb" "$mnt/kernel/drv/amd64/appletb"
+	chmod 755 "$mnt/kernel/drv/amd64/appletb"
+	cp "$tp/appletb_link.so" "$mnt/usr/lib/devfsadm/linkmod/"
+	cp "$tp/appletbctl" "$mnt/usr/sbin/appletbctl"
+	chmod 555 "$mnt/usr/sbin/appletbctl"
+	mkdir -p "$mnt/etc/appletb" "$mnt/usr/lib/appletb" \
+	    "$mnt/lib/svc/manifest/system/input" "$mnt/etc/xdg/autostart"
+	cp "$tp/appletb-settings" "$mnt/lib/svc/method/"
+	chmod 555 "$mnt/lib/svc/method/appletb-settings"
+	cp "$tp/appletb-settings.xml" "$mnt/lib/svc/manifest/system/input/"
+	cp "$tp/appletb-idle" "$mnt/usr/lib/appletb/appletb-idle"
+	chmod 555 "$mnt/usr/lib/appletb/appletb-idle"
+	cp "$tp/appletb-idle.desktop" "$mnt/etc/xdg/autostart/"
+	cp "$tp/appletb.exec_attr" "$mnt/etc/security/exec_attr.d/appletb"
+	if grep -q '^appletb ' "$mnt/etc/name_to_major"; then
+		update_drv -b "$mnt" -a -i '"usbif5ac,8302.config1.0"' appletb
+		update_drv -b "$mnt" -a -i '"usbif5ac,8102.config1.0"' appletb
+		update_drv -b "$mnt" -a -m 'ctl 0666 root sys' appletb
+	else
+		add_drv -b "$mnt" -n -m 'ctl 0666 root sys' -i \
+		    '"usbif5ac,8302.config1.0" "usbif5ac,8102.config1.0"' \
+		    appletb
+	fi
+	[ -f "$tp/mac-input" ] && cp "$tp/mac-input" "$mnt/usr/bin/mac-input" &&
+	    chmod 555 "$mnt/usr/bin/mac-input"
 fi
 # bring-up logging for the test boot (remove the file to quiet it)
 rm -f "$mnt/etc/system.d/applebce-debug"

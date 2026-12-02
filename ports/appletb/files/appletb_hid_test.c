@@ -27,6 +27,7 @@
 #include <sys/types.h>
 #include <stdio.h>
 #include <strings.h>
+#include <sys/sysmacros.h>
 
 #define	REPORT_INPUT	1
 #define	REPORT_OUTPUT	2
@@ -86,6 +87,21 @@ main(void)
 	/* keyboard key range: usage 0x0007003a (F1) is in the input array */
 	CHECK(appletb_find_usage(tb, sizeof (tb), 0x00010006, 0x0007003a, &f));
 	CHECK(f.af_rid == 1 && f.af_type == REPORT_INPUT);
+	/* layouts: the mode byte, and the display after a 64-bit field */
+	{
+		int pos;
+		uint_t sz, bits;
+
+		bits = appletb_report_layout(tb, sizeof (tb), REPORT_OUTPUT, 2,
+		    0x00ff0004, &pos, &sz);
+		CHECK(bits == 8 && pos == 0 && sz == 8);
+		bits = appletb_report_layout(tb, sizeof (tb), REPORT_FEATURE,
+		    3, 0xff120021, &pos, &sz);
+		CHECK(bits == 64 + 80 && pos == 64 && sz == 8);
+		bits = appletb_report_layout(tb, sizeof (tb), REPORT_FEATURE,
+		    3, 0xff120020, &pos, &sz);
+		CHECK(pos == -1);
+	}
 	/* truncated descriptors: no overrun, not found */
 	CHECK(!appletb_find_usage(tb, 25, 0x00010006, 0x00ff0004, &f));
 	CHECK(!appletb_find_usage(tb, 0, 0x00010006, 0x00ff0004, &f));

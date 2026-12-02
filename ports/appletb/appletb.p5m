@@ -13,14 +13,17 @@
 # Copyright 2026 isoriano1968
 #
 
-# driver/input/appletb: binds to one interface of the Apple iBridge (USB
-# 05ac:8600, configuration 1): the light-sensor HID interface $(ALS_IF), more
-# specific than hid's class alias.  The Touch Bar interface stays with hid.
+# driver/input/appletb: the Touch Bar.  T1 Macs: binds to one interface of
+# the Apple iBridge (USB 05ac:8600, configuration 1), the light-sensor HID
+# interface $(ALS_IF); the Touch Bar interface stays with hid.  T2 Macs
+# (behind applebce): binds the Touch Bar keyboard interface (05ac:8302
+# interface 0) instead of hid, being its keyboard, and the backlight device
+# (05ac:8102); all aliases are more specific than hid's class alias.
 
 set name=pkg.fmri value=pkg:/driver/input/appletb@$(PKG_VERSION)
-set name=pkg.summary value="Apple T1 Touch Bar driver (MacBook Pro 2016-2017)"
+set name=pkg.summary value="Apple Touch Bar driver (MacBook Pro 2016-2020, T1 and T2)"
 set name=pkg.description \
-    value="Turns on the Touch Bar of the MacBook Pro 2016-2017 (Apple T1 iBridge, USB 05ac:8600) and puts it in function-key mode (Esc, F1-F12; tunable appletb_mode: 0 Esc only, 1 F-keys, 2 special keys, 3 off). The keys reach the console and X through hid and usbkbm (OpenIndiana project)"
+    value="Turns on the Touch Bar of the MacBook Pros with a Touch Bar (2016-2017 Apple T1 iBridge, USB 05ac:8600; 2018-2020 Apple T2, USB 05ac:8302/8102 through driver/usb/applebce) and chooses what it shows: Esc and F1-F12, or the special keys whose volume keys are the keyboard's volume keys. appletbctl(8) and the Mac Input settings app change the mode and the dim and off timeouts; a session agent dims the bar when idle (OpenIndiana project)"
 set name=info.classification value="org.opensolaris.category.2008:Drivers/Other Peripherals"
 set name=variant.arch value=i386
 set name=variant.opensolaris.zone value=global value=nonglobal
@@ -35,12 +38,36 @@ file appletb path=kernel/drv/amd64/appletb group=sys mode=0755 owner=root \
 # usb5ac,1281: Apple's recovery-mode device.  appletb does not attach to
 # it; for the T1 (CPID:8002) it says, when it probes the device, that the Touch Bar
 # firmware is not running.
-driver name=appletb alias=usbif5ac,8600.config1.$(ALS_IF) alias=usb5ac,1281 \
+driver name=appletb perms="ctl 0666 root sys" perms="keyboard 0600 root sys" \
+    alias=usbif5ac,8600.config1.$(ALS_IF) alias=usb5ac,1281 \
+    alias=usbif5ac,8302.config1.0 alias=usbif5ac,8102.config1.0 \
     variant.opensolaris.zone=global
+
+file appletb_link.so path=usr/lib/devfsadm/linkmod/appletb_link.so \
+    group=sys mode=0755 owner=root variant.opensolaris.zone=global
+file appletbctl path=usr/sbin/appletbctl group=bin mode=0555 owner=root \
+    variant.opensolaris.zone=global
+dir path=etc/appletb group=sys mode=0755 owner=root \
+    variant.opensolaris.zone=global
+file appletb-settings path=lib/svc/method/appletb-settings group=bin \
+    mode=0555 owner=root variant.opensolaris.zone=global
+file appletb-settings.xml \
+    path=lib/svc/manifest/system/input/appletb-settings.xml group=sys \
+    mode=0444 owner=root restart_fmri=svc:/system/manifest-import:default \
+    variant.opensolaris.zone=global
+dir path=usr/lib/appletb group=bin mode=0755 owner=root
+file appletb-idle path=usr/lib/appletb/appletb-idle group=bin mode=0555 \
+    owner=root
+file appletb-idle.desktop path=etc/xdg/autostart/appletb-idle.desktop \
+    group=sys mode=0444 owner=root
+file appletb.exec_attr path=etc/security/exec_attr.d/appletb group=sys \
+    mode=0444 owner=root variant.opensolaris.zone=global
 
 license appletb.license license="$(COMPONENT_LICENSE)"
 
 depend type=require fmri=system/kernel
 depend type=require fmri=driver/usb
+depend type=require fmri=runtime/python-39
+depend type=require fmri=x11/library/libxscrnsaver
 depend type=incorporate \
     fmri=consolidation/osnet/osnet-incorporation@$(OSNET_VERSION)

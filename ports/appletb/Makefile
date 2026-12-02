@@ -96,7 +96,11 @@ CWARN=		-Wall -Werror -Wno-missing-braces -Wno-sign-compare \
 		-Wno-unused-parameter -Wno-missing-field-initializers \
 		-Wno-empty-body -Wno-parentheses
 
-all: $(BUILD_DIR)/appletb
+OBJS=		appletb.o appletb_kbd.o
+HDRS=		$(SRC)/appletb.h $(SRC)/appletb_io.h
+
+all: $(BUILD_DIR)/appletb $(BUILD_DIR)/appletb_link.so \
+    $(BUILD_DIR)/appletbctl
 
 $(ARCHIVE_DIR)/$(COMPONENT_ARCHIVE):
 	mkdir -p $(ARCHIVE_DIR)
@@ -114,16 +118,27 @@ $(BUILD_DIR)/.headers: $(ARCHIVE_DIR)/$(COMPONENT_ARCHIVE)
 	    '$(COMPONENT_SRC)/usr/src/uts/intel/*.h'
 	touch $@
 
-$(BUILD_DIR)/appletb.o: $(SRC)/appletb.c $(BUILD_DIR)/.headers
+$(BUILD_DIR)/%.o: $(SRC)/%.c $(HDRS) $(BUILD_DIR)/.headers
 	mkdir -p $(BUILD_DIR)
-	$(CC) $(CFLAGS) $(CPPFLAGS) $(CWARN) -c -o $@ $(SRC)/appletb.c
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(CWARN) -c -o $@ $<
 
-$(BUILD_DIR)/appletb: $(BUILD_DIR)/appletb.o
+$(BUILD_DIR)/appletb: $(OBJS:%=$(BUILD_DIR)/%)
 	# relative -o: ld -r names its output in a FILE symbol (no build path)
-	cd $(@D) && $(LD) -r -dy -N misc/usba -o $(@F).tmp $<
+	cd $(@D) && $(LD) -r -dy -N misc/usba -N misc/kbtrans -o $(@F).tmp \
+	    $(OBJS)
 	$(CTFCONVERT) -l $(COMPONENT_NAME) -o $@.tmp $@.tmp
 	mv $@.tmp $@
 	/usr/bin/digest -a sha256 $@
+
+$(BUILD_DIR)/appletb_link.so: files/appletb_link.c
+	mkdir -p $(BUILD_DIR)
+	$(CC) -m32 -O2 -std=gnu17 -Wall -Wextra -Werror -fPIC -shared \
+	    -Wl,-happletb_link.so -o $@ $< -ldevinfo -lc
+
+$(BUILD_DIR)/appletbctl: files/appletbctl.c $(SRC)/appletb_io.h
+	mkdir -p $(BUILD_DIR)
+	$(CC) -m64 -O2 -std=gnu99 -Wall -Wextra -Werror -I$(SRC) -o $@ \
+	    files/appletbctl.c
 
 # The descriptor lookup, cut out of src/appletb.c, and its unit test.
 $(BUILD_DIR)/appletb_hid_lookup.h: $(SRC)/appletb.c
@@ -142,7 +157,8 @@ $(BUILD_DIR)/appletb_hid_test: files/appletb_hid_test.c \
 KERNEL_ROOT?=
 KERNEL_OBJS=	$(KERNEL_ROOT)/platform/i86pc/kernel/amd64/unix \
 		$(KERNEL_ROOT)/kernel/amd64/genunix \
-		$(KERNEL_ROOT)/kernel/misc/amd64/usba
+		$(KERNEL_ROOT)/kernel/misc/amd64/usba \
+		$(KERNEL_ROOT)/kernel/misc/amd64/kbtrans
 check: $(BUILD_DIR)/appletb $(BUILD_DIR)/appletb_hid_test
 	$(BUILD_DIR)/appletb_hid_test
 	/usr/bin/nm -u -h $(BUILD_DIR)/appletb | awk '{print $$NF}' | \
@@ -153,13 +169,18 @@ check: $(BUILD_DIR)/appletb $(BUILD_DIR)/appletb_hid_test
 	@missing=`LC_ALL=C comm -23 $(BUILD_DIR)/undef.txt $(BUILD_DIR)/kdefs.txt`; \
 	if [ -n "$$missing" ]; then echo "undefined: $$missing"; exit 1; fi; \
 	echo "check: all `wc -l < $(BUILD_DIR)/undef.txt` undefined symbols \
-	    of appletb are in unix, genunix or misc/usba"
+	    of appletb are in unix, genunix, misc/usba or misc/kbtrans"
 	/usr/bin/elfdump -d $(BUILD_DIR)/appletb | grep NEEDED
 
 publish: check
 	rm -rf $(PROTO)
 	mkdir -p $(PROTO)
-	cp $(BUILD_DIR)/appletb $(COMPONENT_LICENSE_FILE) $(PROTO)/
+	cp $(BUILD_DIR)/appletb $(BUILD_DIR)/appletb_link.so \
+	    $(BUILD_DIR)/appletbctl $(COMPONENT_LICENSE_FILE) \
+	    files/appletb-settings files/appletb-settings.xml \
+	    files/appletb-idle files/appletb-idle.desktop \
+	    files/appletb.exec_attr $(PROTO)/
+	/usr/sbin/svccfg validate files/appletb-settings.xml
 	/usr/bin/pkgmogrify -D PKG_VERSION=$(PKG_VERSION) \
 	    -D OSNET_VERSION=$(OSNET_VERSION) -D ALS_IF=$(ALS_IF) \
 	    -D COMPONENT_LICENSE="$(COMPONENT_LICENSE)" \

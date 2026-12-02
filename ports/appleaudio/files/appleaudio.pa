@@ -1,9 +1,9 @@
 # driver/audio/appleaudio: PulseAudio on the T2 Macs' speakers/headphones
 # and microphones.  OI's PulseAudio has module-oss (no module-solaris);
 # the T2's OSS node is stable by name, /dev/dsp<N> numbers are not.
-# /etc/pulse/default.pa includes this directory at its end.
+# /etc/pulse/default.pa includes this directory at its end (in .nofail
+# mode, so a user default.pa that loads the same module again still starts).
 .nofail
 load-module module-oss device=/dev/sound/appleaudio:0dsp sink_name=macbook_speakers source_name=macbook_mic rate=48000 channels=2
 set-default-sink macbook_speakers
 set-default-source macbook_mic
-.fail

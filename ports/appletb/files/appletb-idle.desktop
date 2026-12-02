@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Touch Bar idle dimming
+Comment=Dims the Touch Bar when the keyboard and pointer are idle
+Exec=/usr/lib/appletb/appletb-idle
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+OnlyShowIn=GNOME;MATE;XFCE;

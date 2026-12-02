@@ -1,0 +1,58 @@
+#
+# This file and its contents are supplied under the terms of the
+# Common Development and Distribution License ("CDDL"), version 1.0.
+# You may only use this file in accordance with the terms of version
+# 1.0 of the CDDL.
+#
+# A full copy of the text of the CDDL should have accompanied this
+# source.  A copy of the CDDL is also available via the Internet at
+# http://www.illumos.org/license/CDDL.
+#
+
+#
+# Copyright 2026 isoriano1968
+#
+
+set name=pkg.fmri value=pkg:/desktop/preference/mac-input@$(PKG_VERSION)
+set name=pkg.summary value="Keyboard & Trackpad: MacBook input settings"
+set name=pkg.description \
+    value="GTK 4 application for the internal keyboard and trackpad of the 2015-2017 Intel MacBooks (atopcase(4D): tap to click, two-finger right click, natural and horizontal scrolling, pointer and scroll speed, the Apple ISO key swap, keyboard backlight), the screen brightness of dual-GPU MacBook Pros (applegmux) and the keyboard layout of the session and of the whole system (console and login screen)"
+set name=pkg.human-version value=$(COMPONENT_VERSION)
+set name=info.classification \
+    value="org.opensolaris.category.2008:Applications/Configuration and Preferences"
+set name=org.opensolaris.consolidation value=userland
+set name=variant.arch value=i386
+dir path=etc group=sys mode=0755 owner=root
+dir path=etc/security group=sys mode=0755 owner=root
+dir path=etc/security/exec_attr.d group=sys mode=0755 owner=root
+file path=etc/security/exec_attr.d/mac-input group=sys mode=0444 \
+    owner=root restart_fmri=svc:/system/rbac:default
+dir path=etc/security/prof_attr.d group=sys mode=0755 owner=root
+file path=etc/security/prof_attr.d/mac-input group=sys mode=0444 \
+    owner=root restart_fmri=svc:/system/rbac:default
+dir path=usr group=sys mode=0755 owner=root
+dir path=usr/bin group=bin mode=0755 owner=root
+file path=usr/bin/mac-input group=bin mode=0555 owner=root
+dir path=usr/lib group=bin mode=0755 owner=root
+dir path=usr/lib/mac-input group=bin mode=0755 owner=root
+file path=usr/lib/mac-input/set-system-layout group=bin mode=0555 owner=root
+dir path=usr/share group=sys mode=0755 owner=root
+dir path=usr/share/applications group=other mode=0755 owner=root
+file path=usr/share/applications/$(APP_ID).desktop group=bin mode=0444 \
+    owner=root restart_fmri=svc:/application/desktop-cache/desktop-mime-cache:default
+dir path=usr/share/icons group=other mode=0755 owner=root
+dir path=usr/share/icons/hicolor group=other mode=0755 owner=root
+dir path=usr/share/icons/hicolor/scalable group=other mode=0755 owner=root
+dir path=usr/share/icons/hicolor/scalable/apps group=other mode=0755 \
+    owner=root
+file path=usr/share/icons/hicolor/scalable/apps/$(APP_ID).svg group=bin \
+    mode=0444 owner=root \
+    restart_fmri=svc:/application/desktop-cache/icon-cache:default
+license mac-input.license license=CDDL
+depend type=require fmri=pkg:/runtime/python-39
+depend type=require fmri=pkg:/library/python/pygobject-39
+depend type=require fmri=pkg:/library/desktop/gtk4
+depend type=require fmri=pkg:/x11/keyboard/setxkbmap
+depend type=optional fmri=pkg:/driver/input/atopcase@0.5.11-2026.0.0.23395.5
+depend type=optional fmri=pkg:/driver/graphics/applegmux
+depend type=optional fmri=pkg:/driver/input/appletb

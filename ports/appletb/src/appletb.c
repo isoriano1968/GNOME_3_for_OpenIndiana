@@ -67,18 +67,23 @@
 #include <sys/sysmacros.h>
 #include <sys/strsun.h>
 #include <sys/usb/usba.h>
+#include <sys/file.h>
 
-#define	APPLETB_MODE_ESC	0
-#define	APPLETB_MODE_FN		1
-#define	APPLETB_MODE_SPCL	2
-#define	APPLETB_MODE_OFF	3
+#include "appletb_io.h"
 
+/* the display states the bar knows; dim differs between T1 and T2 */
 #define	APPLETB_DISP_ON		1
-#define	APPLETB_DISP_DIM	2
+#define	APPLETB_DISP_DIM_T1	2
+#define	APPLETB_DISP_DIM_T2	3
 #define	APPLETB_DISP_OFF	4
 
+/*
+ * The settings of every Touch Bar on the system (one per Mac): set at
+ * boot from /etc/system ("set appletb:appletb_mode = 2"), changed at run
+ * time through /dev/appletb/ctl.
+ */
 int appletb_mode = APPLETB_MODE_FN;
-int appletb_disp = APPLETB_DISP_ON;
+int appletb_bright = APPLETB_BRIGHT_ON;
 
 /* HID class */
 #define	APPLETB_HID_CLASS	3
@@ -91,6 +96,7 @@ int appletb_disp = APPLETB_DISP_ON;
 #define	USAGE_TB_MODE		0x00ff0004
 #define	USAGE_APPLE_APP		0xff120001	/* application collection */
 #define	USAGE_TB_DISP		0xff120021
+#define	USAGE_KBD_LCTRL		0x000700e0
 
 #define	APPLETB_DISP_REPORT_LEN	11
 
@@ -99,23 +105,14 @@ int appletb_disp = APPLETB_DISP_ON;
 #define	REPORT_OUTPUT		2
 #define	REPORT_FEATURE		3
 
-typedef struct appletb_field {
-	boolean_t	af_found;
-	uint8_t		af_rid;
-	uint8_t		af_type;	/* REPORT_* */
-} appletb_field_t;
-
-typedef struct appletb {
-	dev_info_t		*atb_dip;
-	usb_client_dev_data_t	*atb_dev_data;
-	kmutex_t		atb_lock;
-	int			atb_own_if;
-	int			atb_tb_if;	/* -1: not found */
-	appletb_field_t		atb_mode;
-	appletb_field_t		atb_disp;
-} appletb_t;
+#include "appletb.h"
 
 static void *appletb_statep;
+
+/* the attached instances: a setting goes to all of them */
+#define	APPLETB_MAXINST		4
+static kmutex_t appletb_glock;
+static appletb_t *appletb_inst[APPLETB_MAXINST];
 
 /* appletb hid lookup: begin (also built by the port's userland unit test) */
 
@@ -226,6 +223,99 @@ appletb_find_usage(const uint8_t *d, size_t len, uint32_t app, uint32_t usage,
 #undef	ATB_MAX_USAGES
 }
 
+/*
+ * The layout of report (type, rid): its length in bits, and the bit
+ * offset and size of the first field that carries `usage' (pos -1 when
+ * none).  The report id byte, if any, is not counted.
+ */
+static uint_t
+appletb_report_layout(const uint8_t *d, size_t len, uint8_t rtype,
+    uint8_t want_rid, uint32_t usage, int *pos, uint_t *fsize)
+{
+#define	ATB_MAX_USAGES	32
+	uint32_t page = 0, usages[ATB_MAX_USAGES], umin = 0, umax = 0;
+	uint32_t rsize = 0, rcount = 0;
+	uint_t nusages = 0, bits = 0, i;
+	boolean_t range = B_FALSE;
+	uint8_t rid = 0;
+	size_t off = 0;
+
+	*pos = -1;
+	*fsize = 0;
+	while (off < len) {
+		uint8_t pfx = d[off++];
+		uint_t size = pfx & 0x3, type = (pfx >> 2) & 0x3;
+		uint_t tag = pfx >> 4;
+		uint32_t v = 0;
+
+		if (pfx == 0xfe) {
+			if (off + 2 > len)
+				break;
+			off += 2 + d[off];
+			continue;
+		}
+		if (size == 3)
+			size = 4;
+		if (off + size > len)
+			break;
+		for (i = 0; i < size; i++)
+			v |= (uint32_t)d[off + i] << (8 * i);
+		off += size;
+		if (type == 1) {
+			if (tag == 0x0)
+				page = v;
+			else if (tag == 0x7)
+				rsize = v;
+			else if (tag == 0x8)
+				rid = v & 0xff;
+			else if (tag == 0x9)
+				rcount = v;
+			continue;
+		}
+		if (type == 2) {
+			uint32_t full = size == 4 ? v : (page << 16) | v;
+
+			if (tag == 0x0 && nusages < ATB_MAX_USAGES)
+				usages[nusages++] = full;
+			else if (tag == 0x1) {
+				umin = full;
+				range = B_TRUE;
+			} else if (tag == 0x2) {
+				umax = full;
+				range = B_TRUE;
+			}
+			continue;
+		}
+		if (type == 0 && (tag == 0x8 || tag == 0x9 || tag == 0xb)) {
+			uint8_t t = tag == 0x8 ? REPORT_INPUT :
+			    tag == 0x9 ? REPORT_OUTPUT : REPORT_FEATURE;
+
+			if (t == rtype && rid == want_rid) {
+				for (i = 0; i < rcount && *pos < 0; i++) {
+					uint32_t u = nusages > 0 ?
+					    usages[MIN(i, nusages - 1)] :
+					    range ? umin + i : 0;
+
+					if (u == usage || (range &&
+					    usage >= umin && usage <= umax &&
+					    nusages == 0 && umin + i == usage)) {
+						*pos = (int)(bits + i * rsize);
+						*fsize = rsize;
+					}
+				}
+				bits += rsize * rcount;
+			}
+		}
+		if (type == 0) {
+			nusages = 0;
+			range = B_FALSE;
+			umin = umax = 0;
+		}
+	}
+	return (bits);
+#undef	ATB_MAX_USAGES
+}
+
 /* appletb hid lookup: end */
 
 /* GET_DESCRIPTOR(report) of interface `ifno'; the caller frees *mpp. */
@@ -256,9 +346,26 @@ appletb_get_rdesc(appletb_t *atb, int ifno, mblk_t **mpp)
 	return (*mpp != NULL ? 0 : EIO);
 }
 
+#define	USAGE_TB_AUX1		0xff120020
+
+/* the layout of a found report, from the descriptor */
+static void
+appletb_layout(const uint8_t *d, size_t len, const appletb_field_t *af,
+    uint32_t usage, appletb_report_t *ar)
+{
+	ar->ar_type = af->af_type;
+	ar->ar_rid = af->af_rid;
+	ar->ar_bits = appletb_report_layout(d, len, af->af_type, af->af_rid,
+	    usage, &ar->ar_pos, &ar->ar_size);
+	(void) appletb_report_layout(d, len, af->af_type, af->af_rid,
+	    USAGE_TB_AUX1, &ar->ar_aux, &ar->ar_auxsize);
+}
+
 /*
  * Look at every HID interface of the current configuration for the Touch
- * Bar's mode and display reports.
+ * Bar's mode report (the T1's Touch Bar interface; the T2's 8302 keyboard
+ * interface) and its display report (the T1's same interface; the T2's
+ * 8102 backlight device).
  */
 static void
 appletb_find_touchbar(appletb_t *atb)
@@ -267,6 +374,7 @@ appletb_find_touchbar(appletb_t *atb)
 	uint_t i;
 
 	atb->atb_tb_if = -1;
+	atb->atb_disp_if = -1;
 	if (cfg == NULL)
 		return;
 	for (i = 0; i < cfg->cfg_n_if; i++) {
@@ -293,19 +401,32 @@ appletb_find_touchbar(appletb_t *atb)
 		    "descriptor %lu bytes%s%s\n", id->bInterfaceNumber,
 		    (ulong_t)MBLKL(mp), mode.af_found ? ", touch bar mode" : "",
 		    disp.af_found ? ", touch bar display" : "");
-		freemsg(mp);
-		if (mode.af_found) {
+		if (mode.af_found && atb->atb_tb_if < 0) {
+			appletb_field_t keys;
+
 			atb->atb_tb_if = id->bInterfaceNumber;
 			atb->atb_mode = mode;
-			atb->atb_disp = disp;
-			return;
+			/* the keys' input report (the modifiers are in it) */
+			if (appletb_find_usage(mp->b_rptr, MBLKL(mp),
+			    USAGE_GD_KEYBOARD, USAGE_KBD_LCTRL, &keys) &&
+			    keys.af_type == REPORT_INPUT)
+				atb->atb_kbd.ak_rid = keys.af_rid;
+			appletb_layout(mp->b_rptr, MBLKL(mp), &mode,
+			    USAGE_TB_MODE, &atb->atb_mode_rep);
 		}
+		if (disp.af_found && atb->atb_disp_if < 0) {
+			atb->atb_disp_if = id->bInterfaceNumber;
+			atb->atb_disp = disp;
+			appletb_layout(mp->b_rptr, MBLKL(mp), &disp,
+			    USAGE_TB_DISP, &atb->atb_disp_rep);
+		}
+		freemsg(mp);
 	}
 }
 
 static int
 appletb_xfer_out(appletb_t *atb, uchar_t bmRequestType, uint16_t wValue,
-    const uint8_t *data, uint16_t len)
+    int ifno, const uint8_t *data, uint16_t len)
 {
 	usb_ctrl_setup_t setup;
 	usb_cr_t cr;
@@ -322,7 +443,7 @@ appletb_xfer_out(appletb_t *atb, uchar_t bmRequestType, uint16_t wValue,
 		setup.bmRequestType = bmRequestType;
 		setup.bRequest = HID_REQ_SET_REPORT;
 		setup.wValue = wValue;
-		setup.wIndex = (uint16_t)atb->atb_tb_if;
+		setup.wIndex = (uint16_t)ifno;
 		setup.wLength = len;
 		rv = usb_pipe_ctrl_xfer_wait(atb->atb_dev_data->dev_default_ph,
 		    &setup, &mp, &cr, &cbf, 0);
@@ -337,37 +458,192 @@ appletb_xfer_out(appletb_t *atb, uchar_t bmRequestType, uint16_t wValue,
 	return (EIO);
 }
 
-/* Turn the bar on and set its mode, as the tunables say. */
+/* put `v' into the report buffer (after the id byte) at bit pos */
+static void
+appletb_setbits(uint8_t *buf, uint_t pos, uint_t size, uint32_t v)
+{
+	uint_t i;
+
+	for (i = 0; i < size && i < 32; i++) {
+		uint_t bit = pos + i;
+
+		if (v & (1U << i))
+			buf[bit / 8] |= 1 << (bit % 8);
+		else
+			buf[bit / 8] &= ~(1 << (bit % 8));
+	}
+}
+
+/*
+ * A report with one value set (and the T2 display's auxiliary field set
+ * to 1), as a class SET_REPORT to the interface; the layout comes from
+ * the descriptor.  B_FALSE when the layout is unknown.
+ */
+static int
+appletb_send_field(appletb_t *atb, int ifno, const appletb_report_t *ar,
+    uint32_t v)
+{
+	uint8_t buf[64];
+	uint_t n, hdr = ar->ar_rid != 0 ? 1 : 0;
+
+	n = (ar->ar_bits + 7) / 8;
+	if (ar->ar_pos < 0 || n == 0 || hdr + n > sizeof (buf))
+		return (ENOTSUP);
+	bzero(buf, sizeof (buf));
+	buf[0] = ar->ar_rid;
+	if (ar->ar_aux >= 0)
+		appletb_setbits(buf + hdr, ar->ar_aux, ar->ar_auxsize, 1);
+	appletb_setbits(buf + hdr, ar->ar_pos, ar->ar_size, v);
+	return (appletb_xfer_out(atb, USB_DEV_REQ_HOST_TO_DEV |
+	    USB_DEV_REQ_TYPE_CLASS | USB_DEV_REQ_RCPT_IF,
+	    (ar->ar_type << 8) | ar->ar_rid, ifno, buf, hdr + n));
+}
+
+/* Set the display and the mode, as the settings say. */
 static void
 appletb_apply(appletb_t *atb)
 {
 	uint8_t disp[APPLETB_DISP_REPORT_LEN];
 	uint8_t mode = (uint8_t)appletb_mode;
+	uint8_t state;
+	int ret;
+
+	switch (appletb_bright) {
+	case APPLETB_BRIGHT_OFF:
+		state = APPLETB_DISP_OFF;
+		break;
+	case APPLETB_BRIGHT_DIM:
+		state = atb->atb_t2 ? APPLETB_DISP_DIM_T2 : APPLETB_DISP_DIM_T1;
+		break;
+	default:
+		state = APPLETB_DISP_ON;
+		break;
+	}
 
 	mutex_enter(&atb->atb_lock);
-	if (atb->atb_tb_if < 0) {
-		mutex_exit(&atb->atb_lock);
-		return;
-	}
-	if (atb->atb_disp.af_found) {
-		bzero(disp, sizeof (disp));
-		disp[0] = atb->atb_disp.af_rid;
-		disp[1] = 1;
-		disp[2] = (uint8_t)appletb_disp;
-		if (appletb_xfer_out(atb, USB_DEV_REQ_HOST_TO_DEV |
-		    USB_DEV_REQ_TYPE_CLASS | USB_DEV_REQ_RCPT_IF,
-		    (atb->atb_disp.af_type << 8) | atb->atb_disp.af_rid,
-		    disp, sizeof (disp)) != 0)
+	if (atb->atb_disp_if >= 0) {
+		if (atb->atb_t2) {
+			ret = appletb_send_field(atb, atb->atb_disp_if,
+			    &atb->atb_disp_rep, state);
+		} else {
+			/* the T1's 11-byte display report */
+			bzero(disp, sizeof (disp));
+			disp[0] = atb->atb_disp.af_rid;
+			disp[1] = 1;
+			disp[2] = state;
+			ret = appletb_xfer_out(atb, USB_DEV_REQ_HOST_TO_DEV |
+			    USB_DEV_REQ_TYPE_CLASS | USB_DEV_REQ_RCPT_IF,
+			    (atb->atb_disp.af_type << 8) | atb->atb_disp.af_rid,
+			    atb->atb_disp_if, disp, sizeof (disp));
+		}
+		if (ret != 0)
 			dev_err(atb->atb_dip, CE_WARN, "!cannot set the touch "
-			    "bar display to %d", appletb_disp);
+			    "bar display to %u (%d)", state, ret);
 	}
-	if (appletb_xfer_out(atb, USB_DEV_REQ_HOST_TO_DEV |
-	    USB_DEV_REQ_TYPE_VENDOR | USB_DEV_REQ_RCPT_DEV,
-	    (atb->atb_mode.af_type << 8) | atb->atb_mode.af_rid,
-	    &mode, 1) != 0)
-		dev_err(atb->atb_dip, CE_WARN, "!cannot set the touch bar "
-		    "mode to %d", appletb_mode);
+	if (atb->atb_tb_if >= 0) {
+		if (atb->atb_t2) {
+			/* the T2: a class SET_REPORT of the mode report */
+			ret = appletb_send_field(atb, atb->atb_tb_if,
+			    &atb->atb_mode_rep, mode);
+		} else {
+			/* the T1: a vendor request with the mode byte */
+			ret = appletb_xfer_out(atb, USB_DEV_REQ_HOST_TO_DEV |
+			    USB_DEV_REQ_TYPE_VENDOR | USB_DEV_REQ_RCPT_DEV,
+			    (atb->atb_mode.af_type << 8) | atb->atb_mode.af_rid,
+			    atb->atb_tb_if, &mode, 1);
+		}
+		if (ret != 0)
+			dev_err(atb->atb_dip, CE_WARN, "!cannot set the touch "
+			    "bar mode to %d (%d)", appletb_mode, ret);
+	}
 	mutex_exit(&atb->atb_lock);
+}
+
+/* Every attached instance, after a setting changed */
+void
+appletb_apply_all(void)
+{
+	appletb_t *list[APPLETB_MAXINST];
+	uint_t i, n = 0;
+
+	mutex_enter(&appletb_glock);
+	for (i = 0; i < APPLETB_MAXINST; i++) {
+		if (appletb_inst[i] != NULL)
+			list[n++] = appletb_inst[i];
+	}
+	/* detach waits for appletb_glock: the instances stay meanwhile */
+	for (i = 0; i < n; i++)
+		appletb_apply(list[i]);
+	mutex_exit(&appletb_glock);
+}
+
+/*
+ * The settings (appletb_kbd.c's STREAMS code serves /dev/appletb/ctl)
+ */
+appletb_t *
+appletb_from_minor(minor_t m)
+{
+	return (ddi_get_soft_state(appletb_statep, APPLETB_MINOR_INST(m)));
+}
+
+int
+appletb_ctl_get(appletb_settings_t *st)
+{
+	uint_t i;
+
+	bzero(st, sizeof (*st));
+	st->ats_vers = APPLETB_SETTINGS_VERS;
+	st->ats_mode = appletb_mode;
+	st->ats_bright = appletb_bright;
+	mutex_enter(&appletb_glock);
+	for (i = 0; i < APPLETB_MAXINST; i++) {
+		if (appletb_inst[i] == NULL)
+			continue;
+		if (appletb_inst[i]->atb_tb_if >= 0)
+			st->ats_present |= 1;
+		if (appletb_inst[i]->atb_disp_if >= 0)
+			st->ats_present |= 2;
+	}
+	mutex_exit(&appletb_glock);
+	return (0);
+}
+
+int
+appletb_ctl_set(const appletb_settings_t *st)
+{
+	if (st->ats_vers != APPLETB_SETTINGS_VERS ||
+	    (st->ats_mode != -1 && (st->ats_mode < APPLETB_MODE_ESC ||
+	    st->ats_mode > APPLETB_MODE_OFF)) ||
+	    (st->ats_bright != -1 && (st->ats_bright < APPLETB_BRIGHT_OFF ||
+	    st->ats_bright > APPLETB_BRIGHT_ON)))
+		return (EINVAL);
+	if (st->ats_mode != -1)
+		appletb_mode = st->ats_mode;
+	if (st->ats_bright != -1)
+		appletb_bright = st->ats_bright;
+	appletb_apply_all();
+	return (0);
+}
+
+static int
+appletb_getinfo(dev_info_t *dip, ddi_info_cmd_t cmd, void *arg,
+    void **result)
+{
+	minor_t m = getminor((dev_t)arg);
+	appletb_t *atb;
+
+	switch (cmd) {
+	case DDI_INFO_DEVT2DEVINFO:
+		if ((atb = appletb_from_minor(m)) == NULL)
+			return (DDI_FAILURE);
+		*result = atb->atb_dip;
+		return (DDI_SUCCESS);
+	case DDI_INFO_DEVT2INSTANCE:
+		*result = (void *)(uintptr_t)APPLETB_MINOR_INST(m);
+		return (DDI_SUCCESS);
+	default:
+		return (DDI_FAILURE);
+	}
 }
 
 static int
@@ -397,6 +673,8 @@ appletb_disconnect(dev_info_t *dip)
  */
 #define	APPLETB_VID		0x05ac
 #define	APPLETB_PID_RECOVERY	0x1281
+#define	APPLETB_PID_T2_KBD	0x8302	/* T2: Touch Bar display + keys */
+#define	APPLETB_PID_T2_BL	0x8102	/* T2: Touch Bar backlight */
 
 static boolean_t
 appletb_t1_recovery(usb_client_dev_data_t *dd)
@@ -422,6 +700,7 @@ appletb_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
 {
 	int instance = ddi_get_instance(dip);
 	appletb_t *atb;
+	uint_t i;
 
 	switch (cmd) {
 	case DDI_ATTACH:
@@ -440,7 +719,9 @@ appletb_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
 		return (DDI_FAILURE);
 	atb = ddi_get_soft_state(appletb_statep, instance);
 	atb->atb_dip = dip;
+	atb->atb_inst = instance;
 	atb->atb_tb_if = -1;
+	atb->atb_disp_if = -1;
 
 	if (usb_client_attach(dip, USBDRV_VERSION, 0) != USB_SUCCESS) {
 		ddi_soft_state_free(appletb_statep, instance);
@@ -469,23 +750,47 @@ appletb_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
 	mutex_init(&atb->atb_lock, NULL, MUTEX_DRIVER,
 	    atb->atb_dev_data->dev_iblock_cookie);
 	atb->atb_own_if = atb->atb_dev_data->dev_curr_if;
+	atb->atb_t2 = atb->atb_dev_data->dev_descr != NULL &&
+	    atb->atb_dev_data->dev_descr->idVendor == APPLETB_VID &&
+	    (atb->atb_dev_data->dev_descr->idProduct == APPLETB_PID_T2_KBD ||
+	    atb->atb_dev_data->dev_descr->idProduct == APPLETB_PID_T2_BL);
 
 	appletb_find_touchbar(atb);
-	if (atb->atb_tb_if < 0) {
+	if (atb->atb_tb_if < 0 && atb->atb_disp_if < 0) {
 		dev_err(dip, CE_WARN, "no touch bar interface found");
 	} else {
-		if (atb->atb_tb_if == atb->atb_own_if)
+		if (!atb->atb_t2 && atb->atb_tb_if == atb->atb_own_if)
 			dev_err(dip, CE_WARN, "bound to the touch bar interface "
 			    "itself (%d): its keys do not reach the console; "
 			    "the driver alias should name the other HID "
 			    "interface", atb->atb_tb_if);
-		dev_err(dip, CE_CONT, "?touch bar on interface %d: mode report "
-		    "%u (type %u), display report %s%u\n", atb->atb_tb_if,
+		dev_err(dip, CE_CONT, "?%s touch bar: mode on interface %d "
+		    "(report %u type %u, %u bits, field %d/%u), display on "
+		    "interface %d (report %u, %u bits, field %d/%u, aux %d)\n",
+		    atb->atb_t2 ? "T2" : "T1", atb->atb_tb_if,
 		    atb->atb_mode.af_rid, atb->atb_mode.af_type,
-		    atb->atb_disp.af_found ? "" : "none ",
-		    atb->atb_disp.af_rid);
+		    atb->atb_mode_rep.ar_bits, atb->atb_mode_rep.ar_pos,
+		    atb->atb_mode_rep.ar_size, atb->atb_disp_if,
+		    atb->atb_disp.af_rid, atb->atb_disp_rep.ar_bits,
+		    atb->atb_disp_rep.ar_pos, atb->atb_disp_rep.ar_size,
+		    atb->atb_disp_rep.ar_aux);
 		appletb_apply(atb);
 	}
+	(void) ddi_create_minor_node(dip, "ctl", S_IFCHR,
+	    APPLETB_MINOR_CTL(instance), DDI_PSEUDO, 0);
+	/* the T2 Touch Bar's keys: this driver is their keyboard */
+	if (atb->atb_t2 && atb->atb_tb_if >= 0 &&
+	    atb->atb_tb_if == atb->atb_own_if &&
+	    appletb_kbd_setup(atb) != 0)
+		dev_err(dip, CE_WARN, "!touch bar keys: no keyboard node");
+	mutex_enter(&appletb_glock);
+	for (i = 0; i < APPLETB_MAXINST; i++) {
+		if (appletb_inst[i] == NULL) {
+			appletb_inst[i] = atb;
+			break;
+		}
+	}
+	mutex_exit(&appletb_glock);
 
 	if (usb_register_hotplug_cbs(dip, appletb_disconnect,
 	    appletb_reconnect) != USB_SUCCESS)
@@ -500,6 +805,7 @@ appletb_detach(dev_info_t *dip, ddi_detach_cmd_t cmd)
 {
 	int instance = ddi_get_instance(dip);
 	appletb_t *atb = ddi_get_soft_state(appletb_statep, instance);
+	uint_t i;
 
 	switch (cmd) {
 	case DDI_DETACH:
@@ -511,7 +817,17 @@ appletb_detach(dev_info_t *dip, ddi_detach_cmd_t cmd)
 	}
 	if (atb == NULL)
 		return (DDI_FAILURE);
+	if (appletb_kbd_busy(atb))
+		return (DDI_FAILURE);	/* linked under conskbd */
 
+	mutex_enter(&appletb_glock);
+	for (i = 0; i < APPLETB_MAXINST; i++) {
+		if (appletb_inst[i] == atb)
+			appletb_inst[i] = NULL;
+	}
+	mutex_exit(&appletb_glock);
+	ddi_remove_minor_node(dip, NULL);
+	appletb_kbd_fini(atb);
 	usb_unregister_hotplug_cbs(dip);
 	mutex_destroy(&atb->atb_lock);
 	usb_client_detach(dip, atb->atb_dev_data);
@@ -533,7 +849,7 @@ static struct cb_ops appletb_cb_ops = {
 	.cb_segmap = nodev,
 	.cb_chpoll = nochpoll,
 	.cb_prop_op = ddi_prop_op,
-	.cb_str = NULL,
+	.cb_str = &appletb_str_info,
 	.cb_flag = D_MP,
 	.cb_rev = CB_REV,
 	.cb_aread = nodev,
@@ -543,7 +859,7 @@ static struct cb_ops appletb_cb_ops = {
 static struct dev_ops appletb_dev_ops = {
 	.devo_rev = DEVO_REV,
 	.devo_refcnt = 0,
-	.devo_getinfo = ddi_no_info,
+	.devo_getinfo = appletb_getinfo,
 	.devo_identify = nulldev,
 	.devo_probe = nulldev,
 	.devo_attach = appletb_attach,
@@ -557,7 +873,7 @@ static struct dev_ops appletb_dev_ops = {
 
 static struct modldrv appletb_modldrv = {
 	.drv_modops = &mod_driverops,
-	.drv_linkinfo = "Apple T1 Touch Bar",
+	.drv_linkinfo = "Apple Touch Bar (T1, T2)",
 	.drv_dev_ops = &appletb_dev_ops
 };
 
@@ -574,8 +890,13 @@ _init(void)
 	if ((rv = ddi_soft_state_init(&appletb_statep, sizeof (appletb_t),
 	    1)) != 0)
 		return (rv);
-	if ((rv = mod_install(&appletb_modlinkage)) != 0)
+	mutex_init(&appletb_glock, NULL, MUTEX_DRIVER, NULL);
+	appletb_kbd_modinit();
+	if ((rv = mod_install(&appletb_modlinkage)) != 0) {
+		appletb_kbd_modfini();
+		mutex_destroy(&appletb_glock);
 		ddi_soft_state_fini(&appletb_statep);
+	}
 	return (rv);
 }
 
@@ -584,8 +905,11 @@ _fini(void)
 {
 	int rv;
 
-	if ((rv = mod_remove(&appletb_modlinkage)) == 0)
+	if ((rv = mod_remove(&appletb_modlinkage)) == 0) {
+		appletb_kbd_modfini();
+		mutex_destroy(&appletb_glock);
 		ddi_soft_state_fini(&appletb_statep);
+	}
 	return (rv);
 }
 
