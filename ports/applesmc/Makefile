@@ -24,7 +24,10 @@
 # issue 18700); patches/0002 adds the fan minimum writes, smcfan(8), its SMF
 # service and rights profile (cmd/smcfan); patches/0003 lets the driver and
 # smcfan handle fans whose keys are "flt " instead of fpe2 (newer SMCs, the
-# MacBook Pro 2016-2017).  All apply to the whole tree.
+# MacBook Pro 2016-2017); patches/0004 adds the SMC's memory window of T2
+# Macs (2018-2020, MacBook Pro 16,1), used when APP0001 has one and it
+# answers, with the property smc-transport (mmio or ioport).  All apply to
+# the whole tree.
 # Only the directories the patches touch and the kernel headers the driver
 # includes that system/header does not ship (sys/sensors.h, sys/acpica.h,
 # sys/acpi/) are extracted.  Built out of tree as ports/audiohd-apple: the flags of
@@ -32,7 +35,9 @@
 # uts/i86pc/applesmc/Makefile (ld -r -dy -N misc/acpica); smcstat with the
 # flags of cmd/Makefile.cmd.64, and so is smcfan.  files/applesmc_fan_test.c
 # is a userland unit test of the driver's fan write policy, built from the
-# patched applesmc.c (gmake check runs it).
+# patched applesmc.c (gmake check runs it); files/applesmc_mmio_test.c runs
+# the memory window transport of the patched applesmc.c (smc_mmio_cmd,
+# smc_mmio_xfer) against a fake T2 SMC.
 #
 # The package is new (not part of OpenIndiana): driver/sensor/applesmc, the
 # same contents as the patch's usr/src/pkg/manifests/driver-sensor-applesmc.p5m,
@@ -176,8 +181,23 @@ $(BUILD_DIR)/$(LINKMOD): files/applesmc_link.c
 KERNEL_OBJS=	/platform/i86pc/kernel/amd64/unix /kernel/amd64/genunix \
 		/kernel/misc/amd64/acpica
 # smcfan must fail cleanly (exit 3) where there is no /dev/applesmc.
-check: all $(BUILD_DIR)/applesmc_fan_test
+$(BUILD_DIR)/applesmc_mmio_test: files/applesmc_mmio_test.c $(BUILD_DIR)/.patched
+	rm -rf $(BUILD_DIR)/mmio-test
+	mkdir -p $(BUILD_DIR)/mmio-test
+	/usr/bin/sed -n '/^\/\* the memory window of T2 Macs \*\//,/^#define[	 ]*SMC_MIN_WAIT/p' \
+	    $(UTS)/i86pc/io/applesmc.c > $(BUILD_DIR)/mmio-test/defs.inc
+	/usr/bin/nawk '/^static int$$/ { h = $$0; next } \
+	    h != "" && /^smc_mmio_(cmd|xfer)\(/ { p = 1; print h } { h = "" } \
+	    p { print } p && /^}/ { p = 0 }' \
+	    $(UTS)/i86pc/io/applesmc.c > $(BUILD_DIR)/mmio-test/mmio.inc
+	test `grep -c '^smc_mmio_' $(BUILD_DIR)/mmio-test/mmio.inc` -eq 2
+	grep -q SMC_MIN_WAIT $(BUILD_DIR)/mmio-test/defs.inc
+	$(CC) $(UCFLAGS) -I$(BUILD_DIR)/mmio-test -o $(@:$(CURDIR)/%=%) \
+	    files/applesmc_mmio_test.c
+
+check: all $(BUILD_DIR)/applesmc_fan_test $(BUILD_DIR)/applesmc_mmio_test
 	$(BUILD_DIR)/applesmc_fan_test
+	$(BUILD_DIR)/applesmc_mmio_test
 	/usr/sbin/svccfg validate $(SMCFAN_DIR)/applesmc-fan.xml
 	/usr/bin/sh -n $(SMCFAN_DIR)/svc-applesmc-fan
 	test -c /dev/applesmc || { $(BUILD_DIR)/smcfan; test $$? -eq 3; }
@@ -198,7 +218,7 @@ check: all $(BUILD_DIR)/applesmc_fan_test
 # The package version: 0.5.11 as the osnet drivers, branch part = the
 # year, the OS build the module was built and tested against (the VM's),
 # and our revision.  Kernel interfaces used: DDI, ksensor(9E), acpica.
-PKG_VERSION=	0.5.11-2026.0.0.5
+PKG_VERSION=	0.5.11-2026.0.0.6
 MIN_OSNET=	0.5.11-2026.0.0.23344
 GATE_SHORT=	$(shell echo $(GATE_COMMIT) | cut -c1-10)
 REPO?=		$(HOME)/oi-local-repo
