@@ -1,0 +1,228 @@
+# T2 bridge (BCE) driver for illumos: internal keyboard and trackpad of T2 Macs
+
+Started 2026-11-26 for the MacBookPro16,1. The same driver serves every T2
+Mac (2018-2020 MacBook Pro/Air, iMac Pro, Mac mini 2018, Mac Pro 2019).
+
+## Cause: why the internal keyboard is dead on OI
+
+- On T2 Macs, the keyboard, trackpad, Touch Bar, FaceTime camera, ambient
+  light sensor and the iBridge network are **not** on the PCH xHCI. They sit
+  behind the T2, which offers them to the host through a virtual USB host
+  controller (VHCI). That runs over the T2's "Buffer Copy Engine" (BCE),
+  PCI 106b:1801, function 1 of the T2 (bus 4 on the 16,1).
+- illumos has no driver for 106b:1801. Stage 1 prtconf: `pci106b,1801
+  (driver not attached)`. So nothing below it exists: no hub, no keyboard.
+- The firmware drives the keyboard itself before the OS (boot picker, loader
+  menu), which is why the loader menu works and the OS does not.
+- Linux: t2linux `apple-bce` (github.com/t2linux/apple-bce-drv, GPL-2), now
+  the staging stack `t2bce_core` + `t2bce_dma` + `t2bce_vhci` (+ audio, ave)
+  in linux-t2-patches 1001-Add-t2bce-driver-stack.patch. Stage 0 ran that
+  stack (7.3.4-2-t2): bus 7, "BCE VHCI Host Controller", 13 ports.
+
+## What sits behind the VHCI on the 16,1 (stage 0 lsusb, bus 7)
+
+| port | id        | what                          | interfaces |
+|------|-----------|-------------------------------|------------|
+| 1    | 05ac:8233 | iBridge (CDC NCM network to the T2) | CDC |
+| 2    | 05ac:8514 | FaceTime HD camera            | UVC |
+| 3    | 05ac:8262 | ambient light sensor          | HID |
+| 4    | 05ac:8103 | ?                             | HID |
+| 5    | 05ac:0340 | **Apple Internal Keyboard / Trackpad** | if0 HID (vendor), **if1 HID boot keyboard** (ep 0x82, 10 B), **if2 HID boot mouse** (ep 0x83, 64 B), if3/if4 HID (vendor, the multitouch trackpad) |
+| 6    | 05ac:8302 | Touch Bar Display             | if0 HID keyboard (fn row), if1 HID, if2 bulk (display) |
+| 7    | 05ac:8102 | Touch Bar Backlight           | HID |
+| 8    | 05ac:8104 | ?                             | HID |
+
+All high speed, interrupt endpoints with bInterval 1. Interface 1 is a
+standard boot keyboard and interface 2 a boot mouse, so illumos's existing
+`hid` + `usbkbm`/`usbms` should give a working keyboard and a basic pointer
+with no new HID code, once the VHCI works. The multitouch trackpad (if3/4,
+Linux hid-magicmouse with the T2 patch 4004) and the Touch Bar (our
+ports/appletb) come later.
+
+## The protocol (summary, in our words)
+
+Register windows: BAR 4 = mailbox, BAR 2 = DMA doorbells. MSI, at least 5
+vectors: vector 0 = mailbox, vector 4 = DMA completions. DMA mask 37 bits.
+
+1. **Function 0 must be a bus master.** The T2 accepts DMA on function 1
+   only while function 0 (106b:2005, "ANS2 NVMe Controller", the internal
+   SSD) has bus mastering on. Linux enables fn0's memory space and bus
+   master from the BCE driver.
+2. **Timestamp.** Mailbox BAR + 0xC000. Start: write -4 to +8, then -1 to
+   +0 (cold), -3 on resume. Every ~125-150 ms write the host's raw monotonic
+   ns: low 32 bits to +8, high to +0 (staging uses a raw clock that never
+   slews, as macOS's mach_absolute_time). Stop: -2 to +8, -1 to +0.
+3. **Mailbox.** 64-bit message = type << 58 | value (58 bits). Send: write
+   lo, hi, 0, 0 to +0x820..+0x82c. Reply: interrupt on vector 0; count =
+   (read +0x108 >> 20) & 0xf; read 4 words from +0x810 per reply. One
+   message at a time.
+4. **Handshake.** SET_FW_PROTOCOL_VERSION (0xC) with 0x20001; the reply
+   must echo type and value.
+5. **Command queues.** CQ 0 (32 entries of 0x18-byte completions) and SQ 1
+   (32 entries of 0x40-byte commands). Each is registered by mailbox
+   REGISTER_COMMAND_CQ (0x8) / _SQ (0x7) whose value is the DMA address of
+   a 0x18-byte memcfg {qid u16, el_count u16, vector_or_cq u16, pad,
+   addr u64, length u64}; reply type 0xB.
+6. **Queues.** Further queues (qid 2..255) are registered through the
+   command SQ: REGISTER_MEMORY_QUEUE (0x20) with flags (bit 1 = named,
+   bit 0 = host-to-device), qid, el_count, cq, name (≤ 0x20 bytes), addr,
+   length. UNREGISTER 0x30, FLUSH 0x40. A data SQ element is 0x20 bytes
+   {length, addr, segl_addr, segl_length}; scatter lists are chained pages
+   of {count, data_size, next_addr, next_len} + {addr, len} pairs.
+   Doorbell: write the new tail (SQ) or head (CQ) index to DMA BAR +
+   0x44000 + 4 * qid. Completions {result u64, data_size u64, qid,
+   index, status, flags}; flag 0x8000 = pending, cleared by the host.
+7. **VHCI.** Message = {cmd u16, status u16, param1 u32, param2 u64}.
+   Host message queues (SQ + own CQ each): VHC1HostCommands,
+   VHC1HostSystemEvents, VHC1HostIsochronousEvents,
+   VHC1HostInterruptEvents, VHC1HostAsynchronousEvents. Firmware event
+   queues (device-to-host SQs on one shared CQ, 32 buffers posted):
+   VHC1FirmwareCommands, ...SystemEvents, ...IsochronousEvents,
+   ...InterruptEvents, ...AsynchronousEvents. Replies carry cmd | 0x8000,
+   a cancel is cmd | 0x4000.
+   Commands: controller enable (1, param1 0x7100|bus, reply param2 = port
+   mask), start (3), disable (2), pause (4); port power on/off (0x10/0x11),
+   resume/suspend (0x12/0x13), reset (0x14), disable (0x15), status (0x16:
+   bits 2 connect, 4 enable/high speed, 8 reset, 0x60 suspend, 2
+   overcurrent, 0x40000 connect change); device create (0x30, by port,
+   returns the device id) / destroy (0x31); endpoint create (0x40, type,
+   max-active pow2, maxp, burst, interval-1) / destroy (0x41) / set state
+   (0x42) / reset (0x44). From the firmware: endpoint request state (0x43),
+   transfer request (0x1000), control transfer status (0x1005), port status
+   change (0x18).
+   Per endpoint: one CQ plus an IN and/or OUT SQ named "VHC1-<dev>-<ep>"
+   (ep0 has both). IN: post a TRANSFER_REQUEST on the asynchronous host
+   queue plus the buffer on the IN SQ; the completion gives the length.
+   OUT: the firmware asks with TRANSFER_REQUEST (param2 = bytes wanted),
+   the host posts that much on the OUT SQ. Control: wait for the
+   firmware's TRANSFER_REQUEST, send the 8-byte setup on ep0 OUT, then the
+   data phase as above; CONTROL_TRANSFER_STATUS ends it.
+
+## illumos design
+
+One new driver, **applebce** (ports/applebce, our own CDDL code, as
+applegmux: the register map and the protocol are those the Linux driver
+documents; no Linux code is copied):
+
+- Binds `pciex106b,1801`. A USBA host controller driver: a nexus with
+  `usba_hubdi_busops`, registered through `usba_hcdi_register()` with
+  HCDI_OPS_VERSION 2, like xhci.
+- **bce layer** (applebce_bce.c): MSI vectors 0 and 4 (ddi_intr_alloc,
+  DDI_INTR_TYPE_MSI, 8; pcplusmp gives multiple MSI), mailbox, timestamp
+  (a cyclic on a raw clock, gethrtime-based), command queues, queue
+  registry, DMA through ddi_dma (37-bit attr, one cookie per small
+  buffer, segment lists for the rest).
+- **fn0 bus master**: from attach, find the sibling node at unit address
+  `<dev>,0` (pci106b,1800), `pci_config_setup()` on it, set
+  PCI_COMM_MAE | PCI_COMM_ME. When an ANS2 storage driver exists it owns
+  this; until then applebce does it. *To check on the machine: that
+  pci_config_setup works on an unattached sibling node.*
+- **vhci layer** (applebce_vhci.c): the message queues, the command
+  executor (one outstanding command, timeouts, cancel), the firmware event
+  handlers.
+- **root hub** (applebce_hub.c): fake hub descriptor with the port count
+  from CONTROLLER_ENABLE; GetPortStatus → PORT_STATUS; port power, reset,
+  suspend, clear connect change; port change events from the firmware
+  feed the root hub interrupt pipe (as xhci_root_hub_psc_callback).
+- **devices and endpoints** (applebce_usba.c): `device_init` creates the
+  T2 device on the port (DEVICE_CREATE gives the id, as xHCI's address
+  device); pipe_open creates the endpoint queues and ENDPOINT_CREATE;
+  ctrl/bulk/intr transfers run the state machine above; interrupt IN
+  polling re-posts after each completion; isochronous is "not supported"
+  for now (only the camera uses it). Pipe reset → ENDPOINT_RESET; pipe
+  close → flush, ENDPOINT_DESTROY, unregister.
+- **quiesce(9E)**: controller disable, timestamp stop sentinel, as the
+  staging driver's shutdown, so fast reboot leaves the T2 quiet.
+- No suspend/resume for now (OI on Macs has none).
+
+## Plan
+
+1. Driver: bce layer + handshake + command queues; log the handshake and
+   the port mask. (First boot test: "handshake done, N ports".)
+2. VHCI + root hub: ports seen by hubd, devices enumerate (prtconf shows
+   05ac:0340 and the rest).
+3. Control, interrupt and bulk transfers: `hid` binds if1/if2; keyboard
+   and pointer work in the console and in X.
+4. Package driver/usb/applebce (oi-local), add to the OI-Mac media's
+   driver set (the installer's medium too).
+5. Later: multitouch trackpad (if3/4), Touch Bar (appletb on the 8302/8102
+   devices), camera (isochronous), ambient light, iBridge NCM.
+
+Test: a boot archive with applebce on the OI-Mac stick (as the navi14
+stage 2 medium), with the boot logger on OIDATA. The proof is typing on
+the internal keyboard.
+
+## Also found in linux-t2-patches (for the Navi 14 work)
+
+- 7004 amd/pm: use the VBIOS-trained UCLK levels on the MacBookPro16,1
+  (SMU hang + CATERR reset on our 5500M): ported as our own code before
+  stage 2, see navi14-stage-plan.md.
+- 7002 (power cap lower bound): already judged not needed (11-20).
+- 9001 ACPI: T2 systems need early CPU offlining, only for suspend/resume
+  (not used on OI).
+
+## Status
+
+- 2026-11-26: stage 1 driver written (src/applebce.c, applebce_bce.c,
+  applebce_vhci.c, Makefile): engine bring-up, the VHCI queues, controller
+  enable and start, port power and status, and the T2's events, all
+  logged. It builds without warnings in the P52's OI guest (gcc 14), and
+  every undefined symbol is in unix or genunix. Not run on hardware yet.
+- Test path without sticks: the 16,1 boots the stick's amdgpu entry with
+  attach=no. OIDATA/navi14/tests/run.sh (notes/illumos-drm-amdgpu/
+  navi14-net-run.sh) joins Wi-Fi with the urtwn dongle (the user writes
+  wifi.conf with mk-wifi-conf.sh) and installs the P52's key for jack.
+  Then files/applebce-try.sh loads and binds the module over ssh.
+- 2026-11-26 evening, first run on the 16,1 (over ssh, Wi-Fi via the
+  stick's net script; the Mac at 192.168.0.220 for jack):
+  - pcplusmp gives a device at most 2 MSI vectors (apic_multi_msi_max),
+    and the T2 folds its message numbers onto them. So every vector runs
+    both handlers (mailbox and DMA); no tunable is needed.
+  - Handshake, protocol 0x20001; command CQ/SQ registered by mailbox; all
+    10 VHCI queues registered through the command queue.
+  - The CONTROLLER_ENABLE reply came on VHC1FirmwareSystemEvents, not
+    ...FirmwareCommands, so replies are matched on any firmware queue.
+    Port mask 0x1ffe: bit n = port n, ports 1-12.
+  - After START and PORT_POWER_ON: PORT_STATUS_CHANGE (0x18) events
+    (p1 = port, p2 = status). Ports 1-8 report 0x40285 or 0x402f5 (0x4
+    connect, 0x40000 connect change; ports 5 = keyboard/trackpad and 8 are
+    0x402f5), ports 9-12 report 0xa1 (empty). That is the 8 devices Linux's
+    lsusb showed.
+- Next: the USBA host controller (root hub, DEVICE_CREATE, ep0 control
+  transfers, interrupt IN) so hubd enumerates 05ac:0340 and hid/usbkbm
+  bind.
+- 2026-12-02: step 2+3 (USBA host controller) reviewed against the
+  reference drivers' behaviour and fixed before the first hardware run
+  (src/applebce_usba.c, applebce_vhci.c):
+  - firmware requests on VHC1FirmwareCommands (ENDPOINT_REQUEST_STATE,
+    ENDPOINT_SET_STATE) are answered on VHC1HostSystemEvents with param2
+    0; PORT_STATUS_CHANGE and the transfer messages get no answer (the
+    first driver answered every T2 message on the host queue of its kind);
+  - ENDPOINT_CREATE: the burst field is maxp x (transactions per
+    microframe), not the raw mult bits; no SET_STATE after create (a new
+    endpoint is active);
+  - root hub port power comes from what we switched (the T2's status has
+    no power bit); PORT_RESET carries the feature number in param2 as the
+    reference does;
+  - transfers: IN = TRANSFER_REQUEST on the host async queue, then the
+    buffer; OUT in as many parts as the T2 asks for; a control status
+    that comes before the setup completion of a no-data request ends it;
+  - abort = pause the endpoint, flush its queues, make it active again
+    (aborted completions are otherwise ignored); a T2 pause/resume request
+    pauses/flushes and later re-posts the IN buffer; endpoint 0 is reset
+    (flush, ENDPOINT_RESET, active) after a failed control transfer;
+  - applebce_debug (default 1 in this test build): every control transfer,
+    every new root port status and the first interrupt IN data go to the
+    system log.
+  Builds without warnings on oi-x7 (gcc 14, gate 586678ac1b headers);
+  every undefined symbol is in the 16,1's own unix/genunix/usba.
+- Test on the 16,1 (OI on the internal SSD): files/applebce-test.sh with
+  the module in ~/applebce-test/ (sha256 checked). Before loading it writes
+  /etc/system.d/applebce-test (exclude: drv/applebce) and updates the boot
+  archive, so a hang + reset boots without the driver. The internal SSD
+  is the T2's function 0 (nvme on pci106b,1800): a hung T2 takes the root
+  disk too, so only the user starts the test. Report in
+  ~/applebce-test.log; `sudo sh ~/applebce-test.sh unload` removes it.
+  Known gap: a port reset while a device exists on the port (only
+  usb_reset_device does that) is logged, not handled as the reference
+  does (destroy and recreate the device and its endpoints).
