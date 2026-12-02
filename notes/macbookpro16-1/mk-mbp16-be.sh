@@ -155,7 +155,11 @@ rm -rf $ALT/var/pkg/cache/*
 $P purge-history
 
 log "boot archive"
-bootadm update-archive -R $ALT
+# cpio, the format of svc:/system/boot-archive:default/config/format; the
+# alt root has no SMF repository yet, and bootadm's fallback (ufs, each file
+# gzipped) under-estimates the image for this set (amdgpu, drm_core) and
+# leaves files out ("gzip: No space left on device")
+bootadm update-archive -R $ALT -F cpio
 ls -l $ALT/platform/i86pc/amd64/boot_archive
 
 log "loader and ESP files"
@@ -167,6 +171,9 @@ cp $C/40_custom.openindiana $CONF/README.phase2 $OUT/
 
 log "snapshot and stream"
 zfs snapshot $POOL/ROOT/$BE@install
+zfs umount $POOL/export/home/$USERNAME
+zfs umount $POOL/export/home
+zfs umount $POOL/export
 zfs umount $POOL/ROOT/$BE
 zfs snapshot -r $POOL@$SNAP
 zfs list -r -t all -o name,used,refer,volsize,mountpoint,canmount $POOL \
