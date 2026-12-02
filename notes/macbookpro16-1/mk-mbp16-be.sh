@@ -86,7 +86,8 @@ zfs create -V 16g -b 4k $POOL/swap
 zfs create -V 16g $POOL/dump
 
 log "pkg image-create + install"
-pkg image-create -F --no-refresh -p oi-local=$OI_LOCAL $ALT
+# -f: export/ is already mounted below the BE
+pkg image-create -f -F --no-refresh -p oi-local=$OI_LOCAL $ALT
 P="pkg -R $ALT"
 $P set-publisher --no-refresh -g $OI_LOCAL_R1 oi-local
 $P set-publisher --no-refresh -g $AMIX -g $AMIX_R1 amix
