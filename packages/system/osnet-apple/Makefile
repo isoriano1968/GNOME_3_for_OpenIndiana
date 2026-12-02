@@ -53,6 +53,8 @@
 # Run on OpenIndiana with GNU make (about 45 min at -j14; an LLVM-size build
 # must not run at the same time):
 #   gmake prep      download, verify, extract, patch (git repo for nightly)
+#   gmake resolve-image  user image of hipster at the target build, for
+#                   pkgdepend resolve (also done by gmake build)
 #   gmake build     nightly -> build/.../packages/i386/nightly-nd/repo.redist
 #   gmake publish   the eight packages above, transformed, into $(REPO)
 #   gmake compare   file lists against OI's own OSNET_VERSION packages
@@ -68,8 +70,9 @@ GATE_COMMIT=		e01c3f9b46a15b85e34bcc4c9d7fb31fb1f350ca
 GATE_SHORT=		e01c3f9b46
 OSNET_VERSION=		0.5.11-2026.0.0.23464
 OSNET_BRANCH=		2026.0.0.23464
-# .1: first build on 23464 (patches 0001-0014)
-APPLE_REV=		1
+# .1: first build on 23464 (patches 0001-0014); .2: dependencies resolved
+# against an image of the target build (RESOLVE_IMAGE), not the build host
+APPLE_REV=		2
 COMPONENT_SRC=		illumos-gate-$(GATE_COMMIT)
 COMPONENT_ARCHIVE=	$(COMPONENT_SRC).tar.gz
 COMPONENT_ARCHIVE_HASH=	\
@@ -172,11 +175,52 @@ $(BUILD_DIR)/.patched: $(BUILD_DIR)/.unpacked $(BUILD_DIR)/.oi \
 
 prep: $(BUILD_DIR)/.patched
 
+# The image pkgdepend resolves the packages' dependencies on non-ON
+# packages against (usr/src/pkg/Makefile: PKGDEP_RESOLVE_IMAGE, default /):
+# a dependency gets the version installed there.  The build host's own
+# image is another OS build than the target (the OI VM: userland 35449,
+# zlib 1.3.2; 23464.1 required zlib 1.3.2 where OI's 23464 requires 1.4),
+# so the dependencies are resolved against a user image of hipster at the
+# target build instead: OI's osnet-incorporation OSNET_VERSION and
+# userland-incorporation USERLAND_VERSION (the userland hipster had when
+# OI built OSNET_VERSION), plus the packages outside ON that ON's
+# manifests depend on (RESOLVE_PKGS; the build fails when the nightly
+# depends on one that is missing here).  No root needed.
+HIPSTER=		https://pkg.openindiana.org/hipster
+USERLAND_VERSION=	0.5.11-2026.0.0.35657
+RESOLVE_IMAGE=		$(BUILD_DIR)/resolve-image
+RESOLVE_PKGS=	library/expat/32 library/glib2 library/glib2/32 \
+		library/libxml2 library/libxml2/32 library/nspr library/nspr/32 \
+		library/security/openssl library/security/trousers \
+		library/security/trousers/32 library/zlib package/pkg \
+		runtime/java/openjdk8 runtime/perl runtime/python-314 \
+		runtime/python-39 shell/bash system/library/dbus \
+		system/library/g++-10-runtime system/library/gcc-10-runtime \
+		system/library/libdbus system/library/libdbus-glib \
+		system/library/libdbus/32 system/library/mozilla-nss \
+		system/management/snmp/net-snmp system/management/snmp/net-snmp/32
+
+$(BUILD_DIR)/.resolve-image:
+	rm -rf $(RESOLVE_IMAGE)
+	mkdir -p $(BUILD_DIR)
+	/usr/bin/pkg image-create -U -p openindiana.org=$(HIPSTER) $(RESOLVE_IMAGE)
+	/usr/bin/pkg -R $(RESOLVE_IMAGE) install --no-index \
+	    consolidation/osnet/osnet-incorporation@$(OSNET_VERSION) \
+	    consolidation/userland/userland-incorporation@$(USERLAND_VERSION) \
+	    $(RESOLVE_PKGS)
+	/usr/bin/pkg -R $(RESOLVE_IMAGE) list -H \
+	    consolidation/osnet/osnet-incorporation \
+	    consolidation/userland/userland-incorporation
+	touch $@
+
+resolve-image: $(BUILD_DIR)/.resolve-image
+
 # NIGHTLY_ARGS=-i: incremental (no clobber) after a fix to a failed build.
 NIGHTLY_ARGS?=
 
-$(BUILD_DIR)/.built: $(BUILD_DIR)/.patched
+$(BUILD_DIR)/.built: $(BUILD_DIR)/.patched $(BUILD_DIR)/.resolve-image
 	cd $(SRC_DIR) && \
+	    OSNET_APPLE_RESOLVE_IMAGE=$(RESOLVE_IMAGE) \
 	    OSNET_APPLE_BRANCH=$(OSNET_BRANCH).$(APPLE_REV) \
 	    OSNET_APPLE_VERSION="illumos-$(GATE_SHORT)-apple$(APPLE_REV)" \
 	    /opt/onbld/bin/nightly $(NIGHTLY_ARGS) ./illumos.sh; \
@@ -186,6 +230,17 @@ $(BUILD_DIR)/.built: $(BUILD_DIR)/.patched
 		/usr/bin/pkgrepo list -s $(NIGHTLY_REPO) $$p >/dev/null || \
 		    { echo "nightly made no $$p" >&2; exit 1; }; \
 	done
+	# every package outside ON that the nightly depends on is in RESOLVE_PKGS
+	/usr/bin/pkgrepo list -s $(NIGHTLY_REPO) -H | \
+	    /usr/bin/awk '{print $$2}' | LC_ALL=C sort -u > $(BUILD_DIR)/on.names
+	/usr/bin/pkg contents -g $(NIGHTLY_REPO) -r -m '*' | \
+	    /usr/gnu/bin/grep -oE '^depend .*fmri=pkg:/[^@ ]+' | \
+	    /usr/gnu/bin/sed 's,.*fmri=pkg:/,,' | LC_ALL=C sort -u > $(BUILD_DIR)/on.deps
+	echo $(RESOLVE_PKGS) | tr ' ' '\n' | LC_ALL=C sort -u > $(BUILD_DIR)/resolve.names
+	missing=`LC_ALL=C comm -23 $(BUILD_DIR)/on.deps $(BUILD_DIR)/on.names | \
+	    LC_ALL=C comm -23 - $(BUILD_DIR)/resolve.names`; \
+	test -z "$$missing" || \
+	    { echo "not in RESOLVE_PKGS: $$missing" >&2; exit 1; }
 	touch $@
 
 build: $(BUILD_DIR)/.built
@@ -258,4 +313,4 @@ publish: $(BUILD_DIR)/.transformed
 clean:
 	rm -rf $(BUILD_DIR)
 
-.PHONY: all prep build compare lint publish clean
+.PHONY: all prep resolve-image build compare lint publish clean
