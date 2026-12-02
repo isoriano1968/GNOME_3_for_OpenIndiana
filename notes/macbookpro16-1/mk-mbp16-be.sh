@@ -1,0 +1,173 @@
+#!/bin/ksh93
+#
+# This file and its contents are supplied under the terms of the
+# Common Development and Distribution License ("CDDL"), version 1.0.
+# You may only use this file in accordance with the terms of version
+# 1.0 of the CDDL.
+#
+# Copyright 2026 isoriano1968
+#
+# mk-mbp16-be.sh -- the OpenIndiana root for the MacBook Pro 16,1, made from
+# packages only on an OI build host, as a zfs send stream for a pool that
+# Ubuntu creates on the Mac (phase 2: README.phase2 in the output).
+#
+#   sudo USERNAME=... KEY=file.pub OI_LOCAL=url OI_LOCAL_R1=url AMIX=url \
+#       AMIX_R1=url ksh93 mk-mbp16-be.sh CONFDIR OUTDIR
+#
+# CONFDIR: this directory (notes/macbookpro16-1): mbp16-packages.txt,
+#          be-config/.
+# KEY:     the public key the user logs in with over ssh.
+# OI_LOCAL, OI_LOCAL_R1, AMIX, AMIX_R1: origins of the oi-local (dev and
+#          OI-Mac r1 release) and amix repositories on the build host.
+# OUTDIR:  stream, manifest, loader and ESP files.
+#
+# Steps: a pool on a sparse file (removed at the end), the BE layout of the
+# OI installer (POOL/ROOT/BE, export/home/USER, swap, dump), pkg image-create
+# + pkg install of mbp16-packages.txt from the oi-local, amix, hipster and
+# hipster-encumbered publishers (as the 14,3), the documented configuration
+# below, bootadm update-archive, then zfs send -R.
+#
+# Configuration written into the image (nothing else is copied in):
+#  - /etc/svc/profile/site/macbookpro16-1.xml (NWAM, ssh, gdm off, German
+#    keymap) and the profile links the OI installer makes (generic.xml ->
+#    generic_limited_net.xml, name_service.xml -> ns_dns.xml,
+#    inetd_services.xml -> inetd_generic.xml, platform.xml ->
+#    platform_none.xml), nsswitch.conf from nsswitch.dns;
+#  - /boot/conf.d/zz-macbookpro16-1 (console=text, Spleen 32x64);
+#  - /etc/nodename, /etc/inet/hosts, TZ and LANG in /etc/default/init;
+#  - the user (uid 101, gid 10 staff, roles=root, sudo), with no password:
+#    login(1) with PASSREQ=YES makes the user set one at the first console
+#    login; ~/.ssh/authorized_keys with KEY; root a role with no
+#    password (set it with passwd root after the first login);
+#  - swap in /etc/vfstab, /etc/dumpadm.conf, /reconfigure;
+#  - publishers as on the 14,3 (oi-local and amix sticky first, without an
+#    origin: no build-host paths in the image), pkg cache and history empty.
+set -eu
+export LC_ALL=C PATH=/usr/bin:/usr/sbin:/sbin
+
+CONF=${1:?CONFDIR} OUT=${2:?OUTDIR}
+POOL=${POOL:-mbp16pool}
+BE=${BE:-openindiana-mbp16}
+USERNAME=${USERNAME:?} KEY=${KEY:?} USERID=${USERID:-101} GROUPID=${GROUPID:-10}
+NODENAME=${NODENAME:-mbp16}
+WORK=${WORK:-/var/tmp/mbp16}
+POOLFILE=$WORK/pool.img
+ALT=$WORK/alt
+SNAP=${SNAP:-mbp16-1}
+OI_LOCAL=${OI_LOCAL:?}
+OI_LOCAL_R1=${OI_LOCAL_R1:?}
+AMIX=${AMIX:?}
+AMIX_R1=${AMIX_R1:?}
+HIPSTER=https://pkg.openindiana.org/hipster/
+ENCUMBERED=https://pkg.openindiana.org/hipster-encumbered/
+
+[[ $(id -u) == 0 ]] || { print -u2 "run as root"; exit 1; }
+[[ -f $CONF/mbp16-packages.txt && -d $CONF/be-config ]] || exit 1
+[[ -s $KEY ]] || { print -u2 "no key $KEY"; exit 1; }
+zpool list $POOL >/dev/null 2>&1 && { print -u2 "$POOL exists"; exit 1; }
+mkdir -p $WORK $OUT
+
+log() { print "== $(date '+%T') $*"; }
+
+log "pool $POOL on a sparse file"
+mkfile -n 120g $POOLFILE
+# every feature this illumos has (zpool create's default); phase 2 creates
+# the real pool on Ubuntu with the same list (README.phase2)
+zpool create -R $ALT -O compression=lz4 -O atime=off -m none $POOL $POOLFILE
+zfs create -o canmount=off -o mountpoint=legacy $POOL/ROOT
+zfs create -o canmount=noauto -o mountpoint=/ $POOL/ROOT/$BE
+zfs set org.opensolaris.libbe:uuid=$(python3 -c "import uuid; print(uuid.uuid4())") $POOL/ROOT/$BE
+zfs mount $POOL/ROOT/$BE
+zfs create -o mountpoint=/export $POOL/export
+zfs create $POOL/export/home
+zfs create $POOL/export/home/$USERNAME
+# OI installer layout: swap with the page size as block size, and dump
+zfs create -V 16g -b 4k $POOL/swap
+zfs create -V 16g $POOL/dump
+
+log "pkg image-create + install"
+pkg image-create -F --no-refresh -p oi-local=$OI_LOCAL $ALT
+P="pkg -R $ALT"
+$P set-publisher --no-refresh -g $OI_LOCAL_R1 oi-local
+$P set-publisher --no-refresh -g $AMIX -g $AMIX_R1 amix
+$P set-publisher --no-refresh -g $HIPSTER openindiana.org
+$P set-publisher --no-refresh -g $ENCUMBERED hipster-encumbered
+$P set-publisher --sticky --search-first oi-local
+$P set-publisher --sticky --search-after=oi-local amix
+$P set-publisher --sticky openindiana.org
+$P publisher
+$P install --no-index --accept $(grep -v '^#' $CONF/mbp16-packages.txt)
+$P list -v > $OUT/packages-v.txt
+
+log "configuration"
+C=$CONF/be-config
+install -m 0444 -u root -g sys -f $ALT/etc/svc/profile/site \
+    $C/etc/svc/profile/site/macbookpro16-1.xml
+( cd $ALT/etc/svc/profile
+  ln -sf generic_limited_net.xml generic.xml
+  ln -sf ns_dns.xml name_service.xml
+  ln -sf inetd_generic.xml inetd_services.xml
+  ln -sf platform_none.xml platform.xml )
+cp -p $ALT/etc/nsswitch.dns $ALT/etc/nsswitch.conf
+install -m 0444 -u root -g sys -f $ALT/boot/conf.d \
+    $C/boot/conf.d/zz-macbookpro16-1
+print $NODENAME > $ALT/etc/nodename
+/usr/gnu/bin/sed -i "s/^\(127\.0\.0\.1[[:space:]].*\)\$/\1 $NODENAME/; s/^\(::1[[:space:]].*\)\$/\1 $NODENAME/" \
+    $ALT/etc/inet/hosts
+/usr/gnu/bin/sed -i 's,^TZ=.*,TZ=Europe/Berlin,' $ALT/etc/default/init
+grep -q '^LANG=' $ALT/etc/default/init || print 'LANG=en_US.UTF-8' >> $ALT/etc/default/init
+
+# the user: as the OI installer makes it (uid 101, staff, root role, sudo)
+grep -q "^$USERNAME:" $ALT/etc/passwd && exit 1
+print "$USERNAME:x:$USERID:$GROUPID:$USERNAME:/export/home/$USERNAME:/bin/bash" \
+    >> $ALT/etc/passwd
+# empty password field: login(1) (PASSREQ=YES) asks for a new one first
+print "$USERNAME::$(( $(date +%s) / 86400 ))::::::" >> $ALT/etc/shadow
+print "$USERNAME::::roles=root" >> $ALT/etc/user_attr
+# root: a role, no password until the user sets one
+/usr/gnu/bin/sed -i 's/^root:[^:]*:/root::/' $ALT/etc/shadow
+grep -q '^root::::.*type=role' $ALT/etc/user_attr || \
+    /usr/gnu/bin/sed -i 's/^\(root::::\)\(.*\)$/\1type=role;\2/' $ALT/etc/user_attr
+print "$USERNAME ALL=(ALL) ALL" > $ALT/etc/sudoers.d/$USERNAME
+chmod 0440 $ALT/etc/sudoers.d/$USERNAME
+H=$ALT/export/home/$USERNAME
+mkdir -p $H/.ssh
+cp $KEY $H/.ssh/authorized_keys
+chmod 0600 $H/.ssh/authorized_keys
+cp $ALT/etc/skel/.bashrc $ALT/etc/skel/.profile $H/ 2>/dev/null || true
+chmod 0700 $H/.ssh
+chown -R $USERID:$GROUPID $H
+chmod 0755 $H
+
+print '/dev/zvol/dsk/rpool/swap\t-\t-\tswap\t-\tno\t-' >> $ALT/etc/vfstab
+install -m 0644 -u root -g other -f $ALT/etc $C/etc/dumpadm.conf
+touch $ALT/reconfigure
+
+log "publishers without build-host origins, no pkg history"
+$P set-publisher -G '*' oi-local
+$P set-publisher -G '*' amix
+$P publisher
+rm -rf $ALT/var/pkg/cache/*
+$P purge-history
+
+log "boot archive"
+bootadm update-archive -R $ALT
+ls -l $ALT/platform/i86pc/amd64/boot_archive
+
+log "loader and ESP files"
+mkdir -p $OUT/esp-openindiana/EFI/BOOT $OUT/esp-efi-oi
+cp $ALT/boot/loader64.efi $OUT/esp-openindiana/EFI/BOOT/BOOTX64.EFI
+cp $C/esp/.VolumeIcon.icns $OUT/esp-openindiana/.VolumeIcon.icns
+cp $ALT/boot/loader64.efi $OUT/esp-efi-oi/loader.efi
+cp $C/40_custom.openindiana $CONF/README.phase2 $OUT/
+
+log "snapshot and stream"
+zfs snapshot $POOL/ROOT/$BE@install
+zfs umount $POOL/ROOT/$BE
+zfs snapshot -r $POOL@$SNAP
+zfs list -r -t all -o name,used,refer,volsize,mountpoint,canmount $POOL \
+    > $OUT/datasets.txt
+zfs send -R -L -e -c $POOL@$SNAP > $OUT/$BE.zstream
+digest -a sha256 $OUT/$BE.zstream > $OUT/$BE.zstream.sha256
+ls -l $OUT
+log "done; the pool stays imported for checks: zpool destroy $POOL; rm $POOLFILE"

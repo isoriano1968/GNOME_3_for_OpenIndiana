@@ -1,0 +1,172 @@
+OpenIndiana on the MacBook Pro 16,1 from Ubuntu: phase 2
+=========================================================
+
+Made on the OI build host by mk-mbp16-be.sh (phase 1).  Everything below runs
+on the 16,1's Ubuntu 26.04 as root (sudo).  Nothing here touches macOS (p2),
+Ubuntu (p4) or the Apple/Ubuntu files of the ESP (p1) beyond adding
+EFI/OI/loader.efi.
+
+Files (OUTDIR on the build host):
+  openindiana-mbp16.zstream(.sha256)  zfs send -R of the whole pool: ROOT,
+                                     ROOT/openindiana-mbp16 (@install),
+                                     export/home/<user>, swap, dump
+  esp-openindiana/                   EFI/BOOT/BOOTX64.EFI (illumos loader)
+                                     and .VolumeIcon.icns, for the new
+                                     "OpenIndiana" FAT partition
+  esp-efi-oi/loader.efi              the same loader, for /boot/efi/EFI/OI
+  40_custom.openindiana              the GRUB entry
+  packages-v.txt, datasets.txt       manifest: packages, dataset sizes
+
+Disk now (4096-byte sectors, sgdisk -p, 2026-12-02):
+  1          6      76805  300.0 MiB EF00 EFI System Partition (Apple, Ubuntu)
+  2      76806   73318992  279.4 GiB AF0A macOS APFS
+  3   73319168  170975231  372.5 GiB 0700 vfat "OI" (empty)  <- replaced
+  4  170975488  244276223  279.6 GiB 0700 Ubuntu ext4 /
+
+After:
+  3   73319168   73450239  512 MiB   EF00 FAT32 "OpenIndiana": EFI/BOOT/BOOTX64.EFI
+                                          + .VolumeIcon.icns (boot picker)
+  5   73450240  170975231  372.0 GiB BF01 ZFS pool rpool (illumos sees it as
+                                          slice s4: GPT entry 5)
+  (512 MiB, not 256: FAT32 with 4096-byte sectors needs at least 65525
+  clusters, which 256 MiB does not give.  BF01 = 6A898CC3-1DD2-11B2-99A6-
+  080020736631, the type illumos' own zpool create gives a ZFS partition.)
+
+0. Check, then the tools
+------------------------
+    findmnt /dev/nvme0n1p3 || echo "p3 not mounted"     # must not be mounted
+    sgdisk -p /dev/nvme0n1                                # table as above
+    apt install zfsutils-linux                            # OpenZFS 2.4.1
+    zfs version
+
+1. Partitions
+-------------
+    sgdisk -d 3 /dev/nvme0n1
+    sgdisk -n 3:73319168:73450239  -t 3:EF00 -c 3:"OpenIndiana"     /dev/nvme0n1
+    sgdisk -n 5:73450240:170975231 -t 5:BF01 -c 5:"OpenIndiana ZFS" /dev/nvme0n1
+    partprobe /dev/nvme0n1; sgdisk -p /dev/nvme0n1; lsblk /dev/nvme0n1
+
+2. The pool, with only the features this illumos (OI osnet 23395,
+   illumos-gate 586678ac) has, so its loader and kernel can import it
+----------------------------------------------------------------------
+    zpool create -d \
+      -o ashift=12 -o altroot=/mnt/oi -o cachefile=none \
+      -o feature@async_destroy=enabled \
+      -o feature@empty_bpobj=enabled \
+      -o feature@lz4_compress=enabled \
+      -o feature@multi_vdev_crash_dump=enabled \
+      -o feature@spacemap_histogram=enabled \
+      -o feature@enabled_txg=enabled \
+      -o feature@hole_birth=enabled \
+      -o feature@extensible_dataset=enabled \
+      -o feature@embedded_data=enabled \
+      -o feature@bookmarks=enabled \
+      -o feature@filesystem_limits=enabled \
+      -o feature@large_blocks=enabled \
+      -o feature@large_dnode=enabled \
+      -o feature@sha512=enabled \
+      -o feature@skein=enabled \
+      -o feature@edonr=enabled \
+      -o feature@device_removal=enabled \
+      -o feature@obsolete_counts=enabled \
+      -o feature@zpool_checkpoint=enabled \
+      -o feature@spacemap_v2=enabled \
+      -o feature@allocation_classes=enabled \
+      -o feature@resilver_defer=enabled \
+      -o feature@encryption=enabled \
+      -o feature@bookmark_v2=enabled \
+      -o feature@userobj_accounting=enabled \
+      -o feature@project_quota=enabled \
+      -o feature@log_spacemap=enabled \
+      -O compression=lz4 -O atime=off -O mountpoint=none \
+      rpool /dev/nvme0n1p5
+    zpool get all rpool | grep feature@     # 27 enabled/active, every
+                                            # other feature "disabled"
+
+   (These 27 are exactly `zpool upgrade -v` of this illumos.  Not used: an
+   OpenZFS compatibility= file: the 27 above are the whole set, and the
+   pool then carries no property illumos does not know.)
+   NEVER run `zpool upgrade rpool` on Ubuntu, and do not enable any other
+   feature: the illumos loader refuses a pool with an unknown active
+   feature, and the kernel one with an unknown enabled one.
+
+3. Receive the root, set bootfs
+-------------------------------
+    # first copy OUTDIR to Ubuntu as /var/tmp/mbp16-oi (gtar cf - . on the
+    # build host, through ssh, tar xf - on Ubuntu)
+    cd /var/tmp/mbp16-oi
+    sha256sum openindiana-mbp16.zstream     # = openindiana-mbp16.zstream.sha256
+    zfs receive -u -F rpool < openindiana-mbp16.zstream
+    zpool set bootfs=rpool/ROOT/openindiana-mbp16 rpool
+    zfs destroy -r rpool@mbp16-1      # the transfer snapshots; keeps BE@install
+    zfs list -r -t all -o name,used,mountpoint,canmount rpool
+    #   rpool/ROOT                        mountpoint legacy, canmount off
+    #   rpool/ROOT/openindiana-mbp16      mountpoint /,      canmount noauto
+    #   rpool/ROOT/openindiana-mbp16@install
+    #   rpool/export, export/home, export/home/<user>  (/export...)
+    #   rpool/swap, rpool/dump            zvols, 16G each
+    zpool export rpool
+    rm openindiana-mbp16.zstream
+
+   altroot + cachefile=none: Ubuntu never mounts these datasets and does not
+   import the pool at its own boot.  To look at it again from Ubuntu:
+   zpool import -N -R /mnt/oi rpool ... zpool export rpool.
+
+4. The loader: the "OpenIndiana" partition (boot picker) and EFI/OI (GRUB)
+---------------------------------------------------------------------------
+    mkfs.fat -F 32 -S 4096 -s 1 -n OpenIndiana /dev/nvme0n1p3
+    mkdir -p /mnt/oi-esp && mount /dev/nvme0n1p3 /mnt/oi-esp
+    cp -r esp-openindiana/EFI esp-openindiana/.VolumeIcon.icns /mnt/oi-esp/
+    ls -la /mnt/oi-esp /mnt/oi-esp/EFI/BOOT; umount /mnt/oi-esp
+
+    mkdir -p /boot/efi/EFI/OI
+    cp esp-efi-oi/loader.efi /boot/efi/EFI/OI/loader.efi
+
+   The loader finds the pool by itself: it looks for a ZFS pool on the disk
+   it was started from and boots its bootfs (rpool/ROOT/openindiana-mbp16).
+   Its configuration is in the BE: /boot/conf.d/zz-macbookpro16-1
+   (console="text", Spleen 32x64) and OI's /boot/loader.conf.  If it ever
+   does not find the BE, at the loader prompt (Esc, then 3):
+       set currdev=zfs:rpool/ROOT/openindiana-mbp16:
+       boot
+
+5. GRUB entry (Ubuntu's menu)
+-----------------------------
+    ESP=$(blkid -s UUID -o value /dev/nvme0n1p1)
+    sed "s/@ESP_UUID@/$ESP/" 40_custom.openindiana >> /etc/grub.d/40_custom
+    update-grub
+    grep -A8 OpenIndiana /boot/grub/grub.cfg
+
+   40_custom.openindiana:
+       menuentry "OpenIndiana" --class openindiana {
+           insmod part_gpt
+           insmod fat
+           insmod chain
+           search --no-floppy --fs-uuid --set=root @ESP_UUID@
+           chainloader /EFI/OI/loader.efi
+       }
+
+6. The boot picker (Option at power-on)
+---------------------------------------
+   The Mac's picker lists every FAT/HFS volume with EFI/BOOT/BOOTX64.EFI and
+   takes that volume's name and its root's .VolumeIcon.icns.  The icon is
+   per volume, not per loader: the ESP (p1) already shows Ubuntu's icon and
+   name, so OpenIndiana gets its own volume (p3, "OpenIndiana") with OI's
+   logo (boot/openindiana.png of system/boot/loader on a light plate;
+   is32/il32/it32 + masks, ic07/ic08/ic09: 16 to 512 px).  Other options:
+   rEFInd (icons per loader in its own menu), or macOS Startup Disk / bless,
+   which only knows macOS and Boot Camp volumes.
+
+First boot (USB keyboard straight into a USB-C port, as at stage 1)
+-------------------------------------------------------------------
+   - Option, pick "OpenIndiana" (or Ubuntu's GRUB entry).
+   - The first boot imports all SMF manifests (several minutes), applies the
+     site profile, rebuilds /dev (reconfigure).
+   - Console login as the user; login asks for a new password at once.
+     Then `sudo passwd root` (root is a role without a password until then),
+     and `sudo svcadm enable gdm` for the desktop.
+   - ssh <user>@<address> with the key given as KEY (NWAM: DHCP
+     on a wired USB Ethernet adapter that OI supports).
+   - Check: nvmeadm list; zpool status (the vdev path becomes illumos's
+     c?t?d0s4 at the first import; the "alternate path" note is expected);
+     prtconf -D | grep -i nvme; dmesg | grep -i -e nvme -e applesmc.

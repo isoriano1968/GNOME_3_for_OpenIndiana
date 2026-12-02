@@ -1,0 +1,34 @@
+<?xml version="1.0"?>
+<!DOCTYPE service_bundle SYSTEM "/usr/share/lib/xml/dtd/service_bundle.dtd.1">
+<!--
+ Copyright 2026 isoriano1968. CDDL-1.0.
+
+ MacBook Pro 16,1 first boot (site profile, applied once at the first
+ boot's manifest import):
+ - network: NWAM (automatic: wired by DHCP; Wi-Fi has no OI driver on the
+   16,1, use a supported USB Ethernet adapter or the urtwn dongle);
+ - ssh on, for the user's key in ~/.ssh/authorized_keys;
+ - gdm off: the user sets the password at the first console login, then
+   `svcadm enable gdm`;
+ - German console keyboard (node name, time zone: /etc/nodename and
+   /etc/default/init).
+-->
+<service_bundle type="profile" name="macbookpro16-1">
+  <service name="network/physical" version="1" type="service">
+    <instance name="default" enabled="false"/>
+    <instance name="nwam" enabled="true"/>
+  </service>
+  <service name="network/ssh" version="1" type="service">
+    <instance name="default" enabled="true"/>
+  </service>
+  <service name="application/graphical-login/gdm" version="1" type="service">
+    <instance name="default" enabled="false"/>
+  </service>
+  <service name="system/keymap" version="1" type="service">
+    <instance name="default" enabled="true">
+      <property_group name="keymap" type="system">
+        <propval name="layout" type="astring" value="German"/>
+      </property_group>
+    </instance>
+  </service>
+</service_bundle>

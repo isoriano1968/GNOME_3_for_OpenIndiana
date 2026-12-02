@@ -1,0 +1,8 @@
+# MacBook Pro 16,1: text console on the EFI framebuffer (GOP 3584x2240 on
+# the 5500M; the panel is 3072x1920) with Spleen 32x64 (112x35 characters),
+# for the loader menu and the kernel console.  Read after apple-hidpi-font
+# (16x32 for the 14,3), so this one wins.  Needs osnet-apple's unix (patch
+# 0005; the stock boot_fb panics on fonts over 16x32) and loader (0006).
+console="text"
+exec="loadfont /boot/fonts/spleen-32x64.fnt"
+screen-font="32x64"

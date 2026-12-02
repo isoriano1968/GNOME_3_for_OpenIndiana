@@ -1,0 +1,7 @@
+menuentry "OpenIndiana" --class openindiana {
+	insmod part_gpt
+	insmod fat
+	insmod chain
+	search --no-floppy --fs-uuid --set=root @ESP_UUID@
+	chainloader /EFI/OI/loader.efi
+}
