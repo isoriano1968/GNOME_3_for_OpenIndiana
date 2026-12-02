@@ -11,14 +11,18 @@
 # packages only on an OI build host, as a zfs send stream for a pool that
 # Ubuntu creates on the Mac (phase 2: README.phase2 in the output).
 #
-#   sudo USERNAME=... KEY=file.pub OI_LOCAL=url OI_LOCAL_R1=url AMIX=url \
-#       AMIX_R1=url ksh93 mk-mbp16-be.sh CONFDIR OUTDIR
+#   sudo USERNAME=... KEY=file.pub OI_LOCAL=url AMIX=url \
+#       ksh93 mk-mbp16-be.sh CONFDIR OUTDIR
 #
 # CONFDIR: this directory (notes/macbookpro16-1): mbp16-packages.txt,
 #          be-config/.
 # KEY:     the public key the user logs in with over ssh.
-# OI_LOCAL, OI_LOCAL_R1, AMIX, AMIX_R1: origins of the oi-local (dev and
-#          OI-Mac r1 release) and amix repositories on the build host.
+# OI_LOCAL, AMIX: origins of the release repositories: the OI-Mac r1
+#          oi-local (oi-mac-r1-v2) plus the 16,1's new packages
+#          (osnet-apple 23395.4, applesmc 6), and r1's amix.  Not the
+#          development oi-local: it has newer builds (libusb-1 2026.0.0.1,
+#          ...) that the r1 userland incorporation excludes, and pkg takes
+#          them from the higher-ranked publisher.
 # OUTDIR:  stream, manifest, loader and ESP files.
 #
 # Steps: a pool on a sparse file (removed at the end), the BE layout of the
@@ -55,9 +59,7 @@ POOLFILE=$WORK/pool.img
 ALT=$WORK/alt
 SNAP=${SNAP:-mbp16-1}
 OI_LOCAL=${OI_LOCAL:?}
-OI_LOCAL_R1=${OI_LOCAL_R1:?}
 AMIX=${AMIX:?}
-AMIX_R1=${AMIX_R1:?}
 HIPSTER=https://pkg.openindiana.org/hipster/
 ENCUMBERED=https://pkg.openindiana.org/hipster-encumbered/
 
@@ -78,19 +80,14 @@ zfs create -o canmount=off -o mountpoint=legacy $POOL/ROOT
 zfs create -o canmount=noauto -o mountpoint=/ $POOL/ROOT/$BE
 zfs set org.opensolaris.libbe:uuid=$(python3 -c "import uuid; print(uuid.uuid4())") $POOL/ROOT/$BE
 zfs mount $POOL/ROOT/$BE
-zfs create -o mountpoint=/export $POOL/export
-zfs create $POOL/export/home
-zfs create $POOL/export/home/$USERNAME
 # OI installer layout: swap with the page size as block size, and dump
 zfs create -V 16g -b 4k $POOL/swap
 zfs create -V 16g $POOL/dump
 
 log "pkg image-create + install"
-# -f: export/ is already mounted below the BE
-pkg image-create -f -F --no-refresh -p oi-local=$OI_LOCAL $ALT
+pkg image-create -F --no-refresh -p oi-local=$OI_LOCAL $ALT
 P="pkg -R $ALT"
-$P set-publisher --no-refresh -g $OI_LOCAL_R1 oi-local
-$P set-publisher --no-refresh -g $AMIX -g $AMIX_R1 amix
+$P set-publisher --no-refresh -g $AMIX amix
 $P set-publisher --no-refresh -g $HIPSTER openindiana.org
 $P set-publisher --no-refresh -g $ENCUMBERED hipster-encumbered
 $P set-publisher --sticky --search-first oi-local
@@ -99,6 +96,12 @@ $P set-publisher --sticky openindiana.org
 $P publisher
 $P install --no-index --accept $(grep -v '^#' $CONF/mbp16-packages.txt)
 $P list -v > $OUT/packages-v.txt
+
+# after the install: pkg refuses to deliver into another file system
+# (SUNWcs delivers /export and /export/home)
+zfs create -o mountpoint=/export $POOL/export
+zfs create $POOL/export/home
+zfs create $POOL/export/home/$USERNAME
 
 log "configuration"
 C=$CONF/be-config
