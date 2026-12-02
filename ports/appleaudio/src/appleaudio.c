@@ -225,6 +225,12 @@ typedef struct aa {
 	uint_t			aa_tagn;
 	aa_pending_t		aa_pend[AA_TAGS];
 	boolean_t		aa_alive;
+	/*
+	 * The T2's audio stopped answering: commands fail at once (no
+	 * caller waits again, the framework's engine lock included) until
+	 * the T2 sends something again.
+	 */
+	boolean_t		aa_dead;
 	boolean_t		aa_jack;
 
 	ddi_dma_handle_t	aa_indmah;	/* input stream ring */
@@ -358,8 +364,16 @@ aa_send(aa_t *aa, uint8_t *m, size_t len, const uint8_t *rtag,
 
 	if (len > AA_MSG_SIZE)
 		return (EINVAL);
-	if (bce_sq_reserve(aa->aa_sqout, drv_usectohz(AA_REPLY_US)) != 0)
+	if (aa->aa_dead && reply != NULL)
+		return (EIO);
+	if (bce_sq_reserve(aa->aa_sqout, drv_usectohz(AA_REPLY_US)) != 0) {
+		mutex_enter(&aa->aa_lock);
+		aa->aa_dead = B_TRUE;
+		mutex_exit(&aa->aa_lock);
+		dev_err(aa->aa_dip, CE_WARN, "!message queue full: the T2's "
+		    "audio does not take messages");
 		return (EAGAIN);
+	}
 	mutex_enter(&aa->aa_lock);
 	if (rtag != NULL) {
 		bcopy(rtag, m, 4);
@@ -391,10 +405,12 @@ aa_send(aa_t *aa, uint8_t *m, size_t len, const uint8_t *rtag,
 			if (cv_timedwait(&aa->aa_cv, &aa->aa_lock, until) < 0)
 				break;
 		}
-		if (aa->aa_pend[tagn].ap_done)
+		if (aa->aa_pend[tagn].ap_done) {
 			*rlen = aa->aa_pend[tagn].ap_len;
-		else
+		} else {
 			ret = ETIMEDOUT;
+			aa->aa_dead = B_TRUE;
+		}
 		aa->aa_pend[tagn].ap_used = B_FALSE;
 	}
 	mutex_exit(&aa->aa_lock);
@@ -584,6 +600,11 @@ aa_rx_task(void *arg)
 	uint_t n = 0, slot;
 
 	while (bce_sq_next_done(aa->aa_sqin, &dn)) {
+		if (aa->aa_dead && dn.bdn_status == BCE_CQE_SUCCESS) {
+			mutex_enter(&aa->aa_lock);
+			aa->aa_dead = B_FALSE;	/* it talks again */
+			mutex_exit(&aa->aa_lock);
+		}
 		slot = aa->aa_in_head;
 		aa->aa_in_head = (slot + 1) % AA_MSG_COUNT;
 		if (dn.bdn_status == BCE_CQE_SUCCESS) {
@@ -604,7 +625,12 @@ aa_rx_task(void *arg)
  * Ring positions
  */
 
-/* frames of the device's ring the T2 has gone through, at time now */
+/*
+ * Frames of the device's ring the T2 has gone through, at time now.
+ * Without timestamps (none yet, or the T2 stopped sending them) the host
+ * clock goes on counting, so the framework's position never stands still
+ * and a drain or close always ends.
+ */
 static uint64_t
 aa_dev_pos(aa_dev_t *d, uint32_t rate, hrtime_t now)
 {
@@ -619,8 +645,14 @@ aa_dev_pos(aa_dev_t *d, uint32_t rate, hrtime_t now)
 	pos = (uint64_t)(d->ad_ts_first - d->ad_t0) * rate / NANOSEC +
 	    (d->ad_ts_n - 1) * d->ad_period;
 	dt = now - d->ad_ts_last;
-	if (dt > 0)
-		pos += MIN((uint64_t)dt * rate / NANOSEC, d->ad_period);
+	if (dt > 0) {
+		uint64_t more = (uint64_t)dt * rate / NANOSEC;
+
+		/* the next timestamp is late by more than a period: clock */
+		if (more <= 2 * d->ad_period)
+			more = MIN(more, d->ad_period);
+		pos += more;
+	}
 	return (pos);
 }
 
