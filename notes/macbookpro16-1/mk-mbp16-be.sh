@@ -39,9 +39,9 @@
 #    platform_none.xml), nsswitch.conf from nsswitch.dns;
 #  - /boot/conf.d/zz-macbookpro16-1 (console=text, Spleen 32x64);
 #  - /etc/nodename, /etc/inet/hosts, TZ and LANG in /etc/default/init;
-#  - the user (uid 101, gid 10 staff, roles=root, sudo), with no password:
-#    login(1) with PASSREQ=YES makes the user set one at the first console
-#    login; ~/.ssh/authorized_keys with KEY; root a role with no
+#  - the user (uid 101, gid 10 staff, roles=root, sudo), with no password
+#    and expired: the first console login asks for a new one (PASSREQ=NO
+#    in /etc/default/login, as OI's PAM refuses empty passwords otherwise); ~/.ssh/authorized_keys with KEY; root a role with no
 #    password (set it with passwd root after the first login);
 #  - swap in /etc/vfstab, /etc/dumpadm.conf, /reconfigure;
 #  - publishers as on the 14,3 (oi-local and amix sticky first, without an
@@ -135,8 +135,13 @@ grep -q '^LANG=' $ALT/etc/default/init || print 'LANG=en_US.UTF-8' >> $ALT/etc/d
 grep -q "^$USERNAME:" $ALT/etc/passwd && exit 1
 print "$USERNAME:x:$USERID:$GROUPID:$USERNAME:/export/home/$USERNAME:/bin/bash" \
     >> $ALT/etc/passwd
-# empty password field: login(1) (PASSREQ=YES) asks for a new one first
-print "$USERNAME::$(( $(date +%s) / 86400 ))::::::" >> $ALT/etc/shadow
+# no password, expired (lastchg 0): login(1) lets the user in without one
+# and makes them choose one at once.  OI's PAM refuses an empty password
+# while PASSREQ=YES ("empty password not allowed", QEMU test), so
+# PASSREQ=NO; with every account given a password it has no effect.
+print "$USERNAME::0::::::" >> $ALT/etc/shadow
+/usr/gnu/bin/sed -i 's/^PASSREQ=YES/PASSREQ=NO/' $ALT/etc/default/login
+grep '^PASSREQ=NO' $ALT/etc/default/login
 print "$USERNAME::::roles=root" >> $ALT/etc/user_attr
 # root: a role, no password until the user sets one
 /usr/gnu/bin/sed -i 's/^root:[^:]*:/root::/' $ALT/etc/shadow
