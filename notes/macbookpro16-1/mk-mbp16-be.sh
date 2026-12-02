@@ -110,6 +110,11 @@ C=$CONF/be-config
 # and svc.startd then exits at once (init respawns it for ever, no output)
 install -m 0600 -u root -g sys -f $ALT/etc/svc $ALT/lib/svc/seed/global.db
 mv $ALT/etc/svc/global.db $ALT/etc/svc/repository.db
+# /dev: the pseudo device links (console, msglog, null, ...) that init needs
+# before SMF runs; pkg delivers none.  The hardware links come from the
+# reconfiguration boot on the Mac.
+devfsadm -r $ALT -c pseudo
+ls -l $ALT/dev/console $ALT/dev/msglog $ALT/dev/null
 install -m 0444 -u root -g sys -f $ALT/etc/svc/profile/site \
     $C/etc/svc/profile/site/macbookpro16-1.xml
 ( cd $ALT/etc/svc/profile
