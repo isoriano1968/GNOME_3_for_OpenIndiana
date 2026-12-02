@@ -33,6 +33,10 @@ file appleaudio.conf path=kernel/drv/appleaudio.conf group=sys mode=0644 \
 
 driver name=appleaudio alias=pciex106b,1803 variant.opensolaris.zone=global
 
+dir path=etc/pulse/default.pa.d group=sys mode=0755 owner=root
+file files/appleaudio.pa path=etc/pulse/default.pa.d/appleaudio.pa group=sys \
+    mode=0644 owner=root preserve=true
+
 license appleaudio.license license="$(COMPONENT_LICENSE)"
 
 depend type=require fmri=driver/usb/applebce

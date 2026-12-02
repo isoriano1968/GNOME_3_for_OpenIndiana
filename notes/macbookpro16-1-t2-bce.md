@@ -334,3 +334,16 @@ the internal keyboard.
   - Open questions for the first run (logged at boot with "?" lines):
     the streams' formats and channel counts, ring sizes, the timestamp
     period; whether the speakers need an amp/volume property set.
+- 2026-12-03 00:20, BE openindiana-mbp16-amdgpu-bce-074db717: speakers
+  play (audioplay); no hang. PulseAudio had only auto_null: OI's
+  PulseAudio 17 has no module-solaris (module-oss and module-detect
+  only). module-oss on /dev/sound/appleaudio:0dsp (rate 48000) works:
+  sink macbook_speakers s16le 2ch 48 kHz, its volume goes to the
+  framework's soft volume (audioctl: volume 59 after pactl 60%). The
+  user's ~/.config/pulse/default.pa now uses it (old copy
+  default.pa.before-oss); packaged as /etc/pulse/default.pa.d/
+  appleaudio.pa in driver/audio/appleaudio (then drop the user's line).
+- Touch Bar blank since autosuspend: an idle T2 port is powered down, the
+  Touch Bar backlight device 8102 has no open pipe. Autosuspend is now
+  only for applebce_autosuspend_ids (camera 8514, ALS 8262), and the
+  removed-device port suspend too.

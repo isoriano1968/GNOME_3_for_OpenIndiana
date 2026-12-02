@@ -86,12 +86,23 @@ int applebce_debug = 0;
  * devices: the port of a device with no pipe open but the default one and
  * no transfer for applebce_autosuspend_ms is suspended on the T2
  * (PORT_SUSPEND), and resumed (PORT_RESUME) before its next transfer or
- * pipe open.  The T2 powers a suspended device down: the FaceTime
- * camera's LED goes off.  A port whose device was removed is suspended
- * too, and resumed before hubd resets it.  0: off.
+ * pipe open.  Only the devices of applebce_autosuspend_ids (a suspended
+ * Touch Bar goes blank).  On the 16,1 a suspended camera port still
+ * keeps the camera's LED on.  A port whose listed device was removed is
+ * suspended too, and resumed before hubd resets it.  0: off.
  */
 int applebce_autosuspend = 1;
 int applebce_autosuspend_ms = 2000;
+
+/*
+ * Only these devices are suspended when idle: a suspended T2 port powers
+ * its device down, and the Touch Bar (8302 display/keys, 8102 backlight)
+ * goes blank, so everything not listed stays awake.  vid << 16 | pid.
+ */
+uint32_t applebce_autosuspend_ids[8] = {
+	0x05ac8514,		/* FaceTime HD camera */
+	0x05ac8262,		/* ambient light sensor */
+};
 
 typedef struct vhu_ep vhu_ep_t;
 typedef struct vhu_dev vhu_dev_t;
@@ -1635,6 +1646,26 @@ vhu_port_unsusp(vhu_t *vu, uint_t port)
 		(void) vh_cmd(vu->vu_vh, BCE_VCMD_PORT_RESUME, port, 0, NULL);
 }
 
+static boolean_t
+vhu_may_suspend(vhu_dev_t *vd)
+{
+	usb_dev_descr_t *dd = vd->vd_ud != NULL ? vd->vd_ud->usb_dev_descr :
+	    NULL;
+	uint32_t id;
+	uint_t i;
+
+	if (dd == NULL)
+		return (B_FALSE);
+	id = ((uint32_t)dd->idVendor << 16) | dd->idProduct;
+	for (i = 0; i < sizeof (applebce_autosuspend_ids) /
+	    sizeof (applebce_autosuspend_ids[0]); i++) {
+		if (applebce_autosuspend_ids[i] != 0 &&
+		    applebce_autosuspend_ids[i] == id)
+			return (B_TRUE);
+	}
+	return (B_FALSE);
+}
+
 /* Task queue, every second: suspend the ports of idle devices */
 static void
 vhu_idle_scan(vhu_t *vu)
@@ -1653,6 +1684,7 @@ vhu_idle_scan(vhu_t *vu)
 		mutex_enter(&vu->vu_lock);
 		vd = vu->vu_dev_port[port];
 		if (vd == NULL || vd->vd_pstate != VD_ACTIVE || vd->vd_nosusp ||
+		    !vhu_may_suspend(vd) ||
 		    vd->vd_nopen != 0 || vd->vd_inflight != 0 ||
 		    now - vd->vd_last < idle || vu->vu_hub_susp[port] ||
 		    vu->vu_stopping) {
@@ -1811,7 +1843,8 @@ vhu_device_fini(usba_device_t *ud, void *priv)
 	 * enumeration) is suspended, so the T2 powers the device down; it
 	 * is resumed before hubd resets it again.
 	 */
-	if (applebce_autosuspend && vd->vd_port <= BCE_VMAX_PORTS) {
+	if (applebce_autosuspend && vd->vd_port <= BCE_VMAX_PORTS &&
+	    vhu_may_suspend(vd)) {
 		boolean_t susp;
 
 		mutex_enter(&vu->vu_lock);

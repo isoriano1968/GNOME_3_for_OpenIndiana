@@ -124,6 +124,7 @@ publish: all check
 	mkdir -p $(PROTO)
 	cp $(BUILD_DIR)/appleaudio $(COMPONENT_NAME).conf \
 	    $(COMPONENT_LICENSE_FILE) $(PROTO)/
+	mkdir -p $(PROTO)/files && cp files/appleaudio.pa $(PROTO)/files/
 	/usr/bin/pkgmogrify -D PKG_VERSION=$(PKG_VERSION) \
 	    -D OSNET_VERSION=$(OSNET_VERSION) -D GATE_COMMIT=$(GATE_COMMIT) \
 	    -D COMPONENT_LICENSE="$(COMPONENT_LICENSE)" \
