@@ -1,0 +1,372 @@
+From 34c383c3a9a809e2d46a9dd864b9d17a8e05a8a4 Mon Sep 17 00:00:00 2001
+From: isoriano1968 <81116077+isoriano1968@users.noreply.github.com>
+Date: Fri, 20 Nov 2026 18:22:38 +0100
+Subject: [PATCH] applesmc: the SMC's memory window on T2 Macs
+
+Macs with the T2 chip (2018-2020) give APP0001 a memory window of at
+least 0x4006 bytes besides the I/O ports.  Use it when it answers (the
+status byte is not 0xff) and LDKN is 2 or more, as Linux does (t2linux
+macsmc-acpi, used as the description of the registers only): key at
+0x78, SMC id at 0x7e, data length at 0x7d, command and then error code
+at 0x7f, data at 0, done bit 5 of the status byte at 0x4005.  Polled, no
+interrupt.  The property smc-transport says "mmio" or "ioport", so that
+the fan service can leave T2 fans to the SMC; applesmc_use_mmio = 0
+keeps the I/O ports.
+---
+ usr/src/uts/i86pc/io/applesmc.c | 228 +++++++++++++++++++++++++++++---
+ 1 file changed, 207 insertions(+), 21 deletions(-)
+
+diff --git a/usr/src/uts/i86pc/io/applesmc.c b/usr/src/uts/i86pc/io/applesmc.c
+index 812048b..2b0c3e0 100644
+--- a/usr/src/uts/i86pc/io/applesmc.c
++++ b/usr/src/uts/i86pc/io/applesmc.c
+@@ -40,6 +40,19 @@
+  *
+  * The driver is a pseudo device that looks for APP0001 itself, as acpi_drv
+  * does for batteries; on machines without an SMC it does not attach.
++ *
++ * Macs with the T2 chip (2018-2020) also give APP0001 a memory window of at
++ * least 0x4006 bytes, and the SMC answers there as well. The driver uses it
++ * when it is there, answers (the status byte is not 0xff) and the SMC's LDKN
++ * key is 2 or more, as Linux does (t2linux macsmc-acpi), and the I/O ports
++ * otherwise. In the window, one command is: clear the status byte, write the
++ * four key bytes (for "key by index", the index, big endian), the SMC id 0,
++ * for a write the data and its length, then the command byte; the SMC sets
++ * bit 5 of the status byte when it is done and leaves a non-zero error code
++ * in the command byte if the command failed. The data (or the key, for "key
++ * by index"; for "key info", the type at 0, the length at 5 and the flags at
++ * 6) is then at the start of the window. The driver polls; it does not use
++ * the SMC's interrupt.
+  */
+ 
+ #include <sys/types.h>
+@@ -54,6 +67,7 @@
+ #include <sys/sunddi.h>
+ #include <sys/sensors.h>
+ #include <sys/sysmacros.h>
++#include <sys/inttypes.h>
+ #include <sys/policy.h>
+ #include <sys/acpi/acpi.h>
+ #include <sys/acpica.h>
+@@ -72,6 +86,19 @@
+ #define	SMC_ST_IB_CLOSED	0x02
+ #define	SMC_ST_BUSY		0x04
+ 
++/* the memory window of T2 Macs */
++#define	SMC_MMIO_DATA		0x00	/* data, up to 32 bytes */
++#define	SMC_MMIO_INFO_LEN	0x05	/* key info: data length */
++#define	SMC_MMIO_INFO_FLAGS	0x06	/* key info: flags */
++#define	SMC_MMIO_KEY		0x78	/* key name or index, 4 bytes */
++#define	SMC_MMIO_LEN		0x7d	/* data length of a write */
++#define	SMC_MMIO_ID		0x7e	/* SMC id: 0 */
++#define	SMC_MMIO_CMD		0x7f	/* command; error code after it */
++#define	SMC_MMIO_STATUS		0x4005	/* bit 5: command done */
++#define	SMC_MMIO_ST_DONE	0x20
++#define	SMC_MMIO_MIN_LEN	0x4006
++#define	SMC_MMIO_DATA_MAX	32
++
+ #define	SMC_MIN_WAIT		16	/* microseconds */
+ #define	SMC_MAX_SENSORS		128
+ #define	SMC_MAX_ERRORS		8	/* give up the sensor scan after this */
+@@ -239,6 +266,9 @@ typedef struct applesmc {
+ 	dev_info_t	*smc_dip;
+ 	kmutex_t	smc_lock;
+ 	uint16_t	smc_base;
++	volatile uint8_t *smc_mmio;	/* the T2 memory window, or NULL */
++	uint64_t	smc_mmio_pa;
++	uint32_t	smc_mmio_len;
+ 	uint32_t	smc_nkeys;
+ 	uint_t		smc_nsensors;
+ 	uint_t		smc_nfans;
+@@ -308,6 +338,76 @@ smc_sane(applesmc_t *smc)
+ 	return (smc_wait(smc, 0, SMC_ST_BUSY));
+ }
+ 
++/*
++ * One command in the memory window (T2 Macs): the key (or index) bytes, for
++ * a write `wlen' data bytes from `wbuf', then the command; poll for the done
++ * bit like smc_wait(), up to about half a second.
++ */
++static int
++smc_mmio_cmd(applesmc_t *smc, uint8_t cmd, const uint8_t arg[APPLESMC_KEYLEN],
++    const uint8_t *wbuf, uint8_t wlen)
++{
++	volatile uint8_t *m = smc->smc_mmio;
++	clock_t us = SMC_MIN_WAIT;
++	int i;
++
++	ASSERT(MUTEX_HELD(&smc->smc_lock));
++	if (wlen > SMC_MMIO_DATA_MAX)
++		return (EINVAL);
++
++	if (m[SMC_MMIO_STATUS] != 0)
++		m[SMC_MMIO_STATUS] = 0;
++	for (i = 0; i < APPLESMC_KEYLEN; i++)
++		m[SMC_MMIO_KEY + i] = arg[i];
++	m[SMC_MMIO_ID] = 0;
++	if (cmd == SMC_CMD_WRITE) {
++		for (i = 0; i < wlen; i++)
++			m[SMC_MMIO_DATA + i] = wbuf[i];
++		m[SMC_MMIO_LEN] = wlen;
++	}
++	m[SMC_MMIO_CMD] = cmd;
++
++	for (i = 0; ; i++) {
++		if ((m[SMC_MMIO_STATUS] & SMC_MMIO_ST_DONE) != 0)
++			break;
++		if (i == 24)
++			return (EIO);
++		if (us < 1000)
++			drv_usecwait(us);
++		else
++			delay(drv_usectohz(us));
++		if (i > 9)
++			us <<= 1;
++	}
++	return (m[SMC_MMIO_CMD] == 0 ? 0 : EIO);
++}
++
++/* A read, "key info" or "key by index" in the memory window. */
++static int
++smc_mmio_xfer(applesmc_t *smc, uint8_t cmd, const uint8_t arg[APPLESMC_KEYLEN],
++    uint8_t *buf, uint8_t len)
++{
++	int i, ret;
++
++	if (len > SMC_MMIO_DATA_MAX)
++		return (EINVAL);
++	if ((ret = smc_mmio_cmd(smc, cmd, arg, NULL, 0)) != 0)
++		return (ret);
++	if (cmd == SMC_CMD_KEYINFO) {
++		/* return it as the I/O ports do: length, type, flags */
++		if (len < 6)
++			return (EINVAL);
++		buf[0] = smc->smc_mmio[SMC_MMIO_INFO_LEN];
++		for (i = 0; i < APPLESMC_KEYLEN; i++)
++			buf[1 + i] = smc->smc_mmio[SMC_MMIO_DATA + i];
++		buf[5] = smc->smc_mmio[SMC_MMIO_INFO_FLAGS];
++		return (0);
++	}
++	for (i = 0; i < len; i++)
++		buf[i] = smc->smc_mmio[SMC_MMIO_DATA + i];
++	return (0);
++}
++
+ static int
+ smc_xfer(applesmc_t *smc, uint8_t cmd, const uint8_t arg[APPLESMC_KEYLEN],
+     uint8_t *buf, uint8_t len)
+@@ -316,6 +416,9 @@ smc_xfer(applesmc_t *smc, uint8_t cmd, const uint8_t arg[APPLESMC_KEYLEN],
+ 
+ 	ASSERT(MUTEX_HELD(&smc->smc_lock));
+ 
++	if (smc->smc_mmio != NULL)
++		return (smc_mmio_xfer(smc, cmd, arg, buf, len));
++
+ 	if (smc_sane(smc) != 0)
+ 		return (EIO);
+ 	if (smc_send_cmd(smc, cmd) != 0)
+@@ -365,6 +468,9 @@ smc_write_key(applesmc_t *smc, const char *key, const uint8_t *buf,
+ 
+ 	ASSERT(MUTEX_HELD(&smc->smc_lock));
+ 
++	if (smc->smc_mmio != NULL)
++		return (smc_mmio_cmd(smc, SMC_CMD_WRITE, (const uint8_t *)key,
++		    buf, len));
+ 	if (smc_sane(smc) != 0)
+ 		return (EIO);
+ 	if (smc_send_cmd(smc, SMC_CMD_WRITE) != 0)
+@@ -640,20 +746,43 @@ smc_restore_fans(applesmc_t *smc)
+ }
+ 
+ /*
+- * ACPI: find APP0001 and the start of its first I/O port range.
++ * ACPI: find APP0001, the start of its first I/O port range and its memory
++ * window (T2 Macs), if any.
+  */
++typedef struct smc_res {
++	uint16_t	sr_base;
++	uint64_t	sr_mem;
++	uint32_t	sr_memlen;
++} smc_res_t;
++
+ static ACPI_STATUS
+ smc_crs_cb(ACPI_RESOURCE *res, void *ctx)
+ {
+-	uint16_t *basep = ctx;
++	smc_res_t *sr = ctx;
+ 
+-	if (res->Type == ACPI_RESOURCE_TYPE_IO && *basep == 0) {
+-		*basep = res->Data.Io.Minimum;
+-		return (AE_CTRL_TERMINATE);
+-	}
+-	if (res->Type == ACPI_RESOURCE_TYPE_FIXED_IO && *basep == 0) {
+-		*basep = res->Data.FixedIo.Address;
+-		return (AE_CTRL_TERMINATE);
++	switch (res->Type) {
++	case ACPI_RESOURCE_TYPE_IO:
++		if (sr->sr_base == 0)
++			sr->sr_base = res->Data.Io.Minimum;
++		break;
++	case ACPI_RESOURCE_TYPE_FIXED_IO:
++		if (sr->sr_base == 0)
++			sr->sr_base = res->Data.FixedIo.Address;
++		break;
++	case ACPI_RESOURCE_TYPE_FIXED_MEMORY32:
++		if (sr->sr_memlen == 0) {
++			sr->sr_mem = res->Data.FixedMemory32.Address;
++			sr->sr_memlen = res->Data.FixedMemory32.AddressLength;
++		}
++		break;
++	case ACPI_RESOURCE_TYPE_MEMORY32:
++		if (sr->sr_memlen == 0) {
++			sr->sr_mem = res->Data.Memory32.Minimum;
++			sr->sr_memlen = res->Data.Memory32.AddressLength;
++		}
++		break;
++	default:
++		break;
+ 	}
+ 	return (AE_OK);
+ }
+@@ -667,7 +796,7 @@ smc_find_cb(ACPI_HANDLE hdl, UINT32 lvl, void *ctx, void **rv)
+ }
+ 
+ static boolean_t
+-smc_find(uint16_t *basep)
++smc_find(smc_res_t *sr)
+ {
+ 	ACPI_HANDLE hdl = NULL;
+ 
+@@ -677,13 +806,58 @@ smc_find(uint16_t *basep)
+ 	    hdl == NULL)
+ 		return (B_FALSE);
+ 
+-	*basep = 0;
+-	(void) AcpiWalkResources(hdl, "_CRS", smc_crs_cb, basep);
+-	if (*basep == 0)
+-		*basep = SMC_DEFAULT_BASE;
++	bzero(sr, sizeof (*sr));
++	(void) AcpiWalkResources(hdl, "_CRS", smc_crs_cb, sr);
++	if (sr->sr_base == 0)
++		sr->sr_base = SMC_DEFAULT_BASE;
+ 	return (B_TRUE);
+ }
+ 
++static void
++smc_mmio_unmap(applesmc_t *smc)
++{
++	if (smc->smc_mmio != NULL) {
++		AcpiOsUnmapMemory((void *)smc->smc_mmio, smc->smc_mmio_len);
++		smc->smc_mmio = NULL;
++	}
++}
++
++/*
++ * Use the memory window if there is one that answers and the SMC's LDKN is
++ * 2 or more; otherwise stay with the I/O ports.  The tunable
++ * applesmc_use_mmio = 0 keeps the I/O ports.
++ */
++int applesmc_use_mmio = 1;
++
++static void
++smc_mmio_try(applesmc_t *smc, const smc_res_t *sr)
++{
++	uint8_t ldkn;
++
++	if (applesmc_use_mmio == 0 || sr->sr_memlen < SMC_MMIO_MIN_LEN)
++		return;
++	smc->smc_mmio_pa = sr->sr_mem;
++	smc->smc_mmio_len = sr->sr_memlen;
++	smc->smc_mmio = AcpiOsMapMemory(sr->sr_mem, sr->sr_memlen);
++	if (smc->smc_mmio == NULL)
++		return;
++	if (smc->smc_mmio[SMC_MMIO_STATUS] == 0xff) {
++		dev_err(smc->smc_dip, CE_NOTE, "!SMC window at 0x%" PRIx64
++		    " does not answer", sr->sr_mem);
++		smc_mmio_unmap(smc);
++		return;
++	}
++	mutex_enter(&smc->smc_lock);
++	if (smc_read_key(smc, "LDKN", &ldkn, 1) != 0 || ldkn < 2) {
++		mutex_exit(&smc->smc_lock);
++		dev_err(smc->smc_dip, CE_NOTE, "!SMC window at 0x%" PRIx64
++		    " not used (LDKN)", sr->sr_mem);
++		smc_mmio_unmap(smc);
++		return;
++	}
++	mutex_exit(&smc->smc_lock);
++}
++
+ static int
+ applesmc_open(dev_t *devp, int flag, int otyp, cred_t *cr)
+ {
+@@ -856,6 +1030,7 @@ applesmc_cleanup(applesmc_t *smc)
+ {
+ 	(void) ksensor_remove(smc->smc_dip, KSENSOR_ALL_IDS);
+ 	ddi_remove_minor_node(smc->smc_dip, NULL);
++	smc_mmio_unmap(smc);
+ 	mutex_destroy(&smc->smc_lock);
+ 	kmem_free(smc, sizeof (*smc));
+ }
+@@ -864,7 +1039,7 @@ static int
+ applesmc_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
+ {
+ 	applesmc_t *smc;
+-	uint16_t base;
++	smc_res_t sr;
+ 	uint8_t be[4];
+ 
+ 	switch (cmd) {
+@@ -878,18 +1053,20 @@ applesmc_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
+ 
+ 	if (ddi_get_instance(dip) != 0 || applesmc != NULL)
+ 		return (DDI_FAILURE);
+-	if (!smc_find(&base))
++	if (!smc_find(&sr))
+ 		return (DDI_FAILURE);
+ 
+ 	smc = kmem_zalloc(sizeof (*smc), KM_SLEEP);
+ 	smc->smc_dip = dip;
+-	smc->smc_base = base;
++	smc->smc_base = sr.sr_base;
+ 	mutex_init(&smc->smc_lock, NULL, MUTEX_DRIVER, NULL);
++	smc_mmio_try(smc, &sr);
+ 
+ 	mutex_enter(&smc->smc_lock);
+ 	if (smc_read_key(smc, "#KEY", be, sizeof (be)) != 0) {
+ 		mutex_exit(&smc->smc_lock);
+-		dev_err(dip, CE_WARN, "SMC at 0x%x does not answer", base);
++		dev_err(dip, CE_WARN, "SMC at 0x%x does not answer",
++		    sr.sr_base);
+ 		applesmc_cleanup(smc);
+ 		return (DDI_FAILURE);
+ 	}
+@@ -904,13 +1081,22 @@ applesmc_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
+ 		return (DDI_FAILURE);
+ 	}
+ 
++	/* "mmio" on T2 Macs: smcfan's service leaves those fans alone */
++	(void) ddi_prop_update_string(DDI_DEV_T_NONE, dip, "smc-transport",
++	    smc->smc_mmio != NULL ? "mmio" : "ioport");
++
+ 	smc_create_sensors(smc);
+ 	smc_scan_fans(smc);
+ 	applesmc = smc;
+ 	ddi_report_dev(dip);
+-	dev_err(dip, CE_CONT, "?SMC at 0x%x: %u keys, %u temperature "
+-	    "sensors, %u fans\n", base, smc->smc_nkeys, smc->smc_nsensors,
+-	    smc->smc_nfans);
++	if (smc->smc_mmio != NULL)
++		dev_err(dip, CE_CONT, "?SMC window at 0x%" PRIx64 ": %u keys, "
++		    "%u temperature sensors, %u fans\n", smc->smc_mmio_pa,
++		    smc->smc_nkeys, smc->smc_nsensors, smc->smc_nfans);
++	else
++		dev_err(dip, CE_CONT, "?SMC at 0x%x: %u keys, %u temperature "
++		    "sensors, %u fans\n", sr.sr_base, smc->smc_nkeys,
++		    smc->smc_nsensors, smc->smc_nfans);
+ 	return (DDI_SUCCESS);
+ }
+ 
+-- 
+2.47.3
+

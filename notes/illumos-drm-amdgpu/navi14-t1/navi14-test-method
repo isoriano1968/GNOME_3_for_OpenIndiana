@@ -1,0 +1,11 @@
+#!/bin/sh
+# SMF method of site/navi14-test: the test runs in the background.
+# Copyright 2026 isoriano1968. CDDL-1.0.
+. /lib/svc/share/smf_include.sh
+case "$1" in
+start)	nohup sh /opt/navi14-test/navi14-test.sh < /dev/null > /dev/null 2>&1 &
+	exit $SMF_EXIT_OK ;;
+stop)	sh /opt/navi14-test/navi14-test.sh stop
+	exit $SMF_EXIT_OK ;;
+*)	exit $SMF_EXIT_ERR_CONFIG ;;
+esac

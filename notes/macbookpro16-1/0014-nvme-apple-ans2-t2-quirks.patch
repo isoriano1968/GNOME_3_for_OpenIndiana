@@ -1,0 +1,345 @@
+From 5794a872fe57cbb5c7182dae55e2ce61a2017afe Mon Sep 17 00:00:00 2001
+From: isoriano1968 <81116077+isoriano1968@users.noreply.github.com>
+Date: Fri, 20 Nov 2026 18:19:11 +0100
+Subject: [PATCH] nvme: Apple ANS2 (T2) controller quirks
+
+The NVMe controller behind the Apple T2 chip (PCI 106b:2005, Macs of
+2018-2020) needs four workarounds, the same Linux applies
+(drivers/nvme/host/pci.c, NVME_QUIRK_SINGLE_VECTOR, SHARED_TAGS,
+128_BYTES_SQES, IDENTIFY_CNS):
+
+- one interrupt vector for all queues;
+- command IDs unique across the admin and the only I/O queue: the admin
+  queue is 32 entries, and the I/O queue leaves CIDs 0-31 unused (and is
+  at least 34 entries long);
+- 128-byte I/O submission queue entries whatever CC.IOSQES says (the
+  admin queue keeps 64), so a per-qpair entry size;
+- the controller claims NVMe 1.1 but knows only CNS 0 and 1, so no
+  active or allocated namespace ID lists.
+
+nvme_unqueue_cmd() now rejects a CID outside the queue's slots instead
+of asserting on it.  The driver property ignore-quirks=1 turns the
+quirks off, for testing.
+---
+ usr/src/uts/common/io/nvme/nvme.c     | 113 ++++++++++++++++++++++----
+ usr/src/uts/common/io/nvme/nvme.conf  |   8 ++
+ usr/src/uts/common/io/nvme/nvme_var.h |  35 ++++++++
+ 3 files changed, 142 insertions(+), 14 deletions(-)
+
+diff --git a/usr/src/uts/common/io/nvme/nvme.c b/usr/src/uts/common/io/nvme/nvme.c
+index 7588e15..e1a1227 100644
+--- a/usr/src/uts/common/io/nvme/nvme.c
++++ b/usr/src/uts/common/io/nvme/nvme.c
+@@ -1765,6 +1765,19 @@ fail:
+ 	return (DDI_FAILURE);
+ }
+ 
++/*
++ * The slot after cid in the active command array, skipping the slots an I/O
++ * queue of a SHARED_TAGS controller leaves to the admin queue.
++ */
++static uint16_t
++nvme_next_cid(const nvme_qpair_t *qp, uint16_t cid)
++{
++	cid++;
++	if (cid >= qp->nq_nentry)
++		cid = qp->nq_first_cid;
++	return (cid);
++}
++
+ static int
+ nvme_alloc_qpair(nvme_t *nvme, uint32_t nentry, nvme_qpair_t **nqp,
+     uint_t idx)
+@@ -1775,13 +1788,27 @@ nvme_alloc_qpair(nvme_t *nvme, uint32_t nentry, nvme_qpair_t **nqp,
+ 	mutex_init(&qp->nq_mutex, NULL, MUTEX_DRIVER,
+ 	    DDI_INTR_PRI(nvme->n_intr_pri));
+ 
++	/*
++	 * I/O queues of a SHARED_TAGS controller leave the admin queue's
++	 * command IDs unused; nvme_init() made the queue long enough.
++	 */
++	qp->nq_first_cid = 0;
++	if (idx != 0 && (nvme->n_quirks & NVME_QUIRK_SHARED_TAGS) != 0)
++		qp->nq_first_cid = nvme->n_admin_queue_len;
++	VERIFY3U(qp->nq_first_cid + 1, <, nentry);
++
++	qp->nq_sqes = NVME_SQE_SHIFT;
++	if (idx != 0 && (nvme->n_quirks & NVME_QUIRK_SQES_128) != 0)
++		qp->nq_sqes = 7;
++
+ 	/*
+ 	 * The NVMe spec defines that a full queue has one empty (unused) slot;
+ 	 * initialize the semaphore accordingly.
+ 	 */
+-	sema_init(&qp->nq_sema, nentry - 1, NULL, SEMA_DRIVER, NULL);
++	sema_init(&qp->nq_sema, nentry - 1 - qp->nq_first_cid, NULL,
++	    SEMA_DRIVER, NULL);
+ 
+-	if (nvme_zalloc_queue_dma(nvme, nentry, sizeof (nvme_sqe_t),
++	if (nvme_zalloc_queue_dma(nvme, nentry, 1 << qp->nq_sqes,
+ 	    DDI_DMA_WRITE, &qp->nq_sqdma) != DDI_SUCCESS)
+ 		goto fail;
+ 
+@@ -1796,7 +1823,7 @@ nvme_alloc_qpair(nvme_t *nvme, uint32_t nentry, nvme_qpair_t **nqp,
+ 	qp->nq_sqtdbl = NVME_REG_SQTDBL(nvme, idx);
+ 
+ 	qp->nq_cmd = kmem_zalloc(sizeof (nvme_cmd_t *) * nentry, KM_SLEEP);
+-	qp->nq_next_cmd = 0;
++	qp->nq_next_cmd = qp->nq_first_cid;
+ 
+ 	*nqp = qp;
+ 	return (DDI_SUCCESS);
+@@ -1936,7 +1963,7 @@ nvme_submit_cmd_common(nvme_qpair_t *qp, nvme_cmd_t *cmd, uint32_t *qtimeoutp)
+ 	 * requests.
+ 	 */
+ 	while (qp->nq_cmd[qp->nq_next_cmd] != NULL)
+-		qp->nq_next_cmd = (qp->nq_next_cmd + 1) % qp->nq_nentry;
++		qp->nq_next_cmd = nvme_next_cid(qp, qp->nq_next_cmd);
+ 	qp->nq_cmd[qp->nq_next_cmd] = cmd;
+ 
+ 	/*
+@@ -1949,11 +1976,16 @@ nvme_submit_cmd_common(nvme_qpair_t *qp, nvme_cmd_t *cmd, uint32_t *qtimeoutp)
+ 	qp->nq_active_timeout += cmd->nc_timeout;
+ 
+ 	cmd->nc_sqe.sqe_cid = qp->nq_next_cmd;
+-	bcopy(&cmd->nc_sqe, &qp->nq_sq[qp->nq_sqtail], sizeof (nvme_sqe_t));
++	/*
++	 * With 128-byte entries (NVME_QUIRK_SQES_128) the upper half of each
++	 * entry stays zero, as nvme_zalloc_queue_dma() left it.
++	 */
++	bcopy(&cmd->nc_sqe, NVME_SQ_ENTRY(qp, qp->nq_sqtail),
++	    sizeof (nvme_sqe_t));
+ 	(void) ddi_dma_sync(qp->nq_sqdma->nd_dmah,
+-	    sizeof (nvme_sqe_t) * qp->nq_sqtail,
+-	    sizeof (nvme_sqe_t), DDI_DMA_SYNC_FORDEV);
+-	qp->nq_next_cmd = (qp->nq_next_cmd + 1) % qp->nq_nentry;
++	    (off_t)qp->nq_sqtail << qp->nq_sqes,
++	    (size_t)1 << qp->nq_sqes, DDI_DMA_SYNC_FORDEV);
++	qp->nq_next_cmd = nvme_next_cid(qp, qp->nq_next_cmd);
+ 
+ 	tail.b.sqtdbl_sqt = qp->nq_sqtail = (qp->nq_sqtail + 1) % qp->nq_nentry;
+ 	nvme_put32(cmd->nc_nvme, qp->nq_sqtdbl, tail.r);
+@@ -1967,7 +1999,13 @@ nvme_unqueue_cmd(nvme_t *nvme, nvme_qpair_t *qp, int cid)
+ 	nvme_cmd_t *cmd;
+ 
+ 	ASSERT(mutex_owned(&qp->nq_mutex));
+-	ASSERT3S(cid, <, qp->nq_nentry);
++
++	/*
++	 * A command ID outside this queue's slots can only come from the
++	 * controller: treat it like a completion without a command below.
++	 */
++	if (cid < qp->nq_first_cid || cid >= qp->nq_nentry)
++		return (NULL);
+ 
+ 	cmd = qp->nq_cmd[cid];
+ 	/*
+@@ -4098,6 +4136,7 @@ nvme_allocated_ns(nvme_namespace_t *ns)
+ 	 * If supported, update the list of allocated namespace IDs.
+ 	 */
+ 	if (NVME_VERSION_ATLEAST(&nvme->n_version, 1, 2) &&
++	    (nvme->n_quirks & NVME_QUIRK_IDENTIFY_CNS) == 0 &&
+ 	    nvme->n_idctl->id_oacs.oa_nsmgmt != 0) {
+ 		nvme_identify_nsid_list_t *nslist = nvme_update_nsid_list(nvme,
+ 		    NVME_IDENTIFY_NSID_ALLOC_LIST);
+@@ -4141,7 +4180,8 @@ nvme_active_ns(nvme_namespace_t *ns)
+ 	/*
+ 	 * If supported, update the list of active namespace IDs.
+ 	 */
+-	if (NVME_VERSION_ATLEAST(&nvme->n_version, 1, 1)) {
++	if (NVME_VERSION_ATLEAST(&nvme->n_version, 1, 1) &&
++	    (nvme->n_quirks & NVME_QUIRK_IDENTIFY_CNS) == 0) {
+ 		nvme_identify_nsid_list_t *nslist = nvme_update_nsid_list(nvme,
+ 		    NVME_IDENTIFY_NSID_LIST);
+ 		boolean_t found = B_FALSE;
+@@ -4432,6 +4472,9 @@ typedef struct nvme_quirk_table {
+ 
+ static const nvme_quirk_table_t nvme_quirks[] = {
+ 	{ 0x1987, 0x5018, NVME_QUIRK_START_CID },	/* Phison E18 */
++	{ 0x106b, 0x2005, NVME_QUIRK_SINGLE_VECTOR |	/* Apple ANS2 (T2) */
++	    NVME_QUIRK_SHARED_TAGS | NVME_QUIRK_SQES_128 |
++	    NVME_QUIRK_IDENTIFY_CNS },
+ };
+ 
+ static void
+@@ -4577,6 +4620,14 @@ nvme_init(nvme_t *nvme)
+ 		goto fail;
+ 	}
+ 
++	/*
++	 * A SHARED_TAGS controller's admin queue is short: the I/O queue has
++	 * to leave all of its command IDs unused.
++	 */
++	if ((nvme->n_quirks & NVME_QUIRK_SHARED_TAGS) != 0)
++		nvme->n_admin_queue_len = MIN(nvme->n_admin_queue_len,
++		    NVME_SHARED_TAGS_ADMIN_LEN);
++
+ 	/*
+ 	 * Create the cq array with one completion queue to be assigned
+ 	 * to the admin queue pair and a limited number of taskqs (4).
+@@ -4759,11 +4810,13 @@ nvme_init(nvme_t *nvme)
+ 
+ 	/*
+ 	 * Make sure the minimum/maximum queue entry sizes are not
+-	 * larger/smaller than the default.
++	 * larger/smaller than the default.  A SQES_128 controller uses its
++	 * own I/O entry size whatever it reports here, as Linux assumes.
+ 	 */
+ 
+-	if (((1 << nvme->n_idctl->id_sqes.qes_min) > sizeof (nvme_sqe_t)) ||
+-	    ((1 << nvme->n_idctl->id_sqes.qes_max) < sizeof (nvme_sqe_t)) ||
++	if (((nvme->n_quirks & NVME_QUIRK_SQES_128) == 0 &&
++	    (((1 << nvme->n_idctl->id_sqes.qes_min) > sizeof (nvme_sqe_t)) ||
++	    ((1 << nvme->n_idctl->id_sqes.qes_max) < sizeof (nvme_sqe_t)))) ||
+ 	    ((1 << nvme->n_idctl->id_cqes.qes_min) > sizeof (nvme_cqe_t)) ||
+ 	    ((1 << nvme->n_idctl->id_cqes.qes_max) < sizeof (nvme_cqe_t)))
+ 		goto fail;
+@@ -4861,10 +4914,17 @@ nvme_init(nvme_t *nvme)
+ 	 */
+ 	if ((nvme->n_intr_types & (DDI_INTR_TYPE_MSI | DDI_INTR_TYPE_MSIX))
+ 	    != 0) {
+-		const uint16_t nqueues = MIN(
++		uint16_t nqueues = MIN(
+ 		    nvme->n_submission_queues_supported,
+ 		    nvme->n_completion_queues_supported);
+ 
++		/*
++		 * One vector for all queues (NVME_QUIRK_SINGLE_VECTOR); with
++		 * one vector, nvme_set_nqueues() sets up one I/O queue pair.
++		 */
++		if ((nvme->n_quirks & NVME_QUIRK_SINGLE_VECTOR) != 0)
++			nqueues = 1;
++
+ 		nvme_release_interrupts(nvme);
+ 		if ((nvme_setup_interrupts(nvme, DDI_INTR_TYPE_MSIX,
+ 		    nqueues) != DDI_SUCCESS) &&
+@@ -4880,6 +4940,12 @@ nvme_init(nvme_t *nvme)
+ 	 * Create I/O queue pairs.
+ 	 */
+ 
++	if ((nvme->n_quirks & NVME_QUIRK_SHARED_TAGS) != 0) {
++		/* only one I/O queue can share the tags with the admin queue */
++		nvme->n_submission_queues = 1;
++		nvme->n_completion_queues = 1;
++	}
++
+ 	if (nvme_set_nqueues(nvme) != 0) {
+ 		dev_err(nvme->n_dip, CE_WARN,
+ 		    "!failed to set number of I/O queues to %d",
+@@ -4906,6 +4972,19 @@ nvme_init(nvme_t *nvme)
+ 	nvme->n_io_squeue_len =
+ 	    MIN(nvme->n_io_squeue_len, nvme->n_max_queue_entries);
+ 
++	/*
++	 * The I/O queue of a SHARED_TAGS controller leaves the admin queue's
++	 * command IDs unused, so it needs room for those and for at least two
++	 * commands of its own (Linux does the same, even beyond CAP.MQES).
++	 */
++	if ((nvme->n_quirks & NVME_QUIRK_SHARED_TAGS) != 0 &&
++	    nvme->n_io_squeue_len < nvme->n_admin_queue_len + 2) {
++		nvme->n_io_squeue_len = nvme->n_admin_queue_len + 2;
++		dev_err(nvme->n_dip, CE_WARN, "!I/O queue length raised to %u "
++		    "for the admin queue's command IDs",
++		    nvme->n_io_squeue_len);
++	}
++
+ 	(void) ddi_prop_update_int(DDI_DEV_T_NONE, nvme->n_dip, "io-squeue-len",
+ 	    nvme->n_io_squeue_len);
+ 
+@@ -5290,6 +5369,12 @@ nvme_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
+ 	    pci_config_get16(nvme->n_pcicfg_handle, PCI_CONF_SUBVENID);
+ 
+ 	nvme_detect_quirks(nvme);
++	if (nvme->n_quirks != 0 && ddi_prop_get_int(DDI_DEV_T_ANY, dip,
++	    DDI_PROP_DONTPASS, "ignore-quirks", 0) == 1) {
++		dev_err(dip, CE_WARN, "!ignoring the controller's quirks 0x%x",
++		    nvme->n_quirks);
++		nvme->n_quirks = 0;
++	}
+ 
+ 	/*
+ 	 * Set up event handlers for hot removal. While npe(4D) supports the hot
+diff --git a/usr/src/uts/common/io/nvme/nvme.conf b/usr/src/uts/common/io/nvme/nvme.conf
+index dd6592e..ae4db29 100644
+--- a/usr/src/uts/common/io/nvme/nvme.conf
++++ b/usr/src/uts/common/io/nvme/nvme.conf
+@@ -67,6 +67,14 @@
+ #
+ #min-phys-block-size=512;
+ 
++#
++# Turn off (1) the workarounds the driver applies to known controllers, such
++# as the Apple ANS2 (pci106b,2005): one interrupt vector, one I/O queue that
++# leaves the admin queue's command IDs unused, 128-byte I/O submission queue
++# entries, no active namespace list.  For testing only.
++#
++#ignore-quirks=0;
++
+ #
+ # Permit configuration of drive- and firmware-specific tunables. See nvme(4D)
+ # for a detailed explanation.
+diff --git a/usr/src/uts/common/io/nvme/nvme_var.h b/usr/src/uts/common/io/nvme/nvme_var.h
+index 1950966..641ba67 100644
+--- a/usr/src/uts/common/io/nvme/nvme_var.h
++++ b/usr/src/uts/common/io/nvme/nvme_var.h
+@@ -74,8 +74,41 @@ typedef enum {
+ 	 * a problem.
+ 	 */
+ 	NVME_QUIRK_START_CID		= 1 << 0,
++	/*
++	 * The quirks below are those of the Apple ANS2 controller behind the
++	 * T2 chip (106b:2005, Macs of 2018-2020); Linux has the same four
++	 * (drivers/nvme/host/pci.c).
++	 *
++	 * SINGLE_VECTOR: all completion queues must use interrupt vector 0.
++	 */
++	NVME_QUIRK_SINGLE_VECTOR	= 1 << 1,
++	/*
++	 * SHARED_TAGS: command IDs must be unique across the admin queue and
++	 * the I/O queue, so there is only one I/O queue, the admin queue is
++	 * NVME_SHARED_TAGS_ADMIN_LEN long, and the I/O queue never uses the
++	 * admin queue's command IDs (its first slots stay unused).
++	 */
++	NVME_QUIRK_SHARED_TAGS		= 1 << 2,
++	/*
++	 * SQES_128: I/O submission queue entries are 128 bytes long, whatever
++	 * CC.IOSQES says; the admin queue's are the usual 64 bytes.
++	 */
++	NVME_QUIRK_SQES_128		= 1 << 3,
++	/*
++	 * IDENTIFY_CNS: the controller claims NVMe 1.1 but knows only the
++	 * CNS values of 1.0 (0 and 1), so no active namespace ID list.
++	 */
++	NVME_QUIRK_IDENTIFY_CNS		= 1 << 4,
+ } nvme_quirk_t;
+ 
++#define	NVME_SHARED_TAGS_ADMIN_LEN	32
++
++/* log2 of the standard submission queue entry size (64 bytes) */
++#define	NVME_SQE_SHIFT			6
++/* entry i of a qpair's submission queue, whatever its entry size */
++#define	NVME_SQ_ENTRY(qp, i)	\
++	((void *)((caddr_t)(qp)->nq_sq + ((size_t)(i) << (qp)->nq_sqes)))
++
+ #define	NVME_MIN_ADMIN_QUEUE_LEN	16
+ #define	NVME_MIN_IO_QUEUE_LEN		16
+ #define	NVME_DEFAULT_ADMIN_QUEUE_LEN	256
+@@ -262,6 +295,7 @@ struct nvme_qpair {
+ 	uint_t nq_sqhead;
+ 	uint_t nq_sqtail;
+ 	uintptr_t nq_sqtdbl;
++	uint_t nq_sqes;		/* log2 of the submission queue entry size */
+ 
+ 	/* completion */
+ 	nvme_cq_t *nq_cq;
+@@ -269,6 +303,7 @@ struct nvme_qpair {
+ 	/* shared structures for completion and submission */
+ 	nvme_cmd_t **nq_cmd;	/* active command array */
+ 	uint16_t nq_next_cmd;	/* next potential empty queue slot */
++	uint16_t nq_first_cid;	/* lowest I/O slot (SHARED_TAGS) */
+ 	uint_t nq_active_cmds;	/* number of active cmds */
+ 	uint32_t nq_active_timeout; /* sum of the timeouts of active cmds */
+ 
+-- 
+2.47.3
+

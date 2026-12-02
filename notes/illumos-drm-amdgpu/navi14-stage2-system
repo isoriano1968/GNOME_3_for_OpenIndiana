@@ -1,0 +1,16 @@
+* Navi 14 stage 2 (navi14-stage-plan.md), only in boot_archive-amdgpu:
+* headless attach. Display Core masked off (IP block 5 = dm in the 16,1's
+* discovery order: 0 common, 1 gmc, 2 ih, 3 psp, 4 smu, 5 dm, 6 gfx,
+* 7 sdma, 8 vcn, 9 jpeg), so amdgpu leaves the panel alone.
+* vgatext is not loaded: it binds the GPU node by class at boot and, as the
+* console framebuffer, can never be detached, so the boot logger's deferred
+* bind (navi14-collect.sh) could not reach amdgpu (2026-11-26 run: "driver
+* failed to attach", no amdgpu line). The panel keeps the last boot frame;
+* no desktop in this entry. Only in boot_archive-amdgpu.
+exclude: drv/vgatext
+set amdgpu:amdgpu_ip_block_mask = 0xffffffdf
+set amdgpu:amdgpu_runtime_pm = 0
+set amdgpu:amdgpu_aspm = 0
+set amdgpu:amdgpu_audio = 0
+* the panic text stays on screen (no dump device on a live stick)
+set halt_on_panic = 1

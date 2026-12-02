@@ -1,0 +1,7 @@
+{
+    "dependencies": [],
+    "fmris": [
+        "system/firmware/amdgpu-navi14"
+    ],
+    "name": "linux-firmware"
+}

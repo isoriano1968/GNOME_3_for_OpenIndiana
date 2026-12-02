@@ -1,0 +1,42 @@
+<?xml version="1.0"?>
+<!DOCTYPE service_bundle SYSTEM "/usr/share/lib/xml/dtd/service_bundle.dtd.1">
+<!--
+    Navi 14 stage 2 on the live stick (navi14-stage-plan.md): in the
+    "Boot with amdgpu (Navi 14 test)" entry, log the kernel message buffer
+    to the stick's OIDATA partition every second from as early as /usr and
+    /dev are there, then save the facts and amdgpu's state. Does nothing in
+    the default entry (no amdgpu alias in /etc/driver_aliases there).
+
+    Copyright 2026 isoriano1968. CDDL-1.0.
+-->
+<service_bundle type="manifest" name="site/navi14-bootlog">
+	<service name="site/navi14-bootlog" type="service" version="1">
+		<create_default_instance enabled="true"/>
+		<single_instance/>
+
+		<!-- /usr (mdb, mount, nawk) and the local file systems -->
+		<dependency name="fs-minimal" grouping="require_all"
+		    restart_on="none" type="service">
+			<service_fmri value="svc:/system/filesystem/minimal"/>
+		</dependency>
+
+		<exec_method type="method" name="start"
+		    exec="/boot/macboot/navi14-bootlog start"
+		    timeout_seconds="60"/>
+		<exec_method type="method" name="stop"
+		    exec="/boot/macboot/navi14-bootlog stop"
+		    timeout_seconds="30"/>
+
+		<property_group name="startd" type="framework">
+			<!-- the logger runs on after the start method returns -->
+			<propval name="duration" type="astring" value="transient"/>
+		</property_group>
+
+		<stability value="Unstable"/>
+		<template>
+			<common_name>
+				<loctext xml:lang="C">Navi 14 test: kernel messages to the stick's OIDATA</loctext>
+			</common_name>
+		</template>
+	</service>
+</service_bundle>

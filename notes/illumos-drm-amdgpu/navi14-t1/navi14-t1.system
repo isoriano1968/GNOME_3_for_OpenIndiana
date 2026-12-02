@@ -1,0 +1,11 @@
+* Navi 14 KMS test BE (navi14-t1-setup.sh) only.
+* vgatext binds the GPU node by class at boot and, as the console
+* framebuffer, never detaches; out of this BE so that navi14-test.sh can
+* bind amdgpu after boot. The panel keeps the last boot frame until
+* amdgpu's tests run; no desktop (gdm is disabled in this BE).
+exclude: drv/vgatext
+* A hang becomes a panic (deadman, about 50 s without the clock), and a
+* panic writes a crash dump and reboots (into the default BE: the test
+* BE is active for one boot only).
+set snooping = 1
+set halt_on_panic = 0
