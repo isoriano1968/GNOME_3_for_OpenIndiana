@@ -69,30 +69,61 @@
 #   gmake clean
 
 COMPONENT_NAME=		osnet-apple
+# OSNET_LINE: the osnet build the packages are made for.  23464 is the
+# default (the Mac Pro); 23395 is the build of the OI-Mac r1 set (the
+# MacBook Pro 14,3, and with it the 16,1), whose oi-local packages
+# (service/hal, audiohd, the apple groups, userland-incorporation 35449)
+# require 23395:
+#   gmake OSNET_LINE=23395 prep build compare lint publish
+# Each line has its own build directory and revision.
+OSNET_LINE?=		23464
+ifeq ($(OSNET_LINE),23464)
 # hipster osnet 23464 (2026-11-27): illumos-gate e01c3f9b46, oi-userland
 # 6945a247 (osnet-incorporation's illumos-gate.info.git-rev and
-# userland.info.git-rev).  Earlier: 23395 (586678ac1b, oi-userland
-# 221d36b0), revs .1 r1, .2 patch 0012, .3 patch 0013.
+# userland.info.git-rev).
 GATE_COMMIT=		e01c3f9b46a15b85e34bcc4c9d7fb31fb1f350ca
 GATE_SHORT=		e01c3f9b46
 OSNET_VERSION=		0.5.11-2026.0.0.23464
 OSNET_BRANCH=		2026.0.0.23464
 # .1: first build on 23464 (patches 0001-0014); .2: dependencies resolved
 # against an image of the target build (RESOLVE_IMAGE), not the build host;
-# .3: patch 0015 (ANS2 NVMe) and driver/storage/nvme
-APPLE_REV=		3
-COMPONENT_SRC=		illumos-gate-$(GATE_COMMIT)
-COMPONENT_ARCHIVE=	$(COMPONENT_SRC).tar.gz
+# .3: patch 0015 (ANS2 NVMe) and driver/storage/nvme; .4: 0015 with the
+# alias pciex106b,2005 (the ANS2's class is 0x018002, not NVMe's)
+APPLE_REV=		4
 COMPONENT_ARCHIVE_HASH=	\
 	sha256:5e9cbe14e35bd81195bbefcaf68c5584927701f8f94c265444c22020178edde4
+# oi-userland commit of OI's own build (its packages'
+# userland.info.git-rev); https://github.com/OpenIndiana/oi-userland
+OI_USERLAND_REV=	6945a2472e3145430bd4e37193e4eddfcfd70928
+# the userland hipster had when OI built OSNET_VERSION (RESOLVE_IMAGE)
+USERLAND_VERSION=	0.5.11-2026.0.0.35657
+BUILD_DIR=		$(CURDIR)/build
+else ifeq ($(OSNET_LINE),23395)
+# hipster osnet 23395: illumos-gate 586678ac1b, oi-userland 221d36b0.
+GATE_COMMIT=		586678ac1bcbd77644a6ec4dac7f79d676cfb4ec
+GATE_SHORT=		586678ac1b
+OSNET_VERSION=		0.5.11-2026.0.0.23395
+OSNET_BRANCH=		2026.0.0.23395
+# .1 r1, .2 patch 0012, .3 patch 0013 (loader and SUNWcs only on the r1
+# media); .4: patches 0014 and 0015 (ANS2 NVMe, with the alias
+# pciex106b,2005), driver/storage/nvme, dependencies resolved against an
+# image of 23395 + userland 35449
+APPLE_REV=		4
+COMPONENT_ARCHIVE_HASH=	\
+	sha256:ad278ac9dcb58e92e0a441a5a302c25692ca4c1ee435d7464b79858c04e40acf
+OI_USERLAND_REV=	221d36b0d4eb91c42667184ce7f76b06806f84dd
+USERLAND_VERSION=	0.5.11-2026.0.0.35449
+BUILD_DIR=		$(CURDIR)/build-23395
+else
+$(error OSNET_LINE must be 23464 or 23395)
+endif
+COMPONENT_SRC=		illumos-gate-$(GATE_COMMIT)
+COMPONENT_ARCHIVE=	$(COMPONENT_SRC).tar.gz
 COMPONENT_ARCHIVE_URL=	\
 	https://github.com/illumos/illumos-gate/archive/$(GATE_COMMIT).tar.gz
 COMPONENT_LICENSE=	CDDL-1.0
 COMPONENT_LICENSE_FILE=	$(COMPONENT_NAME).license
 
-# oi-userland commit of OI's own build (its packages'
-# userland.info.git-rev); https://github.com/OpenIndiana/oi-userland
-OI_USERLAND_REV=	6945a2472e3145430bd4e37193e4eddfcfd70928
 OI_USERLAND?=		$(HOME)/src/oi-userland
 OI_COMPONENT=		components/openindiana/illumos-gate
 
@@ -101,7 +132,6 @@ PACKAGES=	driver/usb system/kernel/platform system/boot/loader SUNWcs \
 		driver/storage/nvme
 
 ARCHIVE_DIR?=		$(HOME)/src/oi-userland/archives
-BUILD_DIR=		$(CURDIR)/build
 SRC_DIR=		$(BUILD_DIR)/$(COMPONENT_SRC)
 OI_DIR=			$(BUILD_DIR)/oi
 NIGHTLY_REPO=		$(SRC_DIR)/packages/i386/nightly-nd/repo.redist
@@ -196,7 +226,6 @@ prep: $(BUILD_DIR)/.patched
 # manifests depend on (RESOLVE_PKGS; the build fails when the nightly
 # depends on one that is missing here).  No root needed.
 HIPSTER=		https://pkg.openindiana.org/hipster
-USERLAND_VERSION=	0.5.11-2026.0.0.35657
 RESOLVE_IMAGE=		$(BUILD_DIR)/resolve-image
 RESOLVE_PKGS=	library/expat/32 library/glib2 library/glib2/32 \
 		library/libxml2 library/libxml2/32 library/nspr library/nspr/32 \
@@ -320,7 +349,8 @@ publish: $(BUILD_DIR)/.transformed
 	/usr/bin/pkgrepo refresh -s $(REPO)
 
 # Userland tests of patched kernel code, taken from the patched tree (no
-# nightly needed, only gmake prep): nvme_ans2_test.c runs nvme_next_cid()
+# nightly needed, only gmake prep): the nvme alias for the ANS2, and
+# nvme_ans2_test.c, which runs nvme_next_cid()
 # and NVME_SQ_ENTRY() of patch 0015 through the command ID ring and the
 # submission queue stride of an ANS2 I/O queue and of other controllers.
 NVME_SRC=	$(SRC_DIR)/usr/src/uts/common/io/nvme
@@ -337,6 +367,9 @@ check: $(BUILD_DIR)/.patched
 	/usr/bin/sed -n '/^#define[	 ]*NVME_SQ_ENTRY/,/^$$/p' \
 	    $(NVME_SRC)/nvme_var.h > $(TEST_DIR)/sq_entry.inc
 	test -s $(TEST_DIR)/next_cid.inc && test -s $(TEST_DIR)/sq_entry.inc
+	# the ANS2 (class 0x018002) binds by its ID
+	grep -q 'alias=pciex106b,2005' \
+	    $(SRC_DIR)/usr/src/pkg/manifests/driver-storage-nvme.p5m
 	cd $(TEST_DIR) && $(TEST_CC) -I. -o nvme_ans2_test \
 	    $(CURDIR)/files/nvme_ans2_test.c && ./nvme_ans2_test
 

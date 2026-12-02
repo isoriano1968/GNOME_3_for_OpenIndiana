@@ -17,15 +17,30 @@ The NVMe controller behind the Apple T2 chip (PCI 106b:2005, Macs of
 - the controller claims NVMe 1.1 but knows only CNS 0 and 1, so no
   active or allocated namespace ID lists.
 
+The ANS2's class code is 0x018002 (mass storage, other), not NVMe's
+0x010802, so the driver also gets the alias pciex106b,2005 (Linux binds
+it by ID too).
+
 nvme_unqueue_cmd() now rejects a CID outside the queue's slots instead
 of asserting on it.  The driver property ignore-quirks=1 turns the
 quirks off, for testing.
 ---
- usr/src/uts/common/io/nvme/nvme.c     | 113 ++++++++++++++++++++++----
- usr/src/uts/common/io/nvme/nvme.conf  |   8 ++
- usr/src/uts/common/io/nvme/nvme_var.h |  35 ++++++++
- 3 files changed, 142 insertions(+), 14 deletions(-)
+ usr/src/pkg/manifests/driver-storage-nvme.p5m |   1 +
+ usr/src/uts/common/io/nvme/nvme.c             | 113 ++++++++++++++++++----
+ usr/src/uts/common/io/nvme/nvme.conf          |   8 ++
+ usr/src/uts/common/io/nvme/nvme_var.h         |  35 ++++++++
+ 4 files changed, 143 insertions(+), 14 deletions(-)
 
+diff --git a/usr/src/pkg/manifests/driver-storage-nvme.p5m b/usr/src/pkg/manifests/driver-storage-nvme.p5m
+--- a/usr/src/pkg/manifests/driver-storage-nvme.p5m
++++ b/usr/src/pkg/manifests/driver-storage-nvme.p5m
+@@ -75,5 +75,6 @@ file path=usr/share/man/man4d/nvme.4d
+ file path=usr/share/man/man8/nvmeadm.8
+ driver name=nvme perms="* 0600 root sys" class=disk \
+     alias=pciclass,010802 \
++    alias=pciex106b,2005 \
+     alias=pciexclass,010802
+ license lic_CDDL license=lic_CDDL
 diff --git a/usr/src/uts/common/io/nvme/nvme.c b/usr/src/uts/common/io/nvme/nvme.c
 index 7588e15..e1a1227 100644
 --- a/usr/src/uts/common/io/nvme/nvme.c
