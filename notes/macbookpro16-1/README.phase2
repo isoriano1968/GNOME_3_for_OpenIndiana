@@ -105,6 +105,11 @@ After:
     #   rpool/ROOT/openindiana-mbp16@install
     #   rpool/export, export/home, export/home/<user>  (/export...)
     #   rpool/swap, rpool/dump            zvols, 16G each
+    # what the OI installer also makes: the pool's top dataset at /rpool
+    # with boot/menu.lst; without it beadm create fails ("Missing boot
+    # menu file")
+    zfs set mountpoint=/rpool rpool
+    mkdir -p /mnt/oi/rpool/boot && touch /mnt/oi/rpool/boot/menu.lst
     zpool export rpool
     rm openindiana-mbp16.zstream
 
