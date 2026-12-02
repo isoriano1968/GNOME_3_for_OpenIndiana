@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Keyboard & Trackpad
+GenericName=MacBook Input Settings
+Comment=Trackpad gestures, keyboard layout and backlight of Intel MacBooks
+Exec=mac-input
+Icon=org.openindiana.MacInput
+Terminal=false
+Categories=Settings;HardwareSettings;GTK;
+Keywords=trackpad;touchpad;tap;scroll;keyboard;layout;german;backlight;brightness;

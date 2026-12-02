@@ -1,0 +1,3 @@
+Mac Input Settings:solaris:cmd:::/usr/sbin/atopcasectl:uid=0
+Mac Input Settings:solaris:cmd:::/usr/sbin/gmuxctl:uid=0
+Mac Input Settings:solaris:cmd:::@LIBDIR@/mac-input/set-system-layout:uid=0

@@ -1,0 +1,75 @@
+#!/bin/sh
+#
+# This file and its contents are supplied under the terms of the
+# Common Development and Distribution License ("CDDL"), version 1.0.
+# You may only use this file in accordance with the terms of version
+# 1.0 of the CDDL.
+#
+# A full copy of the text of the CDDL should have accompanied this
+# source.  A copy of the CDDL is also available via the Internet at
+# http://www.illumos.org/license/CDDL.
+#
+# Copyright 2026 isoriano1968
+#
+# set-system-layout LAYOUT VARIANT|- CONSOLE-LAYOUT
+#
+# The system keyboard layout, run by mac-input through pfexec (rights
+# profile "MacBook Input"): the console keymap (svc:/system/keymap, kbd -s
+# names from /usr/share/lib/keytables/type_6/kbd_layouts) and the X
+# keyboard of the login screen (/etc/X11/xorg.conf.d).
+#
+PATH=/usr/bin:/usr/sbin
+export PATH
+
+die() { echo "set-system-layout: $*" >&2; exit 1; }
+
+[ $# -eq 3 ] || die "usage: set-system-layout LAYOUT VARIANT|- CONSOLE"
+lay=$1 var=$2 cons=$3
+[ "$var" = "-" ] && var=
+echo "$lay" | grep -Eq '^[a-z]{2,8}$' || die "bad layout: $lay"
+[ -z "$var" ] || echo "$var" | grep -Eq '^[a-z_]{1,24}$' ||
+    die "bad variant: $var"
+grep -q "^$cons=" /usr/share/lib/keytables/type_6/kbd_layouts 2>/dev/null ||
+    die "unknown console layout: $cons"
+case $cons in *[!A-Za-z0-9_\(\)-]*) die "bad console layout: $cons" ;; esac
+
+rc=0
+
+# Console: the keymap service sets it at boot; kbd -s sets it now
+if svccfg -s system/keymap:default setprop keymap/layout = astring: "$cons" &&
+    svcadm refresh system/keymap:default; then
+	kbd -s "$cons" >/dev/null 2>&1 || :
+else
+	echo "set-system-layout: console layout not set" >&2
+	rc=1
+fi
+
+# X: a keyboard class for hotplugged keyboards, and the keyboard of the
+# MacBook stick's 20-macboot-input.conf (AutoAddDevices off) if present
+d=/etc/X11/xorg.conf.d
+mkdir -p $d || exit 1
+{
+	echo "# Written by mac-input (set-system-layout)"
+	echo 'Section "InputClass"'
+	echo '	Identifier	"system keyboard layout"'
+	echo '	MatchIsKeyboard	"on"'
+	echo "	Option		\"XkbLayout\"	\"$lay\""
+	[ -n "$var" ] && echo "	Option		\"XkbVariant\"	\"$var\""
+	echo 'EndSection'
+} > $d/90-keyboard-layout.conf.new &&
+    chmod 0444 $d/90-keyboard-layout.conf.new &&
+    mv -f $d/90-keyboard-layout.conf.new $d/90-keyboard-layout.conf || rc=1
+
+f=$d/20-macboot-input.conf
+if [ -f $f ]; then
+	awk -v lay="$lay" -v var="$var" '
+	/^[ \t]*Option[ \t]+"XkbVariant"/ { next }
+	/^[ \t]*Option[ \t]+"XkbLayout"/ {
+		print "\tOption\t\t\"XkbLayout\"\t\t\"" lay "\""
+		if (var != "")
+			print "\tOption\t\t\"XkbVariant\"\t\t\"" var "\""
+		next
+	}
+	{ print }' $f > $f.new && chmod 0444 $f.new && mv -f $f.new $f || rc=1
+fi
+exit $rc
