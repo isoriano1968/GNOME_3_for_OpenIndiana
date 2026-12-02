@@ -286,7 +286,21 @@ vh_cmd(bce_vhci_t *vh, uint16_t cmd, uint32_t p1, uint64_t p2,
 		return (ret);
 	}
 
-	until = ddi_get_lbolt() + drv_usectohz(VH_CMD_TIMEOUT_US);
+	/* as the reference: controller and port power commands take long */
+	switch (cmd) {
+	case BCE_VCMD_CTRL_ENABLE:
+	case BCE_VCMD_CTRL_DISABLE:
+	case BCE_VCMD_CTRL_START:
+	case BCE_VCMD_CTRL_PAUSE:
+	case BCE_VCMD_PORT_RESUME:
+	case BCE_VCMD_PORT_SUSPEND:
+	case BCE_VCMD_DEVICE_DESTROY:
+		until = ddi_get_lbolt() + drv_usectohz(VH_CMD_TIMEOUT_LONG_US);
+		break;
+	default:
+		until = ddi_get_lbolt() + drv_usectohz(VH_CMD_TIMEOUT_US);
+		break;
+	}
 	mutex_enter(&vh->vh_cmd_lock);
 	while (!vh->vh_cmd_have) {
 		if (cv_timedwait(&vh->vh_cmd_cv, &vh->vh_cmd_lock, until) < 0)

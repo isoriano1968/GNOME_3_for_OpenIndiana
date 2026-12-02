@@ -226,3 +226,35 @@ the internal keyboard.
   Known gap: a port reset while a device exists on the port (only
   usb_reset_device does that) is logged, not handled as the reference
   does (destroy and recreate the device and its endpoints).
+- 2026-12-02 22:08, first hardware run (user): internal keyboard works,
+  trackpad gives a basic pointer in X (/dev/mouse); the user made applebce
+  permanent. All 8 T2 devices enumerate (prtusb: 8233 iBridge, 8514
+  camera -> usbvc, 8262 ALS, 8103, 0340 keyboard/trackpad, 8302/8102
+  Touch Bar, 8104).
+- Problem: the FaceTime camera's green LED stays on once the camera is
+  enumerated; cfgadm disconnect (hubd only deletes the child: DEVICE_
+  DESTROY, no port command) leaves it on. Linux gets it off through USB
+  autosuspend: uvcvideo's idle device -> port suspend -> the VHCI's
+  PORT_SUSPEND, and the T2 powers the camera down.
+  illumos's USBA has no autosuspend (usb_set_device_pwrlvl3() is a stub;
+  hubd suspends a port only when PM powers a child off, and autopm is
+  off on this desktop), so applebce does it itself (applebce_usba.c,
+  "Selective suspend"): a device with no pipe open but ep 0 and no
+  request for applebce_autosuspend_ms (2000) gets PORT_SUSPEND; the next
+  transfer (queued, resumed from the task queue) or pipe open resumes it
+  with PORT_RESUME + 20 ms recovery. hubd never sees that suspend (PSS
+  only for hubd's own SET_FEATURE(SUSPEND); the T2's suspend bits are
+  hidden). A port whose device was removed is suspended too and resumed
+  before hubd resets it. Controller/port PM commands get the reference's
+  30 s timeout. Tunables applebce_autosuspend (1), _ms (2000).
+  Devices with an open interrupt pipe (keyboard, trackpad, Touch Bar fn
+  keys) never suspend; the camera (usbvc opens only isoc pipes, for
+  streaming), the ALS and other unopened devices do.
+- The internal keyboard's LED SET_REPORT (21 09 0201, if 1) stalls, and
+  the T2 refuses ENDPOINT_RESET on ep 0 (status 2): a protocol stall now
+  only ends the request (the next setup clears it); ep 0 is reset only
+  after a timeout.
+- Test of a new build while applebce holds the console keyboard: no live
+  swap; files/applebce-be-update.sh makes a BE with the new module,
+  `beadm activate -t` (next boot only), so a hang + power cycle comes
+  back on the old BE; `... keep` after a good boot.

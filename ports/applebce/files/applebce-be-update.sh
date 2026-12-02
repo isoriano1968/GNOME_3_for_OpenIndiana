@@ -1,0 +1,69 @@
+#!/bin/sh
+#
+# This file and its contents are supplied under the terms of the
+# Common Development and Distribution License ("CDDL"), version 1.0.
+# You may only use this file in accordance with the terms of version
+# 1.0 of the CDDL.
+#
+# A full copy of the text of the CDDL should have accompanied this
+# source.  A copy of the CDDL is also available via the Internet at
+# http://www.illumos.org/license/CDDL.
+#
+
+#
+# Copyright 2026 isoriano1968
+#
+
+# applebce-be-update.sh: put a new applebce build into a new boot
+# environment, active for the next boot only.  The running driver holds the
+# internal keyboard (console input), so it cannot be swapped live.
+#
+#   sudo sh applebce-be-update.sh          make the BE, active once
+#   sudo sh applebce-be-update.sh keep     after a good boot: keep this BE
+#
+# The module is ./applebce-test/applebce next to this script, checked
+# against applebce-test/applebce.sha256.  If the new driver hangs the Mac,
+# a power cycle boots the old BE again (beadm activate -t).
+
+PATH=/usr/sbin:/usr/bin:/sbin
+export PATH
+dir=$(cd "$(dirname "$0")" && pwd)
+mod=$dir/applebce-test/applebce
+
+[ "$(id -u)" = 0 ] || { echo "run as root: sudo sh $0 $*"; exit 1; }
+
+if [ "$1" = keep ]; then
+	cur=$(beadm list -H | awk -F';' '$3 ~ /N/ {print $1}')
+	beadm activate "$cur" && echo "BE $cur is now the default"
+	exit $?
+fi
+
+[ -f "$mod" ] || { echo "no module $mod"; exit 1; }
+want=$(cat "$mod.sha256")
+have=$(digest -a sha256 "$mod")
+[ "$want" = "$have" ] || { echo "$mod: sha256 $have, expected $want"; exit 1; }
+grep -q '^applebce ' /etc/name_to_major || {
+	echo "applebce is not installed in this BE (use applebce-test.sh)"
+	exit 1
+}
+
+cur=$(beadm list -H | awk -F';' '$3 ~ /N/ {print $1}')
+be=$(echo "$cur" | sed 's/-bce-[0-9a-f]*$//')-bce-$(echo "$have" | cut -c1-8)
+mnt=/tmp/applebce-be.$$
+echo "BE $cur -> $be (module $have)"
+beadm create "$be" || exit 1
+mkdir -p "$mnt"
+beadm mount "$be" "$mnt" || exit 1
+cp "$mod" "$mnt/kernel/drv/amd64/applebce"
+chmod 755 "$mnt/kernel/drv/amd64/applebce"
+rm -f "$mnt/etc/system.d/applebce-test"
+digest -a sha256 "$mnt/kernel/drv/amd64/applebce"
+bootadm update-archive -R "$mnt"
+beadm umount "$be"
+rmdir "$mnt"
+beadm activate -t "$be" || exit 1
+beadm list
+echo
+echo "Reboot when ready: the next boot (only) uses $be."
+echo "If it hangs, power off and on: the Mac boots $cur again."
+echo "After a good boot: sudo sh $0 keep"

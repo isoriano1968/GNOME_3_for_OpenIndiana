@@ -81,6 +81,18 @@
  */
 int applebce_debug = 1;
 
+/*
+ * Selective suspend, as Linux's USB autosuspend does it for the T2's
+ * devices: the port of a device with no pipe open but the default one and
+ * no transfer for applebce_autosuspend_ms is suspended on the T2
+ * (PORT_SUSPEND), and resumed (PORT_RESUME) before its next transfer or
+ * pipe open.  The T2 powers a suspended device down: the FaceTime
+ * camera's LED goes off.  A port whose device was removed is suspended
+ * too, and resumed before hubd resets it.  0: off.
+ */
+int applebce_autosuspend = 1;
+int applebce_autosuspend_ms = 2000;
+
 typedef struct vhu_ep vhu_ep_t;
 typedef struct vhu_dev vhu_dev_t;
 
@@ -91,12 +103,15 @@ typedef enum {
 	VH_H_TIMEOUT,
 	VH_H_ABORTED,		/* an abort's flush is done */
 	VH_H_RESET,		/* reset the endpoint after an error */
-	VH_H_SCAN		/* root hub: look for port changes */
+	VH_H_SCAN,		/* root hub: look for port changes */
+	VH_H_IDLE,		/* suspend idle devices' ports */
+	VH_H_WAKE		/* resume a device's port */
 } vhu_hkind_t;
 
 typedef struct vhu_h {
 	vhu_ep_t	*h_ep;
 	vhu_hkind_t	h_kind;
+	vhu_dev_t	*h_dev;		/* VH_H_WAKE */
 } vhu_h_t;
 
 typedef enum {
@@ -152,12 +167,28 @@ struct vhu_ep {
 	boolean_t		ve_stop_poll;
 };
 
+typedef enum {
+	VD_ACTIVE = 0,
+	VD_SUSPENDING,
+	VD_SUSPENDED,
+	VD_RESUMING
+} vhu_pstate_t;
+
 struct vhu_dev {
 	struct vhu		*vd_vhu;
 	uint_t			vd_port;
 	uint8_t			vd_id;		/* the T2's device id */
 	usba_device_t		*vd_ud;
 	vhu_ep_t		*vd_ep[VHU_NEP];
+
+	/* selective suspend; vu_lock */
+	vhu_pstate_t		vd_pstate;
+	uint_t			vd_nopen;	/* pipes open but ep 0 */
+	uint_t			vd_inflight;	/* requests not yet ended */
+	clock_t			vd_last;	/* last activity (lbolt) */
+	boolean_t		vd_wake_posted;
+	boolean_t		vd_nosusp;	/* the T2 refused it */
+	vhu_h_t			vd_h_wake;
 };
 
 typedef struct vhu {
@@ -179,6 +210,14 @@ typedef struct vhu {
 	uint64_t		vu_last_st[BCE_VMAX_PORTS + 1];
 	uint32_t		vu_rh_pending;	/* changes not yet reported */
 	vhu_h_t			vu_h_scan;
+
+	/* selective suspend */
+	kcondvar_t		vu_cv;		/* a vd_pstate changed */
+	vhu_h_t			vu_h_idle;
+	timeout_id_t		vu_idle_tid;
+	boolean_t		vu_stopping;
+	boolean_t		vu_hub_susp[BCE_VMAX_PORTS + 1]; /* by hubd */
+	boolean_t		vu_empty_susp[BCE_VMAX_PORTS + 1]; /* no dev */
 	boolean_t		vu_bound;
 } vhu_t;
 
@@ -209,6 +248,11 @@ vhu_is_root(usba_pipe_handle_data_t *ph)
 	return (ph->p_usba_device->usb_addr == ROOT_HUB_ADDR);
 }
 
+static void vhu_dev_wake(vhu_t *, vhu_dev_t *);
+static void vhu_port_unsusp(vhu_t *, uint_t);
+static boolean_t vhu_dev_gate(vhu_dev_t *);
+static void vhu_dev_account(vhu_dev_t *, int);
+
 /*
  * The root hub
  */
@@ -224,7 +268,12 @@ vhu_rh_port_status(vhu_t *vu, uint_t port, uint64_t st, uint16_t *psp,
 		ps |= PORT_STATUS_CCS | PORT_STATUS_HSDA;
 	if ((st & BCE_VPS_ENABLE) || vu->vu_sw_en[port])
 		ps |= PORT_STATUS_PES;
-	if ((st & BCE_VPS_SUSPEND) == BCE_VPS_SUSPEND)
+	/*
+	 * Suspend as hubd asked for it: the T2's suspend bits also show for
+	 * our own selective suspend (and on active ports at power-on), which
+	 * hubd must not see.
+	 */
+	if (vu->vu_hub_susp[port])
 		ps |= PORT_STATUS_PSS;
 	if (st & BCE_VPS_OVERCURRENT)
 		ps |= PORT_STATUS_POCI;
@@ -345,6 +394,7 @@ vhu_rh_port_feature(vhu_t *vu, usb_ctrl_req_t *r)
 			    "device %u still there\n", port,
 			    vu->vu_dev_port[port]->vd_id);
 		}
+		vhu_port_unsusp(vu, port);
 		/* param2: the reference drivers pass the feature number */
 		if (vh_cmd(vh, BCE_VCMD_PORT_RESET, port, CFS_PORT_RESET,
 		    NULL) != 0)
@@ -357,14 +407,24 @@ vhu_rh_port_feature(vhu_t *vu, usb_ctrl_req_t *r)
 	case CFS_PORT_POWER:
 		cmd = set ? BCE_VCMD_PORT_POWER_ON : BCE_VCMD_PORT_POWER_OFF;
 		break;
-	case CFS_PORT_SUSPEND:
-		cmd = set ? BCE_VCMD_PORT_SUSPEND : BCE_VCMD_PORT_RESUME;
-		if (!set) {
-			mutex_enter(&vu->vu_lock);
+	case CFS_PORT_SUSPEND: {
+		vhu_dev_t *vd;
+
+		mutex_enter(&vu->vu_lock);
+		vu->vu_hub_susp[port] = set;
+		if (!set)
 			vu->vu_sw_chg[port] |= PORT_CHANGE_PSSC;
-			mutex_exit(&vu->vu_lock);
+		vd = vu->vu_dev_port[port];
+		mutex_exit(&vu->vu_lock);
+		if (!set) {
+			/* resumes our own suspend too */
+			vhu_port_unsusp(vu, port);
+			if (vd != NULL)
+				vhu_dev_wake(vu, vd);
 		}
+		cmd = set ? BCE_VCMD_PORT_SUSPEND : BCE_VCMD_PORT_RESUME;
 		break;
+	}
 	case CFS_PORT_ENABLE:
 		if (set)
 			return (USB_CR_OK);
@@ -529,6 +589,7 @@ vhu_ep_sqcb(bce_sq_t *sq, void *arg)
 }
 
 static void vhu_ep_free(vhu_t *, vhu_ep_t *);
+static void vhu_idle_scan(vhu_t *);
 
 static vhu_ep_t *
 vhu_ep_create(vhu_dev_t *vd, const usb_ep_descr_t *ed)
@@ -767,9 +828,9 @@ vhu_vst_cr(uint16_t st)
 
 /*
  * End the request in flight.  Called with ve_lock, which is dropped
- * around the callback.  A control transfer that failed on the T2's side
- * leaves endpoint 0 stalled there: the task queue resets it before the
- * next request starts (vhu_ep_reset_task()).
+ * around the callback.  A control transfer that timed out or got no
+ * answer leaves endpoint 0 in doubt on the T2: the task queue
+ * resets it before the next request starts (vhu_ep_reset_task()).
  */
 static void
 vhu_finish(vhu_ep_t *ep, usb_cr_t cr, size_t got)
@@ -786,15 +847,22 @@ vhu_finish(vhu_ep_t *ep, usb_cr_t cr, size_t got)
 		    "control done, cr %d, %lu bytes\n", ep->ve_dev->vd_id, cr,
 		    (ulong_t)got);
 	}
+	if (req != NULL && req != (usb_opaque_t)ep->ve_poll)
+		vhu_dev_account(ep->ve_dev, -1);
 	ep->ve_tid = 0;
 	ep->ve_cur = NULL;
 	ep->ve_xs = XS_IDLE;
 	ep->ve_aborting = B_FALSE;
 	ep->ve_status_early = B_FALSE;
 
-	if (ep->ve_type == USB_EP_ATTR_CONTROL && (cr == USB_CR_STALL ||
-	    cr == USB_CR_TIMEOUT || cr == USB_CR_DEV_NOT_RESP) &&
-	    !ep->ve_reset) {
+	/*
+	 * A protocol stall of endpoint 0 ends with the next setup packet
+	 * (the 16,1's T2 refuses ENDPOINT_RESET for it: status 2, seen on
+	 * the internal keyboard's LED SET_REPORT); only a transfer that
+	 * got no answer resets the endpoint.
+	 */
+	if (ep->ve_type == USB_EP_ATTR_CONTROL && (cr == USB_CR_TIMEOUT ||
+	    cr == USB_CR_DEV_NOT_RESP) && !ep->ve_reset) {
 		ep->ve_reset = B_TRUE;
 		vh_ev_post(ep->ve_dev->vd_vhu->vu_vh, VQ_XFER, NULL,
 		    &ep->ve_h_rst);
@@ -872,6 +940,11 @@ vhu_xfer_start(vhu_ep_t *ep)
 	ASSERT(MUTEX_HELD(&ep->ve_lock));
 	if (ep->ve_cur != NULL || ep->ve_ph == NULL || ep->ve_halting ||
 	    ep->ve_reset || ep->ve_paused)
+		return;
+	if (ep->ve_qhead == NULL && ep->ve_poll == NULL)
+		return;
+	/* a suspended port is resumed first (task queue), then we go on */
+	if (!vhu_dev_gate(ep->ve_dev))
 		return;
 	if ((q = ep->ve_qhead) != NULL) {
 		ep->ve_qhead = q->vr_next;
@@ -1005,6 +1078,7 @@ vhu_xfer_queue(vhu_ep_t *ep, usb_opaque_t req, usb_flags_t fl)
 		return (USB_NO_RESOURCES);
 	q->vr_req = req;
 	mutex_enter(&ep->ve_lock);
+	vhu_dev_account(ep->ve_dev, 1);
 	if (ep->ve_qtail != NULL)
 		ep->ve_qtail->vr_next = q;
 	else
@@ -1094,6 +1168,7 @@ vhu_abort_all(vhu_ep_t *ep, usb_cr_t cr)
 	/* the queued requests first, so the abort starts none of them */
 	while ((q = ep->ve_qhead) != NULL) {
 		ep->ve_qhead = q->vr_next;
+		vhu_dev_account(ep->ve_dev, -1);
 		mutex_exit(&ep->ve_lock);
 		usba_hcdi_cb(ph, q->vr_req, cr);
 		kmem_free(q, sizeof (*q));
@@ -1254,6 +1329,14 @@ vhu_xfer_done(bce_vhci_t *vh, void *arg)
 	case VH_H_SCAN:
 		if (vh->vh_usba != NULL)
 			vhu_rh_scan(vh->vh_usba);
+		return;
+	case VH_H_IDLE:
+		if (vh->vh_usba != NULL)
+			vhu_idle_scan(vh->vh_usba);
+		return;
+	case VH_H_WAKE:
+		if (vh->vh_usba != NULL)
+			vhu_dev_wake(vh->vh_usba, h->h_dev);
 		return;
 	case VH_H_RESET:
 		vhu_ep_reset_task(ep);
@@ -1436,6 +1519,185 @@ vhu_ep_request_state(bce_vhci_t *vh, const bce_vmsg_t *m)
 }
 
 /*
+ * Selective suspend (applebce_autosuspend)
+ */
+
+/* A request begins (+1) or ends (-1); the caller holds the ep's ve_lock */
+static void
+vhu_dev_account(vhu_dev_t *vd, int d)
+{
+	vhu_t *vu = vd->vd_vhu;
+
+	mutex_enter(&vu->vu_lock);
+	if (d > 0)
+		vd->vd_inflight++;
+	else if (vd->vd_inflight > 0)
+		vd->vd_inflight--;
+	vd->vd_last = ddi_get_lbolt();
+	mutex_exit(&vu->vu_lock);
+}
+
+/*
+ * May the device's transfers go to the T2?  If its port is suspended,
+ * the task queue is asked to resume it (vhu_dev_wake() then starts the
+ * waiting transfers); while a suspend is under way, its end does that.
+ */
+static boolean_t
+vhu_dev_gate(vhu_dev_t *vd)
+{
+	vhu_t *vu = vd->vd_vhu;
+	boolean_t go, post = B_FALSE;
+
+	mutex_enter(&vu->vu_lock);
+	go = (vd->vd_pstate == VD_ACTIVE);
+	if (vd->vd_pstate == VD_SUSPENDED && !vd->vd_wake_posted) {
+		vd->vd_wake_posted = B_TRUE;
+		post = B_TRUE;
+	}
+	mutex_exit(&vu->vu_lock);
+	if (post)
+		vh_ev_post(vu->vu_vh, VQ_XFER, NULL, &vd->vd_h_wake);
+	return (go);
+}
+
+/* Start what waits on the device's endpoints */
+static void
+vhu_dev_kick(vhu_dev_t *vd)
+{
+	int i;
+
+	for (i = 0; i < VHU_NEP; i++) {
+		vhu_ep_t *ep = vd->vd_ep[i];
+
+		if (ep == NULL)
+			continue;
+		mutex_enter(&ep->ve_lock);
+		vhu_xfer_start(ep);
+		mutex_exit(&ep->ve_lock);
+	}
+}
+
+/*
+ * Resume the device's port if we suspended it.  Kernel thread context
+ * (pipe open, device fini, the task queue).
+ */
+static void
+vhu_dev_wake(vhu_t *vu, vhu_dev_t *vd)
+{
+	int ret;
+
+	mutex_enter(&vu->vu_lock);
+	vd->vd_wake_posted = B_FALSE;
+	while (vd->vd_pstate == VD_SUSPENDING || vd->vd_pstate == VD_RESUMING)
+		cv_wait(&vu->vu_cv, &vu->vu_lock);
+	if (vd->vd_pstate != VD_SUSPENDED) {
+		mutex_exit(&vu->vu_lock);
+		vhu_dev_kick(vd);
+		return;
+	}
+	vd->vd_pstate = VD_RESUMING;
+	mutex_exit(&vu->vu_lock);
+
+	ret = vh_cmd(vu->vu_vh, BCE_VCMD_PORT_RESUME, vd->vd_port, 0, NULL);
+	/* resume recovery, as USB 2.0 asks of the host (TRSMRCY 10 ms) */
+	delay(drv_usectohz(20000));
+	if (applebce_debug) {
+		dev_err(VHU_DIP(vu), CE_CONT, "?port %u: device %u resumed "
+		    "(%d)\n", vd->vd_port, vd->vd_id, ret);
+	}
+
+	mutex_enter(&vu->vu_lock);
+	vd->vd_pstate = VD_ACTIVE;
+	vd->vd_last = ddi_get_lbolt();
+	cv_broadcast(&vu->vu_cv);
+	mutex_exit(&vu->vu_lock);
+	vhu_dev_kick(vd);
+}
+
+/* Resume a port we suspended because its device went away */
+static void
+vhu_port_unsusp(vhu_t *vu, uint_t port)
+{
+	boolean_t was;
+
+	if (port > BCE_VMAX_PORTS)
+		return;
+	mutex_enter(&vu->vu_lock);
+	was = vu->vu_empty_susp[port];
+	vu->vu_empty_susp[port] = B_FALSE;
+	mutex_exit(&vu->vu_lock);
+	if (was)
+		(void) vh_cmd(vu->vu_vh, BCE_VCMD_PORT_RESUME, port, 0, NULL);
+}
+
+/* Task queue, every second: suspend the ports of idle devices */
+static void
+vhu_idle_scan(vhu_t *vu)
+{
+	bce_vhci_t *vh = vu->vu_vh;
+	clock_t now = ddi_get_lbolt();
+	clock_t idle = drv_usectohz((clock_t)applebce_autosuspend_ms * 1000);
+	uint_t port;
+
+	for (port = 1; applebce_autosuspend &&
+	    port <= MIN(vh->vh_nports, BCE_VMAX_PORTS); port++) {
+		vhu_dev_t *vd;
+		boolean_t again;
+		int ret;
+
+		mutex_enter(&vu->vu_lock);
+		vd = vu->vu_dev_port[port];
+		if (vd == NULL || vd->vd_pstate != VD_ACTIVE || vd->vd_nosusp ||
+		    vd->vd_nopen != 0 || vd->vd_inflight != 0 ||
+		    now - vd->vd_last < idle || vu->vu_hub_susp[port] ||
+		    vu->vu_stopping) {
+			mutex_exit(&vu->vu_lock);
+			continue;
+		}
+		vd->vd_pstate = VD_SUSPENDING;
+		mutex_exit(&vu->vu_lock);
+
+		ret = vh_cmd(vh, BCE_VCMD_PORT_SUSPEND, port, 0, NULL);
+
+		mutex_enter(&vu->vu_lock);
+		if (ret == 0) {
+			vd->vd_pstate = VD_SUSPENDED;
+		} else {
+			vd->vd_pstate = VD_ACTIVE;
+			vd->vd_nosusp = B_TRUE;
+		}
+		again = (vd->vd_inflight != 0 || vd->vd_nopen != 0);
+		cv_broadcast(&vu->vu_cv);
+		mutex_exit(&vu->vu_lock);
+		if (applebce_debug || ret != 0) {
+			dev_err(VHU_DIP(vu), CE_CONT, "?port %u: device %u idle, "
+			    "%s\n", port, vd->vd_id, ret == 0 ? "suspended" :
+			    "suspend refused, stays on");
+		}
+		/* transfers that came meanwhile */
+		if (ret == 0 && again)
+			vhu_dev_wake(vu, vd);
+		else if (ret != 0)
+			vhu_dev_kick(vd);
+	}
+}
+
+static void
+vhu_idle_tick(void *arg)
+{
+	vhu_t *vu = arg;
+
+	mutex_enter(&vu->vu_lock);
+	vu->vu_idle_tid = 0;
+	if (!vu->vu_stopping) {
+		vh_ev_post(vu->vu_vh, VQ_XFER, NULL, &vu->vu_h_idle);
+		vu->vu_idle_tid = timeout(vhu_idle_tick, vu,
+		    drv_usectohz(1000000));
+	}
+	mutex_exit(&vu->vu_lock);
+}
+
+/*
  * HCDI entry points
  */
 static int
@@ -1455,6 +1717,7 @@ vhu_device_init(usba_device_t *ud, usb_port_t port, void **privp)
 
 	if (vu == NULL)
 		return (USB_FAILURE);
+	vhu_port_unsusp(vu, port);
 	if ((ret = vh_cmd(vu->vu_vh, BCE_VCMD_DEVICE_CREATE, port, 0, &r)) !=
 	    0) {
 		dev_err(VHU_DIP(vu), CE_WARN, "!port %u: device create failed "
@@ -1466,6 +1729,10 @@ vhu_device_init(usba_device_t *ud, usb_port_t port, void **privp)
 	vd->vd_port = port;
 	vd->vd_id = (uint8_t)r;
 	vd->vd_ud = ud;
+	vd->vd_pstate = VD_ACTIVE;
+	vd->vd_last = ddi_get_lbolt();
+	vd->vd_h_wake.h_kind = VH_H_WAKE;
+	vd->vd_h_wake.h_dev = vd;
 
 	bzero(&ep0, sizeof (ep0));
 	ep0.bLength = USB_EP_DESCR_SIZE;
@@ -1514,6 +1781,8 @@ vhu_device_fini(usba_device_t *ud, void *priv)
 	if (vd == NULL)
 		return;
 	vu = vd->vd_vhu;
+	/* the T2 tears down an awake device */
+	vhu_dev_wake(vu, vd);
 	for (i = VHU_NEP - 1; i >= 0; i--) {
 		if (vd->vd_ep[i] != NULL) {
 			vhu_ep_destroy(vu, vd->vd_ep[i]);
@@ -1526,9 +1795,33 @@ vhu_device_fini(usba_device_t *ud, void *priv)
 	    vu->vu_dev_port[vd->vd_port] == vd)
 		vu->vu_dev_port[vd->vd_port] = NULL;
 	mutex_exit(&vu->vu_lock);
+	/* nothing queued may point at the device any more */
+	ddi_taskq_wait(vu->vu_vh->vh_tq);
 	(void) vh_cmd(vu->vu_vh, BCE_VCMD_DEVICE_DESTROY, vd->vd_id, 0, NULL);
 	dev_err(VHU_DIP(vu), CE_CONT, "?port %u: device %u removed\n",
 	    vd->vd_port, vd->vd_id);
+
+	/*
+	 * A port left without its device (cfgadm disconnect, a failed
+	 * enumeration) is suspended, so the T2 powers the device down; it
+	 * is resumed before hubd resets it again.
+	 */
+	if (applebce_autosuspend && vd->vd_port <= BCE_VMAX_PORTS) {
+		boolean_t susp;
+
+		mutex_enter(&vu->vu_lock);
+		susp = !vu->vu_stopping && !vu->vu_empty_susp[vd->vd_port] &&
+		    vu->vu_dev_port[vd->vd_port] == NULL;
+		if (susp)
+			vu->vu_empty_susp[vd->vd_port] = B_TRUE;
+		mutex_exit(&vu->vu_lock);
+		if (susp && vh_cmd(vu->vu_vh, BCE_VCMD_PORT_SUSPEND,
+		    vd->vd_port, 0, NULL) != 0) {
+			mutex_enter(&vu->vu_lock);
+			vu->vu_empty_susp[vd->vd_port] = B_FALSE;
+			mutex_exit(&vu->vu_lock);
+		}
+	}
 	kmem_free(vd, sizeof (*vd));
 }
 
@@ -1563,15 +1856,31 @@ vhu_pipe_open(usba_pipe_handle_data_t *ph, usb_flags_t fl)
 		return (USB_NOT_SUPPORTED);
 	idx = (ph->p_ep.bEndpointAddress & USB_EP_NUM_MASK) == 0 ? 0 :
 	    VHU_EP_IDX(ph->p_ep.bEndpointAddress);
-	if ((ep = vd->vd_ep[idx]) == NULL) {
-		if ((ep = vhu_ep_create(vd, &ph->p_ep)) == NULL)
-			return (USB_FAILURE);
-		vd->vd_ep[idx] = ep;
+	if (idx != 0) {
+		/* an open pipe keeps the device awake */
+		mutex_enter(&vu->vu_lock);
+		vd->vd_nopen++;
+		mutex_exit(&vu->vu_lock);
+		vhu_dev_wake(vu, vd);
 	}
-	mutex_enter(&ep->ve_lock);
-	if (ep->ve_ph != NULL) {
-		mutex_exit(&ep->ve_lock);
-		return (USB_BUSY);
+	if ((ep = vd->vd_ep[idx]) == NULL &&
+	    (ep = vhu_ep_create(vd, &ph->p_ep)) != NULL)
+		vd->vd_ep[idx] = ep;
+	if (ep != NULL) {
+		mutex_enter(&ep->ve_lock);
+		if (ep->ve_ph != NULL) {
+			mutex_exit(&ep->ve_lock);
+			ep = NULL;
+		}
+	}
+	if (ep == NULL) {
+		if (idx != 0) {
+			mutex_enter(&vu->vu_lock);
+			vd->vd_nopen--;
+			vd->vd_last = ddi_get_lbolt();
+			mutex_exit(&vu->vu_lock);
+		}
+		return (USB_FAILURE);
 	}
 	ep->ve_ph = ph;
 	mutex_exit(&ep->ve_lock);
@@ -1616,6 +1925,11 @@ vhu_pipe_close(usba_pipe_handle_data_t *ph, usb_flags_t fl)
 	if (ep != vd->vd_ep[0]) {
 		vd->vd_ep[VHU_EP_IDX(ep->ve_addr)] = NULL;
 		vhu_ep_destroy(vu, ep);
+		mutex_enter(&vu->vu_lock);
+		if (vd->vd_nopen > 0)
+			vd->vd_nopen--;
+		vd->vd_last = ddi_get_lbolt();
+		mutex_exit(&vu->vu_lock);
 	}
 	return (USB_SUCCESS);
 }
@@ -1838,6 +2152,8 @@ vhu_attach(bce_vhci_t *vh)
 	mutex_init(&vu->vu_lock, NULL, MUTEX_DRIVER, NULL);
 	vu->vu_dma_attr = ab->ab_dma_attr;
 	vu->vu_h_scan.h_kind = VH_H_SCAN;
+	vu->vu_h_idle.h_kind = VH_H_IDLE;
+	cv_init(&vu->vu_cv, NULL, CV_DRIVER, NULL);
 	{
 		uint_t port;
 
@@ -1890,6 +2206,7 @@ vhu_attach(bce_vhci_t *vh)
 	if (usba_hcdi_register(&hreg, 0) != DDI_SUCCESS) {
 		dev_err(ab->ab_dip, CE_WARN, "!usba_hcdi_register failed");
 		usba_free_hcdi_ops(ops);
+		cv_destroy(&vu->vu_cv);
 		mutex_destroy(&vu->vu_lock);
 		kmem_free(vu, sizeof (*vu));
 		return (EIO);
@@ -1914,11 +2231,15 @@ vhu_attach(bce_vhci_t *vh)
 		vh->vh_usba = NULL;
 		usba_hcdi_unregister(ab->ab_dip);
 		usba_free_hcdi_ops(ops);
+		cv_destroy(&vu->vu_cv);
 		mutex_destroy(&vu->vu_lock);
 		kmem_free(vu, sizeof (*vu));
 		return (EIO);
 	}
 	vu->vu_bound = B_TRUE;
+	mutex_enter(&vu->vu_lock);
+	vu->vu_idle_tid = timeout(vhu_idle_tick, vu, drv_usectohz(1000000));
+	mutex_exit(&vu->vu_lock);
 	dev_err(ab->ab_dip, CE_CONT, "?USB host controller registered, root "
 	    "hub with %u ports\n", vh->vh_nports);
 	return (0);
@@ -1929,15 +2250,25 @@ vhu_detach(bce_vhci_t *vh)
 {
 	vhu_t *vu = vh->vh_usba;
 	dev_info_t *dip = vh->vh_ab->ab_dip;
+	timeout_id_t tid;
 
 	if (vu == NULL)
 		return (0);
 	if (vu->vu_bound && usba_hubdi_unbind_root_hub(dip) != USB_SUCCESS)
 		return (EBUSY);
 	vu->vu_bound = B_FALSE;
+	mutex_enter(&vu->vu_lock);
+	vu->vu_stopping = B_TRUE;
+	tid = vu->vu_idle_tid;
+	vu->vu_idle_tid = 0;
+	mutex_exit(&vu->vu_lock);
+	if (tid != 0)
+		(void) untimeout(tid);
+	ddi_taskq_wait(vh->vh_tq);
 	usba_hcdi_unregister(dip);
 	usba_free_hcdi_ops(vu->vu_ops);
 	vh->vh_usba = NULL;
+	cv_destroy(&vu->vu_cv);
 	mutex_destroy(&vu->vu_lock);
 	kmem_free(vu, sizeof (*vu));
 	return (0);

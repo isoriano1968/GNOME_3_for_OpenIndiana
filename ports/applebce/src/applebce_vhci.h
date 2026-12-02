@@ -24,6 +24,7 @@
 #include "applebce.h"
 
 #define	VH_CMD_TIMEOUT_US	(2 * 1000000)
+#define	VH_CMD_TIMEOUT_LONG_US	(30 * 1000000)	/* controller, port pm */
 #define	VH_EV_RING		256
 
 typedef enum {
