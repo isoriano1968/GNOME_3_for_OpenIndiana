@@ -1,0 +1,15 @@
+appletp: src/appletp.c, files/appletp_link.c, files/appletp-xorg,
+files/appletp-xorg.xml, files/60-appletp-trackpad.conf, CDDL 1.0.
+
+  Copyright 2026 isoriano1968
+
+  The contents of these files are subject to the terms of the Common
+  Development and Distribution License, Version 1.0 only (the "License").
+  You may not use these files except in compliance with the License.
+  A copy of the License is available at http://www.illumos.org/license/CDDL
+  and at https://opensource.org/licenses/CDDL-1.0.
+
+The multitouch mode switch and the report layout of the T2 Macs' trackpad
+follow what Linux's hid-magicmouse (T2 trackpad support, Aditya Garg and
+the t2linux project) and FreeBSD's bcm5974/wsp document.  No code is taken
+from them.  The gesture logic is our own, from ports/atopcase.

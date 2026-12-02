@@ -1,0 +1,59 @@
+#
+# This file and its contents are supplied under the terms of the
+# Common Development and Distribution License ("CDDL"), version 1.0.
+# You may only use this file in accordance with the terms of version
+# 1.0 of the CDDL.
+#
+# A full copy of the text of the CDDL should have accompanied this
+# source.  A copy of the CDDL is also available via the Internet at
+# http://www.illumos.org/license/CDDL.
+#
+
+#
+# Copyright 2026 isoriano1968
+#
+
+set name=pkg.fmri value=pkg:/driver/input/appletp@$(PKG_VERSION)
+set name=pkg.summary value="Apple T2 Mac multitouch trackpad driver"
+set name=pkg.description \
+    value="Driver for the internal trackpad of the 2018-2020 Intel Macs with the T2 chip (a USB device behind the T2, see driver/usb/applebce): it switches the trackpad to multitouch mode and makes tap to click, two-finger right click, two-finger scrolling and palm/thumb rejection itself, as a mouse on /dev/appletp/mouse (VUID events) read by Xorg through an xorg.conf.d snippet a boot service links when the trackpad exists (OpenIndiana project)"
+set name=info.classification value="org.opensolaris.category.2008:Drivers/Other Peripherals"
+set name=illumos-gate.info.git-rev value=$(GATE_COMMIT)
+set name=org.opensolaris.smf.fmri value=svc:/system/input/appletp-xorg \
+    value=svc:/system/input/appletp-xorg:default
+set name=variant.arch value=i386
+set name=variant.opensolaris.zone value=global value=nonglobal
+
+dir path=kernel group=sys mode=0755 owner=root variant.opensolaris.zone=global
+dir path=kernel/drv group=sys mode=0755 owner=root variant.opensolaris.zone=global
+dir path=kernel/drv/amd64 group=sys mode=0755 owner=root \
+    variant.opensolaris.zone=global
+file appletp path=kernel/drv/amd64/appletp group=sys mode=0755 owner=root \
+    reboot-needed=true variant.opensolaris.zone=global
+
+# interface 2 (the boot mouse) of the internal keyboard/trackpad device;
+# more specific than hid's class alias, so appletp binds instead of hid
+driver name=appletp perms="* 0666 root sys" \
+    alias=usbif5ac,340.config1.2 \
+    variant.opensolaris.zone=global
+
+file appletp_link.so path=usr/lib/devfsadm/linkmod/appletp_link.so \
+    group=sys mode=0755 owner=root variant.opensolaris.zone=global
+dir path=usr/share/appletp group=sys mode=0755 owner=root \
+    variant.opensolaris.zone=global
+file 60-appletp-trackpad.conf \
+    path=usr/share/appletp/60-appletp-trackpad.conf group=bin mode=0444 \
+    owner=root variant.opensolaris.zone=global
+file appletp-xorg path=lib/svc/method/appletp-xorg group=bin mode=0555 \
+    owner=root variant.opensolaris.zone=global
+file appletp-xorg.xml path=lib/svc/manifest/system/input/appletp-xorg.xml \
+    group=sys mode=0444 owner=root \
+    restart_fmri=svc:/system/manifest-import:default \
+    variant.opensolaris.zone=global
+
+license appletp.license license="$(COMPONENT_LICENSE)"
+
+depend type=require fmri=driver/usb/applebce
+depend type=require fmri=system/kernel
+depend type=incorporate \
+    fmri=consolidation/osnet/osnet-incorporation@$(OSNET_VERSION)

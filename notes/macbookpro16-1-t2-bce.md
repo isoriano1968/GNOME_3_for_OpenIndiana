@@ -258,3 +258,30 @@ the internal keyboard.
   swap; files/applebce-be-update.sh makes a BE with the new module,
   `beadm activate -t` (next boot only), so a hang + power cycle comes
   back on the old BE; `... keep` after a good boot.
+- 2026-12-02, multitouch trackpad (user: only a basic mouse, no tap,
+  no two-finger right click or scroll): new driver ports/appletp.
+  - Reference (study only): t2linux 4004 hid-magicmouse T2 support. The
+    driver takes the boot-mouse interface (if 2, ep 0x83) of 05ac:0340
+    (J152F), sends SET_REPORT feature 2 = 02 01 (multitouch), and reads
+    input report 2: the 8-byte HID mouse part, a 38-byte header (click at
+    byte 31, finger count at 30), 30-byte finger records from byte 46
+    (abs X +4, abs Y +6 with Y up, touch_major +18). That is the same
+    record layout as the 14,3's SPI trackpad (bcm5974 type 4), so
+    appletp takes over atopcase_tpad.c's gesture code (tap, two-finger
+    tap/click = right, three-finger tap = middle, two-finger scroll with
+    horizontal wheels, thumb strip, jump filter). 16,1 pad: X -7456..7976,
+    Y -163..9283, about 96 units/mm both axes, so one divisor
+    (appletp_tp_per 40) for X and Y (atopcase scales Y apart).
+  - Binding: alias usbif5ac,340.config1.2 (more specific than hid's
+    class alias); /dev/appletp/mouse (devfsadm link module), VUID events,
+    0666 (Xorg runs as the user under gdm here); Xorg snippet
+    60-appletp-trackpad.conf linked by svc:/system/input/appletp-xorg
+    only while the device exists (as atopcase-settings). Polled only
+    while open, with 1024-byte interrupt transfers.
+  - applebce: interrupt IN transfers now take the client's intr_len (the
+    T2 ends a transfer at a short packet); before, they were capped at
+    wMaxPacketSize (64), which would cut every multitouch frame. hid asks
+    for one packet, so the keyboard is unchanged.
+  - Test: files/applebce-be-update.sh installs appletp into the test BE
+    too when applebce-test/ holds it (add_drv -b, link module, snippet,
+    SMF). Not run yet (the camera-LED BE test first).

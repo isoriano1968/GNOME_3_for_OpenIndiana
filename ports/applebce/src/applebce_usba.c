@@ -1006,9 +1006,14 @@ vhu_xfer_start(vhu_ep_t *ep)
 		usb_intr_req_t *r = (usb_intr_req_t *)req;
 
 		if (ep->ve_addr & USB_EP_DIR_IN) {
-			/* one packet per transfer, as the T2 moves them */
+			/*
+			 * The length the client asks for (hid: one packet;
+			 * appletp: a whole multitouch frame, several
+			 * packets): the T2 ends the transfer at a short
+			 * packet, as the reference drivers rely on.
+			 */
 			ep->ve_len = r->intr_len != 0 ?
-			    MIN(r->intr_len, ep->ve_maxp) : ep->ve_maxp;
+			    MIN(r->intr_len, VHU_BULK_MAX) : ep->ve_maxp;
 		} else {
 			ep->ve_len = r->intr_data != NULL ?
 			    MBLKL(r->intr_data) : 0;

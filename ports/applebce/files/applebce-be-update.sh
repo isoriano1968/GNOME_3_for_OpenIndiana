@@ -24,7 +24,11 @@
 #   sudo sh applebce-be-update.sh keep     after a good boot: keep this BE
 #
 # The module is ./applebce-test/applebce next to this script, checked
-# against applebce-test/applebce.sha256.  If the new driver hangs the Mac,
+# against applebce-test/applebce.sha256.  If applebce-test/ also holds
+# appletp (the multitouch trackpad, with appletp.sha256, appletp_link.so,
+# 60-appletp-trackpad.conf, appletp-xorg, appletp-xorg.xml), it goes into
+# the BE too, with what its package would install, bound to the trackpad
+# interface instead of hid.  If the new driver hangs the Mac,
 # a power cycle boots the old BE again (beadm activate -t).
 
 PATH=/usr/sbin:/usr/bin:/sbin
@@ -60,6 +64,27 @@ grep -q '^applebce ' "$mnt/etc/name_to_major" || {
 }
 cp "$mod" "$mnt/kernel/drv/amd64/applebce"
 chmod 755 "$mnt/kernel/drv/amd64/applebce"
+tp=$dir/applebce-test
+if [ -f "$tp/appletp" ]; then
+	if [ "$(cat "$tp/appletp.sha256")" != "$(digest -a sha256 "$tp/appletp")" ]
+	then
+		echo "appletp: wrong sha256"
+		beadm umount "$be"; beadm destroy -F "$be"; exit 1
+	fi
+	echo "appletp $(cat "$tp/appletp.sha256")"
+	cp "$tp/appletp" "$mnt/kernel/drv/amd64/appletp"
+	chmod 755 "$mnt/kernel/drv/amd64/appletp"
+	cp "$tp/appletp_link.so" "$mnt/usr/lib/devfsadm/linkmod/"
+	mkdir -p "$mnt/usr/share/appletp"
+	cp "$tp/60-appletp-trackpad.conf" "$mnt/usr/share/appletp/"
+	cp "$tp/appletp-xorg" "$mnt/lib/svc/method/"
+	chmod 555 "$mnt/lib/svc/method/appletp-xorg"
+	mkdir -p "$mnt/lib/svc/manifest/system/input"
+	cp "$tp/appletp-xorg.xml" "$mnt/lib/svc/manifest/system/input/"
+	grep -q '^appletp ' "$mnt/etc/name_to_major" ||
+	    add_drv -b "$mnt" -n -m '* 0666 root sys' \
+	    -i '"usbif5ac,340.config1.2"' appletp
+fi
 rm -f "$mnt/etc/system.d/applebce-test"
 digest -a sha256 "$mnt/kernel/drv/amd64/applebce"
 bootadm update-archive -R "$mnt"
