@@ -11,7 +11,7 @@
 # packages only on an OI build host, as a zfs send stream for a pool that
 # Ubuntu creates on the Mac (phase 2: README.phase2 in the output).
 #
-#   sudo USERNAME=... KEY=file.pub OI_LOCAL=url AMIX=url \
+#   sudo USERNAME=... KEY=file.pub OI_LOCAL=url AMIX=url [TIMEZONE=zone] \
 #       ksh93 mk-mbp16-be.sh CONFDIR OUTDIR
 #
 # CONFDIR: this directory (notes/macbookpro16-1): mbp16-packages.txt,
@@ -39,7 +39,8 @@
 #    inetd_services.xml -> inetd_generic.xml, platform.xml ->
 #    platform_none.xml), nsswitch.conf from nsswitch.dns;
 #  - /boot/conf.d/zz-macbookpro16-1 (console=text, Spleen 16x32);
-#  - /etc/nodename, /etc/inet/hosts, TZ and LANG in /etc/default/init;
+#  - /etc/nodename, /etc/inet/hosts, TZ (TIMEZONE, default UTC) and LANG
+#    in /etc/default/init;
 #  - the user (uid 101, gid 10 staff, roles=root, sudo), with no password
 #    and expired: the first console login asks for a new one (PASSREQ=NO
 #    in /etc/default/login, as OI's PAM refuses empty passwords otherwise); ~/.ssh/authorized_keys with KEY; root a role with no
@@ -55,6 +56,7 @@ POOL=${POOL:-mbp16pool}
 BE=${BE:-openindiana-mbp16}
 USERNAME=${USERNAME:?} KEY=${KEY:?} USERID=${USERID:-101} GROUPID=${GROUPID:-10}
 NODENAME=${NODENAME:-oi-mbpro16}
+TIMEZONE=${TIMEZONE:-UTC}
 WORK=${WORK:-/var/tmp/mbp16}
 POOLFILE=$WORK/pool.img
 ALT=$WORK/alt
@@ -129,7 +131,7 @@ install -m 0444 -u root -g sys -f $ALT/boot/conf.d \
 print $NODENAME > $ALT/etc/nodename
 /usr/gnu/bin/sed -i "s/^\(127\.0\.0\.1[[:space:]].*\)\$/\1 $NODENAME/; s/^\(::1[[:space:]].*\)\$/\1 $NODENAME/" \
     $ALT/etc/inet/hosts
-/usr/gnu/bin/sed -i 's,^TZ=.*,TZ=Europe/Berlin,' $ALT/etc/default/init
+/usr/gnu/bin/sed -i "s,^TZ=.*,TZ=$TIMEZONE," $ALT/etc/default/init
 grep -q '^LANG=' $ALT/etc/default/init || print 'LANG=en_US.UTF-8' >> $ALT/etc/default/init
 
 # the user: as the OI installer makes it (uid 101, staff, root role, sudo)
