@@ -105,6 +105,11 @@ zfs create $POOL/export/home/$USERNAME
 
 log "configuration"
 C=$CONF/be-config
+# the SMF repository: the seed, as a zone install does (cp nonglobal.db);
+# pkg's actuators leave a near-empty /etc/svc/repository.db in a new image,
+# and svc.startd then exits at once (init respawns it for ever, no output)
+install -m 0600 -u root -g sys -f $ALT/etc/svc $ALT/lib/svc/seed/global.db
+mv $ALT/etc/svc/global.db $ALT/etc/svc/repository.db
 install -m 0444 -u root -g sys -f $ALT/etc/svc/profile/site \
     $C/etc/svc/profile/site/macbookpro16-1.xml
 ( cd $ALT/etc/svc/profile
