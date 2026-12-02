@@ -32,12 +32,13 @@
 # below, bootadm update-archive, then zfs send -R.
 #
 # Configuration written into the image (nothing else is copied in):
-#  - /etc/svc/profile/site/macbookpro16-1.xml (NWAM, ssh, gdm off, German
-#    keymap) and the profile links the OI installer makes (generic.xml ->
+#  - /etc/svc/profile/site/macbookpro16-1.xml (NWAM, ssh, gdm off,
+#    applesmc-fancurve and applesmc-fan off: the fan preset write fails with
+#    an I/O error over the T2 SMC, German keymap) and the profile links the OI installer makes (generic.xml ->
 #    generic_limited_net.xml, name_service.xml -> ns_dns.xml,
 #    inetd_services.xml -> inetd_generic.xml, platform.xml ->
 #    platform_none.xml), nsswitch.conf from nsswitch.dns;
-#  - /boot/conf.d/zz-macbookpro16-1 (console=text, Spleen 32x64);
+#  - /boot/conf.d/zz-macbookpro16-1 (console=text, Spleen 16x32);
 #  - /etc/nodename, /etc/inet/hosts, TZ and LANG in /etc/default/init;
 #  - the user (uid 101, gid 10 staff, roles=root, sudo), with no password
 #    and expired: the first console login asks for a new one (PASSREQ=NO

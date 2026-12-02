@@ -10,7 +10,9 @@
  - ssh on, for the user's key in ~/.ssh/authorized_keys;
  - gdm off: the user sets the password at the first console login, then
    `svcadm enable gdm`;
- - applesmc-fancurve off: the 16,1's fans stay with the SMC (T2);
+ - applesmc-fancurve and applesmc-fan off: the 16,1's fans stay with the
+   SMC (T2); the fan preset write (F<n>Mn) over the T2 SMC fails with an I/O
+   error, so applesmc-fan would go to maintenance at every boot;
  - German console keyboard (node name, time zone: /etc/nodename and
    /etc/default/init).
 -->
@@ -26,6 +28,9 @@
     <instance name="default" enabled="false"/>
   </service>
   <service name="system/applesmc-fancurve" version="1" type="service">
+    <instance name="default" enabled="false"/>
+  </service>
+  <service name="system/applesmc-fan" version="1" type="service">
     <instance name="default" enabled="false"/>
   </service>
   <service name="system/keymap" version="1" type="service">

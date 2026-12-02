@@ -125,7 +125,7 @@ After:
    The loader finds the pool by itself: it looks for a ZFS pool on the disk
    it was started from and boots its bootfs (rpool/ROOT/openindiana-mbp16).
    Its configuration is in the BE: /boot/conf.d/zz-macbookpro16-1
-   (console="text", Spleen 32x64) and OI's /boot/loader.conf.  If it ever
+   (console="text", Spleen 16x32) and OI's /boot/loader.conf.  If it ever
    does not find the BE, at the loader prompt (Esc, then 3):
        set currdev=zfs:rpool/ROOT/openindiana-mbp16:
        boot
