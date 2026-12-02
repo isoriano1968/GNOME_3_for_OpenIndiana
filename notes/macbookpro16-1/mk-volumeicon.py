@@ -7,14 +7,15 @@
 #
 # Copyright 2026 isoriano1968
 #
-"""mk-volumeicon.py LOGO.png OUT.icns [PREVIEW.png]
+"""mk-volumeicon.py [--plate] LOGO.png OUT.icns [PREVIEW.png]
 
 The Mac boot picker (Option at power-on) shows a volume with the icon in
 .VolumeIcon.icns at the root of the FAT/HFS volume that holds
 EFI/BOOT/BOOTX64.EFI.  This makes that icon from OpenIndiana's own logo
 (boot/openindiana.png of system/boot/loader, the loader branding of OI's
-illumos-gate component): the logo, trimmed, centred on a light rounded
-plate so the dark grey wordmark reads on the picker's dark background.
+illumos-gate component, or OI's "oi" mark): by default the logo alone,
+trimmed and centred on a transparent background, as Apple's own volume
+icons are; --plate puts it on a light rounded plate instead.
 
 Entries (the set Apple's firmware and macOS read; Ubuntu's icon has the
 same plus it32):
@@ -46,6 +47,17 @@ def plate(logo, size):
 	img = img.resize((size, size), Image.LANCZOS)
 	w = int(size * 0.86)
 	h = max(1, round(logo.height * w / logo.width))
+	l = logo.resize((w, h), Image.LANCZOS)
+	img.alpha_composite(l, ((size - w) // 2, (size - h) // 2))
+	return img
+
+
+def plain(logo, size):
+	"""The logo alone, fitted into size x size, transparent background."""
+	img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+	f = 0.92 * size / max(logo.width, logo.height)
+	w = max(1, round(logo.width * f))
+	h = max(1, round(logo.height * f))
 	l = logo.resize((w, h), Image.LANCZOS)
 	img.alpha_composite(l, ((size - w) // 2, (size - h) // 2))
 	return img
@@ -91,11 +103,16 @@ def entry(t, data):
 
 
 def main():
-	if len(sys.argv) not in (3, 4):
+	args = sys.argv[1:]
+	draw = plain
+	if args and args[0] == "--plate":
+		draw = plate
+		args = args[1:]
+	if len(args) not in (2, 3):
 		sys.exit(__doc__)
-	logo = Image.open(sys.argv[1]).convert("RGBA")
+	logo = Image.open(args[0]).convert("RGBA")
 	logo = logo.crop(logo.getbbox())
-	icon = {s: plate(logo, s) for s in (16, 32, 128, 256, 512)}
+	icon = {s: draw(logo, s) for s in (16, 32, 128, 256, 512)}
 	ents = [
 	    entry(b"is32", rgb_rle(icon[16], b"")),
 	    entry(b"s8mk", icon[16].getchannel("A").tobytes()),
@@ -108,10 +125,10 @@ def main():
 	    entry(b"ic09", png(icon[512])),
 	]
 	body = b"".join(ents)
-	with open(sys.argv[2], "wb") as f:
+	with open(args[1], "wb") as f:
 		f.write(b"icns" + struct.pack(">I", len(body) + 8) + body)
-	if len(sys.argv) == 4:
-		icon[512].save(sys.argv[3])
+	if len(args) == 3:
+		icon[512].save(args[2])
 
 
 if __name__ == "__main__":
