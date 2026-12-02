@@ -53,11 +53,30 @@
 #   gmake / gmake check / gmake publish / gmake clean  (GNU make, on OI)
 
 COMPONENT_NAME=		usbvc-v4l2
+# OSNET_LINE: the osnet build the package is made for, as in
+# packages/system/osnet-apple.  23464 is the default; 23395 is the build of
+# the OI-Mac r1 set (MacBook Pro 14,3 and 16,1):
+#   gmake OSNET_LINE=23395 clean publish
+OSNET_LINE?=		23464
+ifeq ($(OSNET_LINE),23464)
 GATE_COMMIT=		e01c3f9b46a15b85e34bcc4c9d7fb31fb1f350ca
-COMPONENT_SRC=		illumos-gate-$(GATE_COMMIT)
-COMPONENT_ARCHIVE=	$(COMPONENT_SRC).tar.gz
 COMPONENT_ARCHIVE_HASH=	\
 	sha256:5e9cbe14e35bd81195bbefcaf68c5584927701f8f94c265444c22020178edde4
+OSNET_VERSION=		0.5.11-2026.0.0.23464
+# .1: 0001-0011; .2: + 0012
+USBVC_REV=		2
+else ifeq ($(OSNET_LINE),23395)
+GATE_COMMIT=		586678ac1bcbd77644a6ec4dac7f79d676cfb4ec
+COMPONENT_ARCHIVE_HASH=	\
+	sha256:ad278ac9dcb58e92e0a441a5a302c25692ca4c1ee435d7464b79858c04e40acf
+OSNET_VERSION=		0.5.11-2026.0.0.23395
+# .1-.7 see below; .8: 0001-0012 with the gate headers only
+USBVC_REV=		8
+else
+$(error OSNET_LINE must be 23464 or 23395)
+endif
+COMPONENT_SRC=		illumos-gate-$(GATE_COMMIT)
+COMPONENT_ARCHIVE=	$(COMPONENT_SRC).tar.gz
 COMPONENT_ARCHIVE_URL=	\
 	https://github.com/illumos/illumos-gate/archive/$(GATE_COMMIT).tar.gz
 COMPONENT_LICENSE=	CDDL-1.0
@@ -170,7 +189,6 @@ check: $(BUILD_DIR)/$(MODULE)
 # (usbvc-v4l2.p5m).  OSNET_VERSION is the target OS build, whose
 # illumos-gate commit must be GATE_COMMIT.  For a new OS build: set both,
 # the archive hash, gmake clean publish.
-OSNET_VERSION=	0.5.11-2026.0.0.23464
 # .1 patches 0001-0004 (720p and sequence numbers tested on the MacBook Pro
 # 14,3 with a C920; published to oi-local 2026-11-18)
 # .2 + 0005-0007 (VIDIOC_ENUMINPUT, TRY_FMT, CROPCAP for GStreamer, no empty
@@ -191,7 +209,9 @@ OSNET_VERSION=	0.5.11-2026.0.0.23464
 # frame completes the frame, as uvcvideo; published to oi-local 2026-11-20)
 # .7 last on 23395 (586678ac)
 # 23464.1: 0001-0011 on e01c3f9b46, gate headers only
-PKG_VERSION=	$(OSNET_VERSION).1
+# 23395.8, 23464.2: + 0012 (no VS commit at attach: the T2 Macs' FaceTime
+# camera and its LED stay off until a program streams)
+PKG_VERSION=	$(OSNET_VERSION).$(USBVC_REV)
 GATE_SHORT=	$(shell echo $(GATE_COMMIT) | cut -c1-10)
 REPO?=		$(HOME)/oi-local-repo
 # the publish gate (tools/oi-manifest-gate.sh): new version, no
