@@ -162,11 +162,18 @@ First boot (USB keyboard straight into a USB-C port, as at stage 1)
    - Option, pick "OpenIndiana" (or Ubuntu's GRUB entry).
    - The first boot imports all SMF manifests (several minutes), applies the
      site profile, rebuilds /dev (reconfigure).
-   - Console login as the user; login asks for a new password at once.
+   - Console login as the user, no password: login asks for a new one at
+     once (the account is expired; PASSREQ=NO in /etc/default/login only
+     lets an account without a password in, so set PASSREQ=YES again once
+     root has a password).  The console keymap is German.
      Then `sudo passwd root` (root is a role without a password until then),
      and `sudo svcadm enable gdm` for the desktop.
    - ssh <user>@<address> with the key given as KEY (NWAM: DHCP
      on a wired USB Ethernet adapter that OI supports).
+   - No address on the first boot?  NWAM made no NCU for a NIC that
+     appeared in the same reconfiguration boot (QEMU test): sudo svcadm
+     restart nwam (later boots are fine).  hal may be in maintenance after
+     boot (QEMU test; it starts by hand): sudo svcadm clear hal.
    - Check: nvmeadm list; zpool status (the vdev path becomes illumos's
      c?t?d0s4 at the first import; the "alternate path" note is expected);
      prtconf -D | grep -i nvme; dmesg | grep -i -e nvme -e applesmc.
