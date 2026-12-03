@@ -212,7 +212,22 @@ typedef struct aa_port {
 	uint_t			ap_nframes;
 	uint64_t		ap_head;	/* frames converted so far */
 	uint64_t		ap_count;	/* last count reported */
-	boolean_t		ap_started;
+	boolean_t		ap_started;	/* T2 running, position valid */
+	/*
+	 * Start and stop are asked for by the framework from its periodic
+	 * callback (soft interrupt at audio_priority, DDI_IPL_8) and with
+	 * its engine lock held, where nothing may wait for the T2: an
+	 * interrupt thread that blocks keeps the CPU's base priority at its
+	 * level, so the BCE interrupt that carries the reply and applebce's
+	 * timestamp tick (level 1) cannot run on that CPU, and the T2's USB
+	 * host gives up (2026-12-03 23:49, START_IO "no reply" at the GDM
+	 * greeter's first sound).  Linux runs aaudio's trigger nonatomic
+	 * (process context).  So start/stop only record ap_want (aa_lock)
+	 * and the START_IO/STOP_IO run in aa_io_task on aa_worktq.
+	 */
+	boolean_t		ap_want;	/* the framework started it */
+	boolean_t		ap_io;		/* START_IO done, no STOP_IO */
+	struct aa_dev		*ap_iodev;	/* the device ap_io refers to */
 } aa_port_t;
 
 typedef struct aa {
@@ -931,23 +946,50 @@ aa_eng_close(void *arg)
 {
 }
 
-static int
-aa_eng_start(void *arg)
+/*
+ * aa_worktq: bring the T2 in line with what the framework asked for.
+ * Idempotent, so every start or stop just dispatches it; the single
+ * thread of aa_worktq keeps START_IO/STOP_IO in order.
+ */
+static void
+aa_io_task(void *arg)
 {
 	aa_port_t *p = arg;
 	aa_t *aa = p->ap_aa;
-	aa_dev_t *d = p->ap_dev;
+	aa_dev_t *d;
+	boolean_t want;
 	hrtime_t wait;
 	int ret;
+
+	mutex_enter(&aa->aa_lock);
+	want = p->ap_want;
+	d = p->ap_dev;
+	mutex_exit(&aa->aa_lock);
+
+	/* stop what runs if it is no longer wanted (or another device) */
+	if (p->ap_io && (!want || p->ap_iodev != d)) {
+		aa_dev_t *od = p->ap_iodev;
+
+		mutex_enter(&aa->aa_lock);
+		od->ad_running = B_FALSE;
+		p->ap_started = B_FALSE;
+		mutex_exit(&aa->aa_lock);
+		(void) aa_cmd_simple(aa, od->ad_id, AA_M_STOP_IO);
+		od->ad_tstop = gethrtime();
+		p->ap_io = B_FALSE;
+		p->ap_iodev = NULL;
+	}
+	if (!want || p->ap_io || d == NULL)
+		return;
 
 	/*
 	 * The mic never alone: its START_IO after both devices stopped got
 	 * no reply and took the T2 down.
 	 */
-	if (!p->ap_play && !aa->aa_play.ap_started) {
+	if (!p->ap_play && !aa->aa_play.ap_io) {
 		dev_err(aa->aa_dip, CE_NOTE, "!%s: not started without the "
 		    "speaker", d->ad_uid);
-		return (EIO);
+		return;
 	}
 	/* Let the T2 settle after this device's last STOP_IO. */
 	wait = d->ad_tstop + MSEC2NSEC(appleaudio_restart_ms) - gethrtime();
@@ -960,40 +1002,76 @@ aa_eng_start(void *arg)
 
 	/*
 	 * START_IO clears the output ring (the reference keeps what an
-	 * application put there before the start; the framework writes
-	 * only after it, so nothing is lost here).
+	 * application put there before the start; the framework's preload
+	 * is lost, about a play-ahead of silence or sound).
 	 */
 	if ((ret = aa_cmd_simple(aa, d->ad_id, AA_M_START_IO)) != 0) {
 		dev_err(aa->aa_dip, CE_WARN, "!%s: START_IO failed (%d)",
 		    d->ad_uid, ret);
-		return (EIO);
+		return;
 	}
+	p->ap_io = B_TRUE;
+	p->ap_iodev = d;
 	mutex_enter(&aa->aa_lock);
 	d->ad_t0 = gethrtime();
 	d->ad_ts_n = 0;
 	d->ad_period = 0;
 	d->ad_measured = B_FALSE;
-	d->ad_running = B_TRUE;
-	p->ap_started = B_TRUE;
+	/* stopped meanwhile: its own task, queued behind, sends STOP_IO */
+	if (p->ap_want) {
+		d->ad_running = B_TRUE;
+		p->ap_started = B_TRUE;
+	}
 	mutex_exit(&aa->aa_lock);
+}
+
+/* Framework context (periodic soft interrupt, engine lock): never waits */
+static int
+aa_eng_start(void *arg)
+{
+	aa_port_t *p = arg;
+	aa_t *aa = p->ap_aa;
+
+	if (p->ap_dev == NULL)
+		return (EIO);
+	if (!p->ap_play && !aa->aa_play.ap_want) {
+		dev_err(aa->aa_dip, CE_NOTE, "!%s: not started without the "
+		    "speaker", p->ap_dev->ad_uid);
+		return (EIO);
+	}
+	mutex_enter(&aa->aa_lock);
+	p->ap_want = B_TRUE;
+	mutex_exit(&aa->aa_lock);
+	if (ddi_taskq_dispatch(aa->aa_worktq, aa_io_task, p, DDI_NOSLEEP) !=
+	    DDI_SUCCESS) {
+		mutex_enter(&aa->aa_lock);
+		p->ap_want = B_FALSE;
+		mutex_exit(&aa->aa_lock);
+		return (EIO);
+	}
 	return (0);
 }
 
+/* Framework context (engine lock, close or suspend): never waits */
 static void
 aa_eng_stop(void *arg)
 {
 	aa_port_t *p = arg;
 	aa_t *aa = p->ap_aa;
-	aa_dev_t *d = p->ap_dev;
 
-	if (d == NULL || !p->ap_started)
-		return;
 	mutex_enter(&aa->aa_lock);
-	d->ad_running = B_FALSE;
+	if (!p->ap_want) {
+		mutex_exit(&aa->aa_lock);
+		return;
+	}
+	p->ap_want = B_FALSE;
+	/* the position stands still from here, as after STOP_IO */
 	p->ap_started = B_FALSE;
+	if (p->ap_dev != NULL)
+		p->ap_dev->ad_running = B_FALSE;
 	mutex_exit(&aa->aa_lock);
-	(void) aa_cmd_simple(aa, d->ad_id, AA_M_STOP_IO);
-	d->ad_tstop = gethrtime();
+	/* DDI_SLEEP: never from the soft interrupt, and a stop must run */
+	(void) ddi_taskq_dispatch(aa->aa_worktq, aa_io_task, p, DDI_SLEEP);
 }
 
 static uint64_t
@@ -1634,6 +1712,9 @@ aa_teardown(aa_t *aa)
 			kmem_free(ports[i]->ap_ring, ports[i]->ap_nframes * 2 *
 			    sizeof (int32_t));
 	}
+	/* the engines are gone: their last START_IO/STOP_IO tasks end */
+	if (aa->aa_worktq != NULL)
+		ddi_taskq_wait(aa->aa_worktq);
 	if (aa->aa_sqin != NULL && aa->aa_alive) {
 		uint8_t m[AA_BASE + 8], r[64];
 		size_t o, rlen = sizeof (r);

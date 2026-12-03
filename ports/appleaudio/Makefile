@@ -46,8 +46,13 @@ ARCHIVE_DIR?=		$(HOME)/src/oi-userland/archives
 # of the last timestamp + host clock, no stall on a late timestamp, the
 # period measured once), play-ahead 30 ms (appleaudio_playahead_ms),
 # message trace off; PulseAudio asks for 3 fragments of 2048 bytes
-# (30 ms with osnet-apple 23512.5's audio framework, patch 0019)
-PKG_VERSION=		$(OSNET_VERSION).3
+# (30 ms with osnet-apple 23512.5's audio framework, patch 0019);
+# 23512.4: START_IO/STOP_IO on the work task queue, never in the
+# framework's start/stop (its periodic soft interrupt at DDI_IPL_8 blocked
+# waiting for the T2's reply, which held back the BCE interrupt and the
+# timestamp tick on that CPU: the T2 USB host gave up at the GDM
+# greeter's first sound)
+PKG_VERSION=		$(OSNET_VERSION).4
 REPO?=			$(HOME)/oi-local-repo
 GATE?=			$(HOME)/src/oi-userland/tools/oi-manifest-gate
 
