@@ -500,6 +500,10 @@ vh_teardown(bce_vhci_t *vh)
 	vh->vh_evcq = NULL;
 	for (k = 0; k < VQ_N; k++)
 		vh_mq_destroy(vh, &vh->vh_mq[k]);
+	if (vh->vh_rtq != NULL) {
+		ddi_taskq_wait(vh->vh_rtq);
+		ddi_taskq_destroy(vh->vh_rtq);
+	}
 	if (vh->vh_tq != NULL) {
 		ddi_taskq_wait(vh->vh_tq);
 		ddi_taskq_destroy(vh->vh_tq);
@@ -530,6 +534,12 @@ bce_vhci_attach(applebce_t *ab)
 	(void) snprintf(tqn, sizeof (tqn), "applebce%d_vhci", ab->ab_inst);
 	vh->vh_tq = ddi_taskq_create(ab->ab_dip, tqn, 1, TASKQ_DEFAULTPRI, 0);
 	if (vh->vh_tq == NULL) {
+		ret = ENOMEM;
+		goto fail;
+	}
+	(void) snprintf(tqn, sizeof (tqn), "applebce%d_vhci_rec", ab->ab_inst);
+	vh->vh_rtq = ddi_taskq_create(ab->ab_dip, tqn, 1, TASKQ_DEFAULTPRI, 0);
+	if (vh->vh_rtq == NULL) {
 		ret = ENOMEM;
 		goto fail;
 	}

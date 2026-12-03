@@ -71,7 +71,7 @@ depend type=require fmri=system/kernel
 depend type=require fmri=driver/usb
 # T2 Macs: Fn switches the Touch Bar only with applebce's Fn function
 depend type=optional \
-    fmri=driver/usb/applebce@$(OSNET_VERSION).4
+    fmri=driver/usb/applebce@$(OSNET_VERSION).6
 depend type=require fmri=runtime/python-39
 depend type=require fmri=x11/library/libxscrnsaver
 depend type=incorporate \

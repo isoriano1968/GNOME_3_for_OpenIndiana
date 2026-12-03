@@ -57,8 +57,9 @@ GTAR=			/usr/bin/gtar
 # the internal keyboard (0340 stays with hid); Fn from applebce switches
 # the mode as Linux appletb-kbd (one mode request per edge); only changed
 # settings are sent, SET_REPORT once without stall retries; special keys
-# (media) by default
-PKG_VERSION=		$(OSNET_VERSION).3
+# (media) by default; 23512.4: SET_REPORT with a 30 s limit (usbhid sets
+# none) instead of the host's 5 s, never auto-detached
+PKG_VERSION=		$(OSNET_VERSION).4
 REPO?=			$(HOME)/oi-local-repo
 # the publish gate (tools/oi-manifest-gate.sh): new version, no
 # build-host paths or names

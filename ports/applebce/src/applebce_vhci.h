@@ -85,6 +85,14 @@ typedef struct bce_vhci {
 	uint_t		vh_ev_lost;
 	ddi_taskq_t	*vh_tq;
 	boolean_t	vh_tq_queued;
+	/*
+	 * Endpoint recovery (abort: pause/flush/active; reset): commands
+	 * that wait up to seconds for the T2 run here, never on vh_tq, which
+	 * must stay free to answer the T2's own requests (the reference
+	 * handles those on their own ordered work queue and cancels URBs
+	 * from the caller's context).
+	 */
+	ddi_taskq_t	*vh_rtq;
 
 	/*
 	 * Commands without a reply in a row; from VH_DEAD_AFTER on, the

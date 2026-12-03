@@ -42,8 +42,12 @@ OSNET_VERSION=		0.5.11-2026.0.0.23512
 # with their modifiers and held keys, applebce_keypress_get() for
 # appletp's libinput-style disable while typing;
 # 23512.4: the internal keyboard's Fn key for appletb
-# (applebce_fn_register()), so appletb no longer takes the keyboard
-PKG_VERSION=		$(OSNET_VERSION).4
+# (applebce_fn_register()), so appletb no longer takes the keyboard;
+# 23512.6 (.5 is taken by the appletbfb work): endpoint recovery (abort
+# halt, reset) on its own task queue, so the event task queue always
+# answers the T2's requests; a control timeout is a cancel only (no
+# ENDPOINT_RESET), as the reference
+PKG_VERSION=		$(OSNET_VERSION).6
 REPO?=			$(HOME)/oi-local-repo
 GATE?=			$(HOME)/src/oi-userland/tools/oi-manifest-gate
 PROTO=			$(BUILD_DIR)/proto

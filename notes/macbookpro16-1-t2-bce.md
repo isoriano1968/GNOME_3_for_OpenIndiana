@@ -661,3 +661,28 @@ Test: P52 `sh t2-watch-aud.sh >> t2-watch-tb3.log` after login; Mac
 media keys; hold Fn -> F1-F12, release -> media; volume keys; 60 s dim,
 15 s later off, touch -> on; video with sound; `beadm activate` only if
 clean.
+
+## 2026-12-03 22:16: tb3 regression -> applebce 23512.6 + appletb 23512.4 (BE ...-23512-3-tb4)
+
+tb3 log (msgbuf): appletb1 (8102) was auto-detached and re-attached once
+(with the idle hid instances), then Touch Bar keys (01 00 00 45), then
+"device 8 endpoint 0x0: timeout in state 2" on the dim SET_REPORT 0x301
+(feature report 1, 11 bytes = Linux hid-appletb-bl exactly: aux 0x20 = 1,
+brightness 0x21 = 3), 0x42 x2 and 0x44 without reply, VHCI marked dead.
+The internal keyboard's IN endpoint 0x82 has maxp 10 = id + 8 + Fn byte,
+as appletb/applebce assume (Fn edges not yet seen in a log).
+Linux vs us: usbhid sends the feature report as a control URB with no
+time limit (unlinked only when the next request comes 5 s later); apple-bce
+answers the T2's own requests (ENDPOINT_REQUEST_STATE) on a separate
+ordered work queue and cancels a URB from the caller's context with
+pause/flush/active only, no ENDPOINT_RESET.  We timed the control out
+after 5 s and ran the abort (2 x 0x42) and then ENDPOINT_RESET (0x44) in
+the single event task queue, the same queue that must answer the T2's
+requests: while it blocked in a command, a T2 request waiting for our
+answer could not be served, so neither side answered and the whole host
+was declared dead.
+Fixes: applebce 23512.6 (.5 belongs to the appletbfb work): aborts and
+resets run on a second task queue (vh_rtq), the event queue never blocks
+on a command; a timeout no longer resets endpoint 0.  appletb 23512.4:
+SET_REPORT with a 30 s limit, ddi-no-autodetach (no detach/re-attach
+traffic).  Open: why the T2 took > 5 s on that display request.

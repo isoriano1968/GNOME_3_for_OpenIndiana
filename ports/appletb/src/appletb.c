@@ -429,32 +429,38 @@ appletb_find_touchbar(appletb_t *atb)
 /*
  * One class or vendor SET_REPORT on the default pipe.  One try, as
  * usbhid sends it: no retry after a stall (a stalled endpoint 0 needs an
- * ENDPOINT_RESET that the T2 refuses; each retry added T2 commands).
+ * ENDPOINT_RESET that the T2 refuses).  usbhid gives its control URBs no
+ * time limit (it unlinks one only when the next request comes 5 s
+ * later); the T2 may take long on a Touch Bar display request, so the
+ * request gets appletb_ctrl_timeout seconds instead of the host
+ * controller's 5 s default, after which applebce cancels it.
  */
+int appletb_ctrl_timeout = 30;
+
 static int
 appletb_xfer_out(appletb_t *atb, uchar_t bmRequestType, uint16_t wValue,
     int ifno, const uint8_t *data, uint16_t len)
 {
-	usb_ctrl_setup_t setup;
+	usb_ctrl_req_t *req;
 	usb_cr_t cr;
-	usb_cb_flags_t cbf;
-	mblk_t *mp;
 	int rv;
 
-	if ((mp = allocb(len, BPRI_HI)) == NULL)
+	if ((req = usb_alloc_ctrl_req(atb->atb_dip, len, USB_FLAGS_SLEEP)) ==
+	    NULL)
 		return (ENOMEM);
-	bcopy(data, mp->b_wptr, len);
-	mp->b_wptr += len;
-	bzero(&setup, sizeof (setup));
-	setup.bmRequestType = bmRequestType;
-	setup.bRequest = HID_REQ_SET_REPORT;
-	setup.wValue = wValue;
-	setup.wIndex = (uint16_t)ifno;
-	setup.wLength = len;
-	rv = usb_pipe_ctrl_xfer_wait(atb->atb_dev_data->dev_default_ph,
-	    &setup, &mp, &cr, &cbf, 0);
-	if (mp != NULL)
-		freemsg(mp);
+	bcopy(data, req->ctrl_data->b_wptr, len);
+	req->ctrl_data->b_wptr += len;
+	req->ctrl_bmRequestType = bmRequestType;
+	req->ctrl_bRequest = HID_REQ_SET_REPORT;
+	req->ctrl_wValue = wValue;
+	req->ctrl_wIndex = (uint16_t)ifno;
+	req->ctrl_wLength = len;
+	req->ctrl_timeout = appletb_ctrl_timeout;
+	req->ctrl_attributes = USB_ATTRS_AUTOCLEARING;
+	rv = usb_pipe_ctrl_xfer(atb->atb_dev_data->dev_default_ph, req,
+	    USB_FLAGS_SLEEP);
+	cr = req->ctrl_completion_reason;
+	usb_free_ctrl_req(req);
 	if (rv == USB_SUCCESS)
 		return (0);
 	dev_err(atb->atb_dip, CE_CONT, "?SET_REPORT 0x%x to interface %d: "
@@ -916,6 +922,14 @@ appletb_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
 
 	mutex_init(&atb->atb_lock, NULL, MUTEX_DRIVER,
 	    atb->atb_dev_data->dev_iblock_cookie);
+	/*
+	 * Never auto-detached (as usbhid keeps Linux's Touch Bar devices
+	 * open): a detach stops and closes the backlight device's interrupt
+	 * pipe and the next attach sends the display again, each costing T2
+	 * commands, at any time the module reaper runs.
+	 */
+	(void) ddi_prop_update_int(DDI_DEV_T_NONE, dip, "ddi-no-autodetach",
+	    1);
 	atb->atb_own_if = atb->atb_dev_data->dev_curr_if;
 	atb->atb_t2 = atb->atb_dev_data->dev_descr != NULL &&
 	    atb->atb_dev_data->dev_descr->idVendor == APPLETB_VID &&

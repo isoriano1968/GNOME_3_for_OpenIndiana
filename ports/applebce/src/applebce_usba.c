@@ -871,6 +871,17 @@ fail:
 	return (NULL);
 }
 
+/*
+ * Wait for everything queued: recovery tasks first (they post events),
+ * then the event task queue.
+ */
+static void
+vhu_tq_drain(bce_vhci_t *vh)
+{
+	ddi_taskq_wait(vh->vh_rtq);
+	ddi_taskq_wait(vh->vh_tq);
+}
+
 /* The queues and memory of an endpoint the T2 no longer uses */
 static void
 vhu_ep_free(vhu_t *vu, vhu_ep_t *ep)
@@ -886,7 +897,7 @@ vhu_ep_free(vhu_t *vu, vhu_ep_t *ep)
 	ep->ve_sq_in = ep->ve_sq_out = NULL;
 	ep->ve_cq = NULL;
 	/* events still queued for this endpoint run before it goes */
-	ddi_taskq_wait(vu->vu_vh->vh_tq);
+	vhu_tq_drain(vu->vu_vh);
 	bce_dma_free(&ep->ve_setup);
 	bce_dma_free(&ep->ve_buf);
 	mutex_destroy(&ep->ve_lock);
@@ -896,6 +907,7 @@ vhu_ep_free(vhu_t *vu, vhu_ep_t *ep)
 /*
  * Transfers
  */
+static void vhu_reset_post(vhu_ep_t *);
 static void vhu_xfer_start(vhu_ep_t *);
 
 static mblk_t *
@@ -1043,14 +1055,14 @@ vhu_finish(vhu_ep_t *ep, usb_cr_t cr, size_t got)
 	/*
 	 * A protocol stall of endpoint 0 ends with the next setup packet
 	 * (the 16,1's T2 refuses ENDPOINT_RESET for it: status 2, seen on
-	 * the internal keyboard's LED SET_REPORT); only a transfer that
-	 * got no answer resets the endpoint.
+	 * the internal keyboard's LED SET_REPORT).  A timeout is a cancel,
+	 * as the reference's (pause, flush, active: vhu_abort_cur()), with
+	 * no ENDPOINT_RESET after it; only a failed completion resets.
 	 */
-	if (ep->ve_type == USB_EP_ATTR_CONTROL && (cr == USB_CR_TIMEOUT ||
-	    cr == USB_CR_DEV_NOT_RESP) && !ep->ve_reset) {
+	if (ep->ve_type == USB_EP_ATTR_CONTROL && cr == USB_CR_DEV_NOT_RESP &&
+	    !ep->ve_reset) {
 		ep->ve_reset = B_TRUE;
-		vh_ev_post(ep->ve_dev->vd_vhu->vu_vh, VQ_XFER, NULL,
-		    &ep->ve_h_rst);
+		vhu_reset_post(ep);
 	}
 
 	if (req != NULL && ep->ve_poll != NULL &&
@@ -1311,6 +1323,39 @@ vhu_ep_halt(vhu_ep_t *ep)
 	}
 }
 
+/* vh_rtq: an abort's halt; its end goes back to the event task queue */
+static void
+vhu_halt_task(void *arg)
+{
+	vhu_ep_t *ep = arg;
+	bce_vhci_t *vh = ep->ve_dev->vd_vhu->vu_vh;
+
+	vhu_ep_halt(ep);
+	mutex_enter(&ep->ve_lock);
+	ep->ve_halting = B_FALSE;
+	vh_ev_post(vh, VQ_XFER, NULL, &ep->ve_h_abt);
+	mutex_exit(&ep->ve_lock);
+}
+
+static void vhu_ep_reset_task(vhu_ep_t *);
+
+static void
+vhu_reset_task(void *arg)
+{
+	vhu_ep_reset_task(arg);
+}
+
+/* the endpoint reset runs on vh_rtq (event queue if that fails) */
+static void
+vhu_reset_post(vhu_ep_t *ep)
+{
+	bce_vhci_t *vh = ep->ve_dev->vd_vhu->vu_vh;
+
+	if (ddi_taskq_dispatch(vh->vh_rtq, vhu_reset_task, ep,
+	    DDI_NOSLEEP) != DDI_SUCCESS)
+		vh_ev_post(vh, VQ_XFER, NULL, &ep->ve_h_rst);
+}
+
 /*
  * Stop the request in flight with cr.  Nothing posted to the T2: it ends
  * here.  Otherwise the endpoint is halted and the aborted completion ends
@@ -1333,10 +1378,14 @@ vhu_abort_cur(vhu_ep_t *ep, usb_cr_t cr, boolean_t wait)
 	ep->ve_aborting = B_TRUE;
 	ep->ve_abort_cr = cr;
 	ep->ve_halting = B_TRUE;
+	/* from the event task queue: the halt's commands go to vh_rtq */
+	if (!wait && ddi_taskq_dispatch(vh->vh_rtq, vhu_halt_task, ep,
+	    DDI_NOSLEEP) == DDI_SUCCESS)
+		return;
 	mutex_exit(&ep->ve_lock);
 	vhu_ep_halt(ep);
 	if (wait)
-		ddi_taskq_wait(vh->vh_tq);
+		vhu_tq_drain(vh);
 	mutex_enter(&ep->ve_lock);
 	ep->ve_halting = B_FALSE;
 	if (wait && ep->ve_cur != NULL && ep->ve_aborting)
@@ -1669,7 +1718,7 @@ vhu_ep_request_state(bce_vhci_t *vh, const bce_vmsg_t *m)
 		mutex_enter(&ep->ve_lock);
 		if (!ep->ve_reset) {
 			ep->ve_reset = B_TRUE;
-			vh_ev_post(vh, VQ_XFER, NULL, &ep->ve_h_rst);
+			vhu_reset_post(ep);
 		}
 		vhu_abort_cur(ep, USB_CR_STALL, B_FALSE);
 		mutex_exit(&ep->ve_lock);
@@ -2009,7 +2058,7 @@ vhu_device_fini(usba_device_t *ud, void *priv)
 		vu->vu_dev_port[vd->vd_port] = NULL;
 	mutex_exit(&vu->vu_lock);
 	/* nothing queued may point at the device any more */
-	ddi_taskq_wait(vu->vu_vh->vh_tq);
+	vhu_tq_drain(vu->vu_vh);
 	(void) vh_cmd(vu->vu_vh, BCE_VCMD_DEVICE_DESTROY, vd->vd_id, 0, NULL);
 	dev_err(VHU_DIP(vu), CE_CONT, "?port %u: device %u removed\n",
 	    vd->vd_port, vd->vd_id);
@@ -2478,7 +2527,7 @@ vhu_detach(bce_vhci_t *vh)
 	mutex_exit(&vu->vu_lock);
 	if (tid != 0)
 		(void) untimeout(tid);
-	ddi_taskq_wait(vh->vh_tq);
+	vhu_tq_drain(vh);
 	usba_hcdi_unregister(dip);
 	usba_free_hcdi_ops(vu->vu_ops);
 	vh->vh_usba = NULL;
