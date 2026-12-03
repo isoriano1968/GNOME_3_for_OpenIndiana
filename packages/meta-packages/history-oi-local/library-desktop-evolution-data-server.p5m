@@ -1,0 +1,23 @@
+#
+# This file and its contents are supplied under the terms of the
+# Common Development and Distribution License ("CDDL"), version 1.0.
+# You may only use this file in accordance with the terms of version
+# 1.0 of the CDDL.
+#
+# A full copy of the text of the CDDL should have accompanied this
+# source.  A copy of the CDDL is also available via the Internet at
+# http://www.illumos.org/license/CDDL.
+#
+# Copyright 2026 isoriano1968
+#
+# oi-local's library/desktop/evolution-data-server 3.50.3 (rev 0-2) is
+# now library/gnome/evolution-data-server, the name of the oi-userland PR
+# (built from the PR branches, republished to oi-local by
+# packages/meta-packages/gnome45-oi-local).  Renamed onto it, in the style
+# of oi-userland's components/meta-packages/history; hipster's own
+# library/desktop/evolution-data-server (3.24) stays locked out by
+# userland-incorporation-apple, which locks this version.
+set name=pkg.fmri value=pkg:/library/desktop/evolution-data-server@3.50.3,5.11-2026.0.0.3
+set name=pkg.renamed value=true
+set name=variant.arch value=i386 value=sparc
+depend fmri=library/gnome/evolution-data-server@3.50.3-2026.0.0.0 type=require

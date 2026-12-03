@@ -11,11 +11,13 @@
 # Copyright 2026 isoriano1968
 #
 # oi-local's library/audio/gstreamer/plugin/gtk4 (gst-plugins-rs 0.15.4,
-# rev 0-1) is now library/audio/gstreamer/plugin/rs, the name of the
-# oi-userland PR (next to plugin/base and plugin/good).  Renamed onto it, in
-# the style of oi-userland's components/meta-packages/history, so packages
-# that require plugin/gtk4 keep working.
+# rev 0-1) is now library/audio/gstreamer/plugin/rs, the name hipster
+# ships it under since 2026-12-02 (gst-plugins-rs 0.15.4, with
+# libgstgtk4.so: the two cannot be installed together).  Renamed onto
+# hipster's package, in the style of oi-userland's
+# components/meta-packages/history, so packages that require plugin/gtk4
+# keep working.
 set name=pkg.fmri value=pkg:/library/audio/gstreamer/plugin/gtk4@0.15.4,5.11-2026.0.0.2
 set name=pkg.renamed value=true
 set name=variant.arch value=i386 value=sparc
-depend fmri=library/audio/gstreamer/plugin/rs@0.15.4-2026.0.0.2 type=require
+depend fmri=library/audio/gstreamer/plugin/rs@0.15.4-2026.0.0.0 type=require

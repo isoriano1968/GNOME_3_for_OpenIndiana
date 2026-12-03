@@ -1,0 +1,5 @@
+history-oi-local: rename/obsolete manifests for oi-local packages that
+hipster has superseded (as oi-userland's components/meta-packages/history).
+Publish each with the publish gate, e.g. on the OI VM:
+  ~/src/oi-userland/tools/oi-manifest-gate ~/oi-local-repo M.p5m /var/empty
+  pkgsend -s ~/oi-local-repo publish --fmri-in-manifest M.p5m

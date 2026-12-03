@@ -1,0 +1,23 @@
+#
+# This file and its contents are supplied under the terms of the
+# Common Development and Distribution License ("CDDL"), version 1.0.
+# You may only use this file in accordance with the terms of version
+# 1.0 of the CDDL.
+#
+# A full copy of the text of the CDDL should have accompanied this
+# source.  A copy of the CDDL is also available via the Internet at
+# http://www.illumos.org/license/CDDL.
+#
+# Copyright 2026 isoriano1968
+#
+# oi-local's library/desktop/geocode-glib-2 (the libsoup 3 API, 3.26.4 rev
+# 0-1) is superseded by hipster: library/desktop/geocode-glib 3.26.4 rev 1
+# (2026-11-28) delivers all 17 of its files (libgeocode-glib-2.so.0,
+# GeocodeGlib-2.0 typelib/gir, headers, .pc).  Renamed onto it, in the
+# style of oi-userland's components/meta-packages/history, so packages that
+# require geocode-glib-2 (libgweather 4) keep working and the files come
+# from hipster's package.
+set name=pkg.fmri value=pkg:/library/desktop/geocode-glib-2@3.26.4,5.11-2026.0.0.2
+set name=pkg.renamed value=true
+set name=variant.arch value=i386 value=sparc
+depend fmri=library/desktop/geocode-glib@3.26.4-2026.0.0.1 type=require

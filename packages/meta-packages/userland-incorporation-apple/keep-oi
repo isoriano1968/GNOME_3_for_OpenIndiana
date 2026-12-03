@@ -1,0 +1,3 @@
+# Packages oi-local still carries whose userland-incorporation lock stays
+# OpenIndiana's: hipster 35693 ships the same or a newer version.
+image/viewer/eog

@@ -1,0 +1,21 @@
+#
+# This file and its contents are supplied under the terms of the
+# Common Development and Distribution License ("CDDL"), version 1.0.
+# You may only use this file in accordance with the terms of version
+# 1.0 of the CDDL.
+#
+# A full copy of the text of the CDDL should have accompanied this
+# source.  A copy of the CDDL is also available via the Internet at
+# http://www.illumos.org/license/CDDL.
+#
+# Copyright 2026 isoriano1968
+#
+# oi-local's library/desktop/libspelling 0.4.11 (rev 0) is hipster's
+# library/gnome/libspelling 0.4.11 (2026-12-02, same files: the two cannot
+# be installed together).  Renamed onto it, in the style of oi-userland's
+# components/meta-packages/history, so pkg update replaces ours and
+# packages that require the old name keep working.
+set name=pkg.fmri value=pkg:/library/desktop/libspelling@0.4.11,5.11-2026.0.0.1
+set name=pkg.renamed value=true
+set name=variant.arch value=i386 value=sparc
+depend fmri=library/gnome/libspelling@0.4.11-2026.0.0.0 type=require

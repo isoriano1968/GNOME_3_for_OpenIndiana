@@ -5,6 +5,8 @@
 # every package that both OI's incorporation locks and oi-local carries,
 # the lock moved to oi-local's newest version of it, or, with PINS (lines
 # "name version", # comments), to the version PINS names (an image's set).
+# KEEP_OI (environment): a file of package names whose OI lock stays as it
+# is although oi-local carries them (hipster's version is the same or newer).
 #
 # Copyright 2026 isoriano1968. CDDL-1.0.
 #
@@ -23,6 +25,12 @@ fi
 	for (i = 2; i <= NF; i++) if ($i ~ /^fmri=/) {
 		f = $i; sub(/^fmri=(pkg:\/)?/, "", f); sub(/@.*/, "", f); print f } }' "$MAN" |
     sort -u > /tmp/uia-inc.$$
+if [ -n "$KEEP_OI" ]; then
+	/usr/bin/nawk '!/^#/ && NF >= 1 { print $1 }' "$KEEP_OI" | sort > /tmp/uia-keep.$$
+	/usr/bin/join -v 1 /tmp/uia.$$ /tmp/uia-keep.$$ > /tmp/uia-k.$$
+	mv /tmp/uia-k.$$ /tmp/uia.$$
+	rm -f /tmp/uia-keep.$$
+fi
 /usr/bin/join /tmp/uia.$$ /tmp/uia-inc.$$ | while read n v; do
 	# n@<version> -> n@<oi-local version> (the build part ,5.11 dropped)
 	e=$(echo "$n" | sed 's#[.+/]#\\&#g')

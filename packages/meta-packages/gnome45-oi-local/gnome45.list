@@ -1,0 +1,32 @@
+# GNOME 45 stack of the open oi-userland PRs (gnome3c/* branches), as
+# built on oi-x7 on 2026-12-02 in the build BE (x7/gnome3 = oi/hipster +
+# the PR commits, publisher userland): name, version of the build, and the
+# branch revision it gets in oi-local (one above every oi-local
+# publication of that version; 0 where oi-local never had that version).
+# A fourth field "clean" takes the package from the rebuild with the
+# neutral build paths (SRC_REPO_CLEAN: x7/gnome3 + tools/
+# oi-userland-neutral-paths.patch, 2026-12-03): the first builds of these
+# carried the build directory in __FILE__ strings and failed the gate.
+system/library/polkit				128-2026.0.0.0			0
+system/library/accountsservice			26.27.3-2026.0.0.0		0
+service/image/colord				1.4.8-2026.0.0.0		0
+library/desktop/colord-gtk			0.3.1-2026.0.0.0		1
+library/desktop/libgweather			4.6.0-2026.0.0.0		0
+library/gnome/evolution-data-server		3.50.3-2026.0.0.0		0	clean
+library/gnome/tinysparql			3.12.0-2026.0.0.0		0
+library/libgtop					2.41.4-2026.0.0.0		0	clean
+image/library/libjxl				0.12.0-2026.0.0.0		0
+gnome/window-manager/mutter			45.7-2026.0.0.0			3
+gnome/gnome-settings-daemon			45.1-2026.0.0.0			2
+library/desktop/libgdm				45.0.1-2026.0.0.0		7
+system/display-manager/gdm			45.0.1-2026.0.0.0		7
+gnome/gnome-shell				45.9-2026.0.0.0			2
+gnome/gnome-shell/extensions			45.2-2026.0.0.0			1
+gnome/gnome-shell/extension/dash-to-dock	90-2026.0.0.0			1
+gnome/preferences/control-center		41.7-2026.0.0.0			1
+editor/gnome-text-editor			47.4-2026.0.0.0			1
+gnome/file-manager/nautilus			47.6-2026.0.0.0			1
+desktop/system-monitor/gnome-system-monitor	42.0-2026.0.0.0			1
+library/desktop/gnome-video-effects		0.6.0-2026.0.0.0		1
+gnome/gnome-session				45.0-2026.0.0.0			4
+gnome/gnome-session/sessions			45.0-2026.0.0.0			4
