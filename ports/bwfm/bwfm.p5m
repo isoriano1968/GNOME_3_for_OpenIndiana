@@ -1,0 +1,48 @@
+#
+# This file and its contents are supplied under the terms of the
+# Common Development and Distribution License ("CDDL"), version 1.0.
+# You may only use this file in accordance with the terms of version
+# 1.0 of the CDDL.
+#
+# A full copy of the text of the CDDL should have accompanied this
+# source.  A copy of the CDDL is also available via the Internet at
+# http://www.illumos.org/license/CDDL.
+#
+
+#
+# Copyright 2026 isoriano1968
+#
+
+# driver/network/bwfm: Broadcom FullMAC PCIe Wi-Fi.  Built against osnet
+# $(OSNET_VERSION) (illumos-gate $(GATE_SHORT)); the incorporate dependency
+# holds pkg update to a newer osnet build until the module is rebuilt.
+# Stage 1 is a probe: not published, loaded by hand for its test.
+
+set name=pkg.fmri value=pkg:/driver/network/bwfm@$(PKG_VERSION)
+set name=pkg.summary value="Broadcom FullMAC PCIe Wi-Fi driver"
+set name=pkg.description \
+    value="Driver for Broadcom FullMAC Wi-Fi chips on PCIe (msgbuf protocol), first the BCM4364 of the T2 Macs (MacBook Pro 16,1), with Apple's firmware selection; the firmware itself is extracted from the Mac's macOS (OpenIndiana project)"
+set name=info.classification value=org.opensolaris.category.2008:Drivers/Networking
+set name=illumos-gate.info.git-rev value=$(GATE_COMMIT)
+set name=variant.arch value=i386
+set name=variant.opensolaris.zone value=global value=nonglobal
+
+dir path=kernel group=sys mode=0755 owner=root variant.opensolaris.zone=global
+dir path=kernel/drv group=sys mode=0755 owner=root variant.opensolaris.zone=global
+dir path=kernel/drv/amd64 group=sys mode=0755 owner=root \
+    variant.opensolaris.zone=global
+dir path=kernel/firmware group=sys mode=0755 owner=root \
+    variant.opensolaris.zone=global
+dir path=kernel/firmware/bwfm group=sys mode=0755 owner=root \
+    variant.opensolaris.zone=global
+file bwfm path=kernel/drv/amd64/bwfm group=sys mode=0755 owner=root \
+    reboot-needed=true variant.opensolaris.zone=global
+# BCM4364 (Apple subsystem 106b:07bf on the MacBook Pro 16,1); further
+# chips as they are tested
+driver name=bwfm alias=pciex14e4,4464 variant.opensolaris.zone=global
+
+license bwfm.license license="$(COMPONENT_LICENSE)"
+
+depend type=require fmri=system/kernel
+depend type=incorporate \
+    fmri=consolidation/osnet/osnet-incorporation@$(OSNET_VERSION)

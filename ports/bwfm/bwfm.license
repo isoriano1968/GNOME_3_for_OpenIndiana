@@ -1,0 +1,21 @@
+bwfm: src/bwfm_illumos.c, src/bwfm_illumos.h, files/bwfm_otp_test.c,
+CDDL 1.0.
+
+  Copyright 2026 isoriano1968
+
+  The contents of these files are subject to the terms of the Common
+  Development and Distribution License, Version 1.0 only (the "License").
+  You may not use these files except in compliance with the License.
+  A copy of the License is available at http://www.illumos.org/license/CDDL
+  and at https://opensource.org/licenses/CDDL-1.0.
+
+The register offsets of the Broadcom PCIe dongle interface and the Apple
+firmware selection (OTP system vendor tuple, ACPI module-instance and
+RWCV, the order of the firmware names) follow what OpenBSD's bwfm(4) and
+Linux's brcmfmac document; both are under the ISC licence.  No code is
+taken from them in stage 1.  Stage 2 adds OpenBSD's bwfm sources with
+their ISC notices, and this file then carries the ISC text as well.
+
+The Broadcom firmware, NVRAM, CLM and TX cap files are Apple's and are
+not part of this package: the user extracts them from the Mac's own
+macOS installation (see notes/mbp16-bcm4364-wifi.md).
