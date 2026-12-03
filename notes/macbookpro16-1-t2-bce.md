@@ -706,3 +706,35 @@ clean.
   endpoint (Linux 4); NV12 720p30 is 41 MB/s = ~2500 requests of 16 KB
   per second. If the frame rate is low, the next step is several IN
   requests in flight in applebce (as the reference, 4 for bulk).
+
+## 2026-12-04 night: the T2 death at the greeter = appleaudio blocking at DDI_IPL_8 (appleaudio 23512.4)
+
+One-time boot of openindiana-mbp16-23512-4 (osnet-apple .6, applebce .7,
+appletb .5, appleaudio .3) at 23:49: 13 s after login screen start,
+`device 4 endpoint 0x0: timeout in state 2`, `VHCI command 0x42: no reply`,
+`the T2's USB host does not answer`; the watcher's stacks show
+appleaudio `aa_send <- aa_cmd_simple <- aa_eng_start <-
+auimpl_output_callback <- periodic_execute <- ddi_periodic_softintr <-
+av_dispatch_softvect` (the greeter's first sound), and a pulseaudio
+thread waiting for the engine lock.  The 22:21 boot (appletb NOT loaded)
+shows the identical sequence, so appletb was not the cause.
+
+Cause: the audio framework calls the engine's start from its periodic
+callback, a soft interrupt at `audio_priority` = DDI_IPL_8, with the
+engine lock held (audio_output.c: `if (e->e_need_start) ENG_START(e)`), and
+stop with the engine lock held.  appleaudio waited there for START_IO's
+reply (up to seconds) and in `delay()` for the restart gap.  An interrupt
+thread that blocks keeps the CPU's base SPL at its level, so on that CPU
+neither the BCE MSI that carries the reply nor applebce's timestamp tick
+(soft level 1, "the T2 counts on these writes") runs: no reply, the
+T2's clock stalls, its USB host stops ("late timestamp ticks: 0" is
+printed while the tick itself is held back).  Intermittent: only when the
+periodic fires on the CPU the BCE interrupt / tick use.  Linux registers
+aaudio's PCM `nonatomic`, so its trigger runs in process context.
+
+Fix (appleaudio 23512.4, commit 84dc7fa): start/stop only record
+`ap_want` and dispatch `aa_io_task` to the single-threaded work task
+queue, which sends STOP_IO/START_IO in order (restart gap, mic-only-with-
+speaker rule kept; the position stays frozen until START_IO is answered).
+Teardown waits for the task queue first.  Also in the default BE
+23512-3 (appleaudio .3): the same boot-time hazard.
