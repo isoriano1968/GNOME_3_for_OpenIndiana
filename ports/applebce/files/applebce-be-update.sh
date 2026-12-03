@@ -159,14 +159,19 @@ if [ -f "$tp/appletb" ]; then
 	cp "$tp/appletb-idle.desktop" "$mnt/etc/xdg/autostart/"
 	cp "$tp/appletb.exec_attr" "$mnt/etc/security/exec_attr.d/appletb"
 	if grep -q '^appletb ' "$mnt/etc/name_to_major"; then
-		update_drv -b "$mnt" -a -i '"usbif5ac,8302.config1.0"' appletb
-		update_drv -b "$mnt" -a -i '"usbif5ac,8102.config1.0"' appletb
+		for a in 8302.config1.0 8102.config1.0 340.config1.1; do
+			grep -q "^appletb \"usbif5ac,$a\"" \
+			    "$mnt/etc/driver_aliases" ||
+			    update_drv -b "$mnt" -a -i "\"usbif5ac,$a\"" appletb
+		done
 		update_drv -b "$mnt" -a -m 'ctl 0666 root sys' appletb
 	else
 		add_drv -b "$mnt" -n -m 'ctl 0666 root sys' -i \
-		    '"usbif5ac,8302.config1.0" "usbif5ac,8102.config1.0"' \
+		    '"usbif5ac,8302.config1.0" "usbif5ac,8102.config1.0" "usbif5ac,340.config1.1"' \
 		    appletb
 	fi
+	# a test BE runs appletb even if the base excluded it
+	rm -f "$mnt/etc/system.d/appletb-off"
 	[ -f "$tp/mac-input" ] && cp "$tp/mac-input" "$mnt/usr/bin/mac-input" &&
 	    chmod 555 "$mnt/usr/bin/mac-input"
 fi

@@ -413,3 +413,38 @@ the internal keyboard.
     first failure at 01:40).
   Recovery of a wedged VHCI without a reboot: none known; the reference
   drivers have no reset path but the T2 itself (which takes the SSD).
+- 2026-12-03 afternoon: all four T2 failures (01:40, 08:20, 12:40 Mac
+  reset by the T2 watchdog, 12:50 Touch Bar keys in media mode) with
+  appletb loaded; 6+ h without it. bce_ts_late 0. Review against Linux
+  hid-appletb-kbd/-bl + usbhid:
+  - Linux keeps both HID devices open, so usbhid polls their interrupt
+    IN endpoints all the time; appletb polled 8302 but never 8102 (the
+    backlight device): with the bar active, reports the T2 may queue
+    there were never read. appletb now polls 8102's interrupt IN too
+    (data dropped, first reports logged).
+  - usbhid sends OUTPUT reports on the interface's interrupt OUT
+    endpoint when there is one (feature reports by SET_REPORT); appletb
+    used SET_REPORT for the mode (an output report). Now the same rule
+    (the log says which path each interface uses).
+  - Interrupt IN sizes: appletb asks wMaxPacketSize on 8302 (as hid);
+    the 1024-byte transfers are appletp's on 0340 ep 0x83 only, which ran
+    the 6 h without failure.
+  - Requests: mode and display at attach, then only on a settings change
+    (the idle agent: on change only; appletbctl apply once at boot), now
+    also on Fn press/release.
+  - The 8102 display request equals Linux's (feature 0xff12:0x21 + aux
+    0x20 = 1, on 1/dim 3/off 4).
+  Caps Lock LED: hid/usbkbm sends the boot-protocol LED byte alone
+  (21 09 0201 wIndex 1, 1 byte), the T2 keyboard runs report protocol
+  with report ids and stalls it. appletb now also binds the internal
+  keyboard interface (usbif5ac,340.config1.1) as its keyboard: LED output
+  report {id, bits} from the descriptor (interrupt OUT if any), Fn
+  (byte after the six keys) switches the Touch Bar between F-keys and
+  media keys while held (appletb_fntoggle), Fn+Backspace/Return/arrows =
+  Delete/Insert/Home/End/PgUp/PgDn (appletb_fn_layer). appletb 1e785a9e.
+  Speaker loudness: the framework soft volume made PulseAudio's
+  module-oss attenuate twice (its cubic volume mapped onto the soft
+  mixer's own curve); appleaudio b1452684 has no soft volume by default
+  (appleaudio_softvol), so PulseAudio uses its software volume as on
+  Linux; samples are full scale (S24 to float /2^23, L/R over the 6
+  speaker channels). Linux aaudio sets no T2-side gain property.

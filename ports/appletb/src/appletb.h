@@ -49,6 +49,12 @@ typedef struct appletb_kbd {
 	uint8_t			ak_last_raw[APPLETB_KBD_NKEYS];
 	uint8_t			ak_last_emit[APPLETB_KBD_NKEYS];
 	uint_t			ak_nlog;
+	boolean_t		ak_internal;	/* the Mac's keyboard (0340) */
+	boolean_t		ak_fn;		/* Fn held (internal) */
+	uint8_t			ak_led_rid;	/* LED output report */
+	int			ak_led_pos;	/* its Num Lock bit, -1 none */
+	uint_t			ak_led_bits;
+	volatile int		ak_leds;	/* to send (task) */
 } appletb_kbd_t;
 
 typedef struct appletb_field {
@@ -81,6 +87,7 @@ typedef struct appletb {
 	appletb_field_t		atb_disp;
 	appletb_report_t	atb_disp_rep;
 	appletb_kbd_t		atb_kbd;
+	usb_pipe_handle_t	atb_out_ph;	/* own interrupt OUT, if any */
 } appletb_t;
 
 
@@ -90,6 +97,11 @@ extern int appletb_bright;
 
 /* appletb.c */
 extern void appletb_apply_all(void);
+extern void appletb_apply_async(void);
+extern int appletb_effective_mode(void);
+extern volatile boolean_t appletb_fn_held;
+extern int appletb_send_report(appletb_t *, int, uint8_t, uint8_t,
+    const uint8_t *, uint16_t);
 extern appletb_t *appletb_from_minor(minor_t);
 extern int appletb_ctl_get(appletb_settings_t *);
 extern int appletb_ctl_set(const appletb_settings_t *);
@@ -97,6 +109,9 @@ extern int appletb_ctl_set(const appletb_settings_t *);
 /* appletb_kbd.c */
 extern struct streamtab appletb_str_info;
 extern int appletb_kbd_setup(appletb_t *);
+extern int appletb_kbd_setup_internal(appletb_t *);
+extern int appletb_drain_start(appletb_t *);
+extern void appletb_drain_stop(appletb_t *);
 extern void appletb_kbd_fini(appletb_t *);
 extern int appletb_kbd_busy(appletb_t *);
 extern void appletb_kbd_modinit(void);

@@ -475,10 +475,52 @@ appletb_setbits(uint8_t *buf, uint_t pos, uint_t size, uint32_t v)
 	}
 }
 
+/* interrupt OUT: the request is done once queued; free it when it ends */
+static void
+appletb_out_done(usb_pipe_handle_t ph, usb_intr_req_t *req)
+{
+	usb_free_intr_req(req);
+}
+
+/*
+ * An output report as usbhid (Linux) sends it: on the interface's
+ * interrupt OUT endpoint when it has one, else a class SET_REPORT on
+ * the default pipe.  Feature reports always go on the default pipe.
+ */
+int
+appletb_send_report(appletb_t *atb, int ifno, uint8_t rtype, uint8_t rid,
+    const uint8_t *buf, uint16_t len)
+{
+	usb_intr_req_t *req;
+
+	if (rtype == REPORT_OUTPUT && ifno == atb->atb_own_if &&
+	    atb->atb_out_ph != NULL) {
+		if ((req = usb_alloc_intr_req(atb->atb_dip, len,
+		    USB_FLAGS_SLEEP)) == NULL)
+			return (ENOMEM);
+		bcopy(buf, req->intr_data->b_wptr, len);
+		req->intr_data->b_wptr += len;
+		req->intr_len = len;
+		req->intr_attributes = USB_ATTRS_AUTOCLEARING;
+		req->intr_timeout = 2;
+		req->intr_cb = appletb_out_done;
+		req->intr_exc_cb = appletb_out_done;
+		if (usb_pipe_intr_xfer(atb->atb_out_ph, req, USB_FLAGS_SLEEP) !=
+		    USB_SUCCESS) {
+			usb_free_intr_req(req);
+			return (EIO);
+		}
+		return (0);
+	}
+	return (appletb_xfer_out(atb, USB_DEV_REQ_HOST_TO_DEV |
+	    USB_DEV_REQ_TYPE_CLASS | USB_DEV_REQ_RCPT_IF,
+	    (rtype << 8) | rid, ifno, buf, len));
+}
+
 /*
  * A report with one value set (and the T2 display's auxiliary field set
- * to 1), as a class SET_REPORT to the interface; the layout comes from
- * the descriptor.  B_FALSE when the layout is unknown.
+ * to 1); the layout comes from the descriptor.  ENOTSUP when the layout
+ * is unknown.
  */
 static int
 appletb_send_field(appletb_t *atb, int ifno, const appletb_report_t *ar,
@@ -495,9 +537,30 @@ appletb_send_field(appletb_t *atb, int ifno, const appletb_report_t *ar,
 	if (ar->ar_aux >= 0)
 		appletb_setbits(buf + hdr, ar->ar_aux, ar->ar_auxsize, 1);
 	appletb_setbits(buf + hdr, ar->ar_pos, ar->ar_size, v);
-	return (appletb_xfer_out(atb, USB_DEV_REQ_HOST_TO_DEV |
-	    USB_DEV_REQ_TYPE_CLASS | USB_DEV_REQ_RCPT_IF,
-	    (ar->ar_type << 8) | ar->ar_rid, ifno, buf, hdr + n));
+	return (appletb_send_report(atb, ifno, ar->ar_type, ar->ar_rid, buf,
+	    hdr + n));
+}
+
+/*
+ * The mode in force: the setting, or while Fn is held on the internal
+ * keyboard the other of function keys and special keys (macOS, Linux
+ * hid-appletb-kbd fntoggle).
+ */
+volatile boolean_t appletb_fn_held;
+int appletb_fntoggle = 1;
+
+int
+appletb_effective_mode(void)
+{
+	int m = appletb_mode;
+
+	if (appletb_fn_held && appletb_fntoggle) {
+		if (m == APPLETB_MODE_FN)
+			m = APPLETB_MODE_SPCL;
+		else if (m == APPLETB_MODE_SPCL)
+			m = APPLETB_MODE_FN;
+	}
+	return (m);
 }
 
 /* Set the display and the mode, as the settings say. */
@@ -505,7 +568,7 @@ static void
 appletb_apply(appletb_t *atb)
 {
 	uint8_t disp[APPLETB_DISP_REPORT_LEN];
-	uint8_t mode = (uint8_t)appletb_mode;
+	uint8_t mode = (uint8_t)appletb_effective_mode();
 	uint8_t state;
 	int ret;
 
@@ -590,6 +653,47 @@ appletb_apply_task(void *arg)
 }
 
 /*
+ * The T2 Mac's internal keyboard (05ac:0340, its boot keyboard
+ * interface): appletb is its keyboard, as for the Touch Bar keys, for the
+ * Fn key (which switches the Touch Bar while held) and the Caps Lock LED.
+ * Its reports carry a report id, so the LED report needs it too (usbkbm
+ * sends the boot-protocol single byte, which the T2 stalls).
+ */
+#define	USAGE_LED_NUM		0x00080001
+
+int
+appletb_kbd_setup_internal(appletb_t *atb)
+{
+	appletb_kbd_t *kb = &atb->atb_kbd;
+	appletb_field_t kf, lf;
+	uint_t sz;
+	mblk_t *mp;
+
+	kb->ak_internal = B_TRUE;
+	kb->ak_led_pos = -1;
+	if (appletb_get_rdesc(atb, atb->atb_own_if, &mp) == 0) {
+		if (appletb_find_usage(mp->b_rptr, MBLKL(mp),
+		    USAGE_GD_KEYBOARD, USAGE_KBD_LCTRL, &kf) &&
+		    kf.af_type == REPORT_INPUT)
+			kb->ak_rid = kf.af_rid;
+		if (appletb_find_usage(mp->b_rptr, MBLKL(mp),
+		    USAGE_GD_KEYBOARD, USAGE_LED_NUM, &lf) &&
+		    lf.af_type == REPORT_OUTPUT) {
+			kb->ak_led_rid = lf.af_rid;
+			kb->ak_led_bits = appletb_report_layout(mp->b_rptr,
+			    MBLKL(mp), REPORT_OUTPUT, lf.af_rid, USAGE_LED_NUM,
+			    &kb->ak_led_pos, &sz);
+		}
+		freemsg(mp);
+	}
+	dev_err(atb->atb_dip, CE_CONT, "?internal keyboard on interface %d: "
+	    "key report %u, LED report %u (%u bits, Num Lock at %d)\n",
+	    atb->atb_own_if, kb->ak_rid, kb->ak_led_rid, kb->ak_led_bits,
+	    kb->ak_led_pos);
+	return (appletb_kbd_setup(atb));
+}
+
+/*
  * The settings (appletb_kbd.c's STREAMS code serves /dev/appletb/ctl)
  */
 appletb_t *
@@ -633,10 +737,18 @@ appletb_ctl_set(const appletb_settings_t *st)
 		appletb_mode = st->ats_mode;
 	if (st->ats_bright != -1)
 		appletb_bright = st->ats_bright;
-	/*
-	 * The USB requests may take a while: not in the STREAMS service
-	 * procedure that carries the ioctl.  One pending task does all.
-	 */
+	appletb_apply_async();
+	return (0);
+}
+
+/*
+ * Apply the settings from a task: the USB requests may take a while, and
+ * the callers are a STREAMS service procedure (ioctl) or a USB callback
+ * (Fn).  One pending task does all.
+ */
+void
+appletb_apply_async(void)
+{
 	mutex_enter(&appletb_glock);
 	if (!appletb_apply_queued) {
 		appletb_apply_queued = B_TRUE;
@@ -645,7 +757,6 @@ appletb_ctl_set(const appletb_settings_t *st)
 			appletb_apply_queued = B_FALSE;
 	}
 	mutex_exit(&appletb_glock);
-	return (0);
 }
 
 static int
@@ -698,6 +809,7 @@ appletb_disconnect(dev_info_t *dip)
 #define	APPLETB_PID_RECOVERY	0x1281
 #define	APPLETB_PID_T2_KBD	0x8302	/* T2: Touch Bar display + keys */
 #define	APPLETB_PID_T2_BL	0x8102	/* T2: Touch Bar backlight */
+#define	APPLETB_PID_T2_INTKBD	0x0340	/* T2: internal keyboard/trackpad */
 
 static boolean_t
 appletb_t1_recovery(usb_client_dev_data_t *dd)
@@ -778,8 +890,35 @@ appletb_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
 	    (atb->atb_dev_data->dev_descr->idProduct == APPLETB_PID_T2_KBD ||
 	    atb->atb_dev_data->dev_descr->idProduct == APPLETB_PID_T2_BL);
 
-	appletb_find_touchbar(atb);
-	if (atb->atb_tb_if < 0 && atb->atb_disp_if < 0) {
+	/* our interface's interrupt OUT endpoint, for output reports */
+	{
+		usb_ep_data_t *epo = usb_lookup_ep_data(dip, atb->atb_dev_data,
+		    atb->atb_own_if, 0, 0, USB_EP_ATTR_INTR, USB_EP_DIR_OUT);
+		usb_pipe_policy_t pol;
+
+		bzero(&pol, sizeof (pol));
+		pol.pp_max_async_reqs = 2;
+		if (epo != NULL && usb_pipe_open(dip, &epo->ep_descr, &pol,
+		    USB_FLAGS_SLEEP, &atb->atb_out_ph) != USB_SUCCESS)
+			atb->atb_out_ph = NULL;
+		dev_err(dip, CE_CONT, "?interface %d: output reports %s\n",
+		    atb->atb_own_if, atb->atb_out_ph != NULL ?
+		    "on the interrupt OUT endpoint" : "by SET_REPORT");
+	}
+
+	if (atb->atb_dev_data->dev_descr != NULL &&
+	    atb->atb_dev_data->dev_descr->idVendor == APPLETB_VID &&
+	    atb->atb_dev_data->dev_descr->idProduct == APPLETB_PID_T2_INTKBD) {
+		/* the Mac's own keyboard: Fn for the Touch Bar, Caps Lock LED */
+		if (appletb_kbd_setup_internal(atb) != 0)
+			dev_err(dip, CE_WARN, "!internal keyboard: no node");
+		atb->atb_tb_if = atb->atb_disp_if = -1;
+	} else {
+		appletb_find_touchbar(atb);
+	}
+	if (atb->atb_kbd.ak_internal) {
+		/* nothing of the Touch Bar here */
+	} else if (atb->atb_tb_if < 0 && atb->atb_disp_if < 0) {
 		dev_err(dip, CE_WARN, "no touch bar interface found");
 	} else {
 		if (!atb->atb_t2 && atb->atb_tb_if == atb->atb_own_if)
@@ -801,6 +940,10 @@ appletb_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
 	}
 	(void) ddi_create_minor_node(dip, "ctl", S_IFCHR,
 	    APPLETB_MINOR_CTL(instance), DDI_PSEUDO, 0);
+	/* the T2 backlight device: its interrupt IN read, as usbhid does */
+	if (atb->atb_t2 && atb->atb_dev_data->dev_descr->idProduct ==
+	    APPLETB_PID_T2_BL && appletb_drain_start(atb) != 0)
+		dev_err(dip, CE_CONT, "?backlight device: no interrupt IN\n");
 	/* the T2 Touch Bar's keys: this driver is their keyboard */
 	if (atb->atb_t2 && atb->atb_tb_if >= 0 &&
 	    atb->atb_tb_if == atb->atb_own_if &&
@@ -852,7 +995,14 @@ appletb_detach(dev_info_t *dip, ddi_detach_cmd_t cmd)
 	}
 	mutex_exit(&appletb_glock);
 	ddi_remove_minor_node(dip, NULL);
+	if (!atb->atb_kbd.ak_present)
+		appletb_drain_stop(atb);
 	appletb_kbd_fini(atb);
+	if (atb->atb_out_ph != NULL) {
+		usb_pipe_close(dip, atb->atb_out_ph, USB_FLAGS_SLEEP, NULL,
+		    NULL);
+		atb->atb_out_ph = NULL;
+	}
 	usb_unregister_hotplug_cbs(dip);
 	mutex_destroy(&atb->atb_lock);
 	usb_client_detach(dip, atb->atb_dev_data);

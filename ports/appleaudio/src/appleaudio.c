@@ -249,6 +249,7 @@ typedef struct aa {
 } aa_t;
 
 int appleaudio_debug = 0;
+int appleaudio_softvol = 0;	/* 1: a framework soft volume control */
 static void *aa_statep;
 
 static ddi_device_acc_attr_t aa_reg_attr = {
@@ -1458,7 +1459,15 @@ aa_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
 	if (aa->aa_mic != NULL && aa_add_engine(aa, &aa->aa_rec, B_FALSE) !=
 	    0)
 		goto fail;
-	audio_dev_add_soft_volume(aa->aa_adev);
+	/*
+	 * No volume control of our own by default: with the framework's
+	 * soft volume, PulseAudio's module-oss maps its (cubic) volume onto
+	 * that mixer, which attenuates again on its own curve: the speakers
+	 * were clearly quieter than on Linux at the same setting.  Without
+	 * it PulseAudio uses its own software volume, as on Linux.
+	 */
+	if (appleaudio_softvol)
+		audio_dev_add_soft_volume(aa->aa_adev);
 	if (audio_dev_register(aa->aa_adev) != DDI_SUCCESS) {
 		dev_err(dip, CE_WARN, "!audio_dev_register failed");
 		goto fail;

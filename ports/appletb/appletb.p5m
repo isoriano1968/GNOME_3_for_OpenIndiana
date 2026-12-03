@@ -41,6 +41,7 @@ file appletb path=kernel/drv/amd64/appletb group=sys mode=0755 owner=root \
 driver name=appletb perms="ctl 0666 root sys" perms="keyboard 0600 root sys" \
     alias=usbif5ac,8600.config1.$(ALS_IF) alias=usb5ac,1281 \
     alias=usbif5ac,8302.config1.0 alias=usbif5ac,8102.config1.0 \
+    alias=usbif5ac,340.config1.1 \
     variant.opensolaris.zone=global
 
 file appletb_link.so path=usr/lib/devfsadm/linkmod/appletb_link.so \
