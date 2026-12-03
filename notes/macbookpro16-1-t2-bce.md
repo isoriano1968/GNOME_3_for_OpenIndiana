@@ -548,3 +548,31 @@ Fixes in c1cd5a7e:
 
 Reproducer: files/t2-aud-restart-test.sh (audioplay, then paplay, with gaps
 of 1/0.5/0.2/0 s), run with t2-watch.sh, only after the reboot into the kit.
+
+## 2026-12-03 evening: BE openindiana-mbp16-23512-2 (packages only, not activated)
+
+Clone of openindiana-mbp16-23512 (osnet 23512 + userland-incorporation
+35693.2, oi-local sticky first), then pkg update + install:
+- osnet-apple 23512.3: driver/usb with patch 0017 (usbkbm LED report with its
+  report id, was ports/usbkbm-ledid as a hand-copied module), SUNWcs with
+  0016 (installboot -n in the BE: 2 ESPs, slice 2 = p3, nearest the pool).
+- applebce 23512.2 (= 11faf069 sources, + applebce.conf), appletp 23512.2
+  (= 0a039701 sources, appletpctl, + appletp.conf), appleaudio 23512.2
+  (= c1cd5a7e sources; .text/.data/.rodata identical, file hash differs by
+  include path only; + .conf, default.pa.d/appleaudio.pa), usbvc 23512.2
+  (0001-0013).  Built against 23395 headers, applebce/appletp/usbvc give
+  exactly the tested hashes 11faf069/0a039701/71c5676a.
+- drm/amdgpu 0.0.2.16, amdgpu-kms config, Mac Input .4, showtime .3 with
+  gstreamer plugin/bad (oi-local) + plugin/rs (hipster), ioquake3/iortcw
+  rev 1, adwaita-icon-theme rev 1 from oi-local (facet
+  version-lock.gnome/theme/adwaita-icon-theme=false: the incorporation
+  pins OI's 2026.0.0.0).
+- appletb stays 23512.2 (aliases 8302/8102 only) and excluded via
+  /etc/system.d/appletb-off: today's appletb sources also alias the
+  internal keyboard (340.config1.1), which an excluded appletb would take
+  away from hid.
+- Removed from the clone: hand-added appleaudio (rem_drv -b, module, conf),
+  hand applebce.conf, dnd cursor links, applebce-/appleaudio-debug.
+  Config: appletb-off, /etc/appletb/settings (mode=media), /etc/appletp/
+  settings (speed=8 palm=0 dwt=1), 90-keyboard-layout.conf; resolv.conf,
+  wifi-join, dconf, gdm (enabled) already equal.

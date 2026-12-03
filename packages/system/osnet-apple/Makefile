@@ -21,6 +21,15 @@
 # (notes/oi-apple-installer-eval.md, option a):
 #
 #   driver/usb                         0001 0002  hubd: root pool on USB
+#                                      0017       usbkbm: LED output report
+#                                                 with its report id (T2
+#                                                 Macs' Caps Lock LED)
+#                                      0018       hid: HIDIOCGRDESC, the
+#                                                 report descriptor for
+#                                                 userland (USB joysticks:
+#                                                 libusbhid, SDL, VICE)
+#   system/header/header-usb           0018       <sys/usb/clients/hid/hid.h>
+#                                                 with HIDIOCGRDESC
 #   system/kernel/platform             0003       console on the GPU that owns
 #                                                 the UEFI framebuffer (unix,
 #                                                 consconfig_dacf, gfx_private)
@@ -96,8 +105,12 @@ OSNET_VERSION=		0.5.11-2026.0.0.23512
 OSNET_BRANCH=		2026.0.0.23512
 # .1: first build on 23512 (patches 0001-0015); userland.info.git-rev set
 # (until 23464.4 and 23395.4 it was the unexpanded "$(OI_USERLAND_REV)");
-# .2: patch 0016 (installboot: ESP nearest the pool, dry run)
-APPLE_REV=		2
+# .2: patch 0016 (installboot: ESP nearest the pool, dry run);
+# .3: patch 0017 (usbkbm: LED report with its report id; was
+# ports/usbkbm-ledid as a hand-copied module);
+# .4: patch 0018 (hid: HIDIOCGRDESC report descriptor ioctl) and
+# system/header/header-usb, which delivers its header
+APPLE_REV=		4
 COMPONENT_ARCHIVE_HASH=	\
 	sha256:882534774f359f847769a4ed1eb5a49ddbf2c0ea0a09aa622dd0281dacdb774e
 OI_USERLAND_REV=	f0453fcac9c78997b37c7213123490ac423f58d4
@@ -158,7 +171,7 @@ OI_COMPONENT=		components/openindiana/illumos-gate
 
 PACKAGES=	driver/usb system/kernel/platform system/boot/loader SUNWcs \
 		system/extended-system-utilities driver/network/bge \
-		driver/storage/nvme
+		driver/storage/nvme system/header/header-usb
 
 ARCHIVE_DIR?=		$(HOME)/src/oi-userland/archives
 SRC_DIR=		$(BUILD_DIR)/$(COMPONENT_SRC)

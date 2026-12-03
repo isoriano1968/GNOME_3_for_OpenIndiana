@@ -39,7 +39,10 @@ ARCHIVE_DIR?=		$(HOME)/src/oi-userland/archives
 
 # 23395.1: first package; 23512.1: the same driver on 478432bc6f (hipster
 # osnet of 2026-12-01)
-PKG_VERSION=		$(OSNET_VERSION).1
+# 23512.2: disable while typing, /dev/appletp/ctl + appletpctl(8),
+# palm off until calibrated (appletp 0a039701), appletp.conf (never
+# auto-detached)
+PKG_VERSION=		$(OSNET_VERSION).2
 REPO?=			$(HOME)/oi-local-repo
 GATE?=			$(HOME)/src/oi-userland/tools/oi-manifest-gate
 
@@ -134,7 +137,7 @@ publish: all check
 	rm -rf $(PROTO)
 	mkdir -p $(PROTO)
 	cp $(BUILD_DIR)/appletp $(BUILD_DIR)/$(LINKMOD) $(BUILD_DIR)/appletpctl \
-	    files/appletp.exec_attr \
+	    $(COMPONENT_NAME).conf files/appletp.exec_attr \
 	    $(COMPONENT_LICENSE_FILE) files/60-appletp-trackpad.conf \
 	    files/appletp-xorg files/appletp-xorg.xml $(PROTO)/
 	/usr/sbin/svccfg validate files/appletp-xorg.xml

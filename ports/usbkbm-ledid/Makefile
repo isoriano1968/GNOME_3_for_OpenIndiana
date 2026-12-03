@@ -18,6 +18,8 @@
 # ports/usbvc-v4l2), linked as uts/intel/usbkbm/Makefile
 # (-N misc/usba -N misc/kbtrans -N misc/hidparser).  The module replaces
 # /kernel/strmod/amd64/usbkbm (package driver/usb).
+# Packaged as osnet-apple patch 0017 (driver/usb 23512.3); this port only
+# builds the module for a test kit.
 #
 #   gmake / gmake check / gmake clean  (GNU make, on OI)
 

@@ -1,0 +1,37 @@
+From: isoriano1968 <81116077+isoriano1968@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 14:00:00 +0100
+Subject: [PATCH] NNNNN usbkbm: the LED output report with its report id
+
+usbkbm sets the keyboard LEDs with SET_REPORT(output, id) and a single
+data byte.  For a keyboard whose reports carry an id (report protocol)
+the report data starts with the id (HID 1.11, 7.2.2): Linux usbhid and
+other hosts send { id, leds }.  The internal keyboard of the T2 Macs
+(05ac:0340) stalls the single byte (21 09 0201 0001, 1 byte, STALL), so
+its Caps Lock LED never lit.  With an id, send { id, leds }; without
+one, the single byte as before.
+
+--- a/usr/src/uts/common/io/usb/clients/usbkbm/usbkbm.c
++++ b/usr/src/uts/common/io/usb/clients/usbkbm/usbkbm.c
+@@ -1342,8 +1342,20 @@
+ 
+ 	LED_report->hid_req_version_no = HID_VERSION_V_0;
+ 	LED_report->hid_req_wValue = REPORT_TYPE_OUTPUT | led_id;
+-	LED_report->hid_req_wLength = sizeof (uchar_t);
+-	LED_report->hid_req_data[0] = led_state;
++	if (led_id != 0) {
++		/*
++		 * A keyboard with report ids: the report starts with its id
++		 * (HID 1.11, 7.2.2), as every host sends it.  The single LED
++		 * byte alone is the boot protocol's; the T2 Macs' internal
++		 * keyboard stalls it and its Caps Lock LED never lit.
++		 */
++		LED_report->hid_req_wLength = 2;
++		LED_report->hid_req_data[0] = led_id;
++		LED_report->hid_req_data[1] = led_state;
++	} else {
++		LED_report->hid_req_wLength = sizeof (uchar_t);
++		LED_report->hid_req_data[0] = led_state;
++	}
+ 
+ 	mctlmsg.ioc_cmd = HID_SET_REPORT;
+ 	mctlmsg.ioc_count = sizeof (LED_report);

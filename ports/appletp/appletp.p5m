@@ -30,6 +30,8 @@ dir path=kernel/drv/amd64 group=sys mode=0755 owner=root \
     variant.opensolaris.zone=global
 file appletp path=kernel/drv/amd64/appletp group=sys mode=0755 owner=root \
     reboot-needed=true variant.opensolaris.zone=global
+file appletp.conf path=kernel/drv/appletp.conf group=sys mode=0644 \
+    owner=root preserve=true variant.opensolaris.zone=global
 
 # interface 2 (the boot mouse) of the internal keyboard/trackpad device;
 # more specific than hid's class alias, so appletp binds instead of hid

@@ -39,7 +39,11 @@ ARCHIVE_DIR?=		$(HOME)/src/oi-userland/archives
 
 # 23395.1: first package; 23512.1: the same driver on 478432bc6f (hipster
 # osnet of 2026-12-01)
-PKG_VERSION=		$(OSNET_VERSION).1
+# (23512.1 was never published); 23512.2: appleaudio c1cd5a7e (input
+# rings for every input stream and below 4 GB, never auto-detached, BAR 0
+# uncached, no soft volume, no capture by default, settle after STOP_IO,
+# message trace on)
+PKG_VERSION=		$(OSNET_VERSION).2
 REPO?=			$(HOME)/oi-local-repo
 GATE?=			$(HOME)/src/oi-userland/tools/oi-manifest-gate
 
