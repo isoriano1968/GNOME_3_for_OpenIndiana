@@ -35,6 +35,8 @@
 # Mesa 26, gtk4, gcr-4, gstreamer, PulseAudio, ...); the packages hipster
 # now ships (eog, gnome-tweaks, gweather-locations, libspelling,
 # gnome-autoar, sqlite, baobab, gnome-calculator, ...) keep OI's locks.
+# 35693.2: adwaita-icon-theme and libusb-1 keep OI's locks too (installed
+# from the sticky openindiana.org on the Macs).
 #
 #   gmake            fetch, transform -> build/manifest
 #   gmake publish    into $(REPO)
@@ -43,7 +45,7 @@
 COMPONENT_NAME=		userland-incorporation-apple
 FMRI=			consolidation/userland/userland-incorporation
 UL_VERSION=		0.5.11-2026.0.0.35693
-APPLE_REV=		1
+APPLE_REV=		2
 # 35449.3-.6: PINS=$(CURDIR)/pins-oi-mac-r1
 PINS?=
 KEEP_OI?=		$(CURDIR)/keep-oi

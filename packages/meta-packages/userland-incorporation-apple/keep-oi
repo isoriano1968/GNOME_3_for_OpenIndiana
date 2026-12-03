@@ -1,3 +1,7 @@
 # Packages oi-local still carries whose userland-incorporation lock stays
 # OpenIndiana's: hipster 35693 ships the same or a newer version.
 image/viewer/eog
+# Installed from openindiana.org on the Macs (a sticky publisher there):
+# a lock on our rebuild would leave pkg update without a solution.
+gnome/theme/adwaita-icon-theme
+library/libusb-1
