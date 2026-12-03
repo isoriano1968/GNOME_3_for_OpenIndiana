@@ -471,3 +471,17 @@ the internal keyboard.
   (atopcase or appletp) with a "Disable while typing" switch.
   applebce 11faf069, appletp e401e6cb. In both kits (camera kit: no
   appletb needed).
+- 2026-12-03 BE ...-bce-11faf069: camera LED stays off (usbvc 0013
+  confirmed); 4K video with sound fine, 0 T2 errors, 0 late ticks. Fixes:
+  appletpctl/appletbctl read with O_RDONLY (ctl 0644: the user's Mac
+  Input could not read it); appletp SET needs sys_devices privilege
+  (pfexec through the Mac Input Settings profile). palm: the atopcase
+  thresholds are wrong for the 16,1 (palm=1 = width 1 stopped every
+  touch); appletp palm stays 0 by default, 1 now means "on with
+  appletp_tp_palm_major" (2000, NOT calibrated) and Mac Input offers no
+  palm setting for appletp until it is; appletp_palm_log=N logs the next
+  N touches (contacts, widest touch_major, start position, duration,
+  travel) to calibrate fingers/thumbs/palms. Mac Input 1.0-2026.0.0.4
+  published to oi-local (the depot needs a refresh: svcadm refresh
+  svc:/application/pkg/server:oi-local, as root). Kit ~/t2-tp2:
+  applebce 11faf069, appletp 0a039701 + appletpctl, mac-input.

@@ -42,7 +42,9 @@ PROTO=			$(BUILD_DIR)/proto
 REPO?=			$(HOME)/oi-local-repo
 GATE?=			$(HOME)/src/oi-userland/tools/oi-manifest-gate
 # .2: rebuilt, no real name in the delivered files; publish through the gate
-PKG_VERSION=		$(COMPONENT_VERSION)-2026.0.0.3
+# .3: Touch Bar section, appletp trackpad with Disable while typing
+# .4: no palm setting for appletp until it is calibrated
+PKG_VERSION=		$(COMPONENT_VERSION)-2026.0.0.4
 
 all: $(BUILD_DIR)/.built
 

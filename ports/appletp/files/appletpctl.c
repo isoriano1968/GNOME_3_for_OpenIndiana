@@ -114,7 +114,9 @@ ctl(int cmd, appletp_settings_t *st, int quiet)
 	struct strioctl si;
 	int fd, ret;
 
-	if ((fd = open(CTL, O_RDWR)) < 0) {
+	/* reading needs no write permission; only SET does */
+	fd = open(CTL, cmd == APPLETP_IOC_GET ? O_RDONLY : O_RDWR);
+	if (fd < 0) {
 		if (!quiet)
 			perror(CTL);
 		return (-1);

@@ -61,6 +61,7 @@
 #include <sys/vuid_wheel.h>
 #include <sys/msio.h>
 #include <sys/sysmacros.h>
+#include <sys/policy.h>
 #define	USBDRV_MAJOR_VER	2
 #define	USBDRV_MINOR_VER	0
 #include <sys/usb/usba.h>
@@ -123,6 +124,7 @@ typedef struct appletp {
 	int32_t			tp_touch_x0, tp_touch_y0;
 	boolean_t		tp_touch_clicked;
 	boolean_t		tp_touch_dwt;	/* began while typing */
+	int32_t			tp_touch_major;	/* widest contact (log) */
 	boolean_t		tp_btn_down;	/* the pad is pressed */
 	ushort_t		tp_click_vuid;	/* MS_* of that press */
 	timeout_id_t		tp_tap_tid;	/* the tap's release, later */
@@ -142,7 +144,20 @@ int appletp_tp_natural = 1;
 int appletp_tp_twofinger = 1;
 int appletp_tp_speed = 5;		/* 1-10 */
 int appletp_tp_scroll_speed = 5;	/* 1-10 */
-int appletp_tp_palm = 0;		/* touch_major above this: ignored */
+/*
+ * Palm: a contact wider (touch_major, raw) than the threshold is no
+ * finger.  appletp_tp_palm 0 off, 1 on with appletp_tp_palm_major, more
+ * than 1 the threshold itself (the Mac Input setting).
+ */
+int appletp_tp_palm = 0;
+int appletp_tp_palm_major = 2000;	/* NOT calibrated for the T2 pads */
+/*
+ * Calibration: the next appletp_palm_log touches are logged when they
+ * end (contacts, widest touch_major, where they began, how long), to find
+ * the thresholds for fingers, thumbs and palms on this pad:
+ *   echo "appletp_palm_log/W 0t40" | mdb -kw
+ */
+int appletp_palm_log = 0;
 int appletp_tp_horiz = 1;
 int appletp_tp_tap_ms = 250;
 int appletp_tp_tap_move = 350;		/* raw units from the start */
@@ -362,6 +377,7 @@ appletp_mt_report(appletp_t *sc, const uint8_t *rep, size_t len)
 	hrtime_t now = gethrtime();
 	mblk_t *chain = NULL;
 	int spd, sspd, per, steps;
+	int32_t fmajor = 0;
 
 	nrec = (len - TP_HDR) / TP_FINGER_SIZE;
 	for (i = 0; i < nrec && n < TP_MAX; i++) {
@@ -370,7 +386,10 @@ appletp_mt_report(appletp_t *sc, const uint8_t *rep, size_t len)
 
 		if (major <= 0)
 			continue;
-		if (appletp_tp_palm > 0 && major > appletp_tp_palm)
+		if (major > fmajor)
+			fmajor = major;
+		if (appletp_tp_palm > 0 && major > (appletp_tp_palm == 1 ?
+		    appletp_tp_palm_major : appletp_tp_palm))
 			continue;
 		x[n] = MT_LE16(f + TP_F_X);
 		y[n] = MT_LE16(f + TP_F_Y);
@@ -432,6 +451,7 @@ appletp_mt_report(appletp_t *sc, const uint8_t *rep, size_t len)
 	if (n > 0 && sc->tp_nprev == 0) {
 		hrtime_t lk = applebce_last_keypress;
 
+		sc->tp_touch_major = 0;
 		sc->tp_touch_dwt = appletp_tp_dwt_ms > 0 && lk != 0 &&
 		    now - lk < MSEC2NSEC(appletp_tp_dwt_ms);
 		sc->tp_touch_start = now;
@@ -448,6 +468,16 @@ appletp_mt_report(appletp_t *sc, const uint8_t *rep, size_t len)
 	}
 	if (n > sc->tp_touch_maxf)
 		sc->tp_touch_maxf = n;
+	if (fmajor > sc->tp_touch_major)
+		sc->tp_touch_major = fmajor;
+	if (n == 0 && sc->tp_nprev > 0 && appletp_palm_log > 0) {
+		appletp_palm_log--;
+		dev_err(sc->tp_dip, CE_CONT, "?touch: %u contacts, widest %d, "
+		    "began at %d,%d, %lld ms, moved %d\n", sc->tp_touch_maxf,
+		    sc->tp_touch_major, sc->tp_touch_x0, sc->tp_touch_y0,
+		    (long long)((now - sc->tp_touch_start) / 1000000),
+		    sc->tp_touch_dist);
+	}
 	if (n > 0) {
 		best = 0x7fffffff;
 		for (i = 0; i < n; i++) {
@@ -1058,6 +1088,11 @@ appletp_ctl_ioctl(queue_t *qp, mblk_t *mp)
 		miocack(qp, mp, sizeof (st), 0);
 		return;
 	case APPLETP_IOC_SET:
+		/* the node is world-readable: changes need privilege */
+		if (secpolicy_sys_devices(iocp->ioc_cr) != 0) {
+			miocnak(qp, mp, 0, EPERM);
+			return;
+		}
 		if (transp) {
 			mcopyin(mp, TP_CTL_COPYIN, sizeof (st), NULL);
 			qreply(qp, mp);

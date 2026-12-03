@@ -289,6 +289,10 @@ class Window(Gtk.ApplicationWindow):
             deb = Debounce(lambda v, k=key: self.set_trackpad({k: int(v)}))
             sc.connect("value-changed", lambda w, d=deb: d(round(w.get_value())))
             lst.append(row(label, None, sc))
+        if self.tpctl == APPLETPCTL:
+            # appletp: palm detection is not calibrated for the T2 pads
+            # yet (its units differ from the 2015-2017 MacBooks')
+            return
         palm = Gtk.SpinButton.new_with_range(0, 30000, 50)
         palm.set_value(a.get("palm", 0))
         deb = Debounce(lambda v: self.set_trackpad({"palm": int(v)}), 600)
