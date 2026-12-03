@@ -1,0 +1,174 @@
+From ecb8205e66a180b93f145a1a52024f135133a3ef Mon Sep 17 00:00:00 2001
+From: isoriano1968 <81116077+isoriano1968@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 22:21:28 +0100
+Subject: [PATCH 6/6] NNNNN build xhci for SPARC
+
+Build and deliver xhci(4D) on SPARC (sun4u and sun4v).  PCIe nodes made
+by OBP carry only pciexclass compatible names, so on SPARC the driver
+also binds pciexclass,0c0330 besides pciclass,0c0330 (a PCI card or one
+behind a PCIe-to-PCI bridge).  The mdb/kmdb module and xhci_portsc stay
+x86 only for now.
+---
+ usr/src/man/man4d/Makefile           |  2 +-
+ usr/src/man/man4d/xhci.4d            | 10 +++----
+ usr/src/pkg/manifests/driver-usb.p5m |  9 ++++--
+ usr/src/uts/sparc/Makefile.sparc     |  1 +
+ usr/src/uts/sparc/xhci/Makefile      | 42 ++++++++++++++++++++++++++++
+ 5 files changed, 54 insertions(+), 10 deletions(-)
+ create mode 100644 usr/src/uts/sparc/xhci/Makefile
+
+diff --git a/usr/src/man/man4d/Makefile b/usr/src/man/man4d/Makefile
+index b732ceb890..8efce040c8 100644
+--- a/usr/src/man/man4d/Makefile
++++ b/usr/src/man/man4d/Makefile
+@@ -160,6 +160,7 @@ _MANFILES=	aac.4d		\
+ 		vr.4d		\
+ 		wscons.4d	\
+ 		xge.4d		\
++		xhci.4d		\
+ 		yge.4d		\
+ 		zcons.4d	\
+ 		zero.4d
+@@ -269,7 +270,6 @@ i386_MANFILES=	ahci.4d		\
+ 		virtio.4d	\
+ 		vmxnet3s.4d	\
+ 		wpi.4d		\
+-		xhci.4d		\
+ 		zen_udf.4d	\
+ 		zyd.4d
+ 
+diff --git a/usr/src/man/man4d/xhci.4d b/usr/src/man/man4d/xhci.4d
+index 14598866c8..10dbe2a242 100644
+--- a/usr/src/man/man4d/xhci.4d
++++ b/usr/src/man/man4d/xhci.4d
+@@ -11,7 +11,7 @@
+ .\"
+ .\" Copyright 2016 Joyent, Inc.
+ .\"
+-.Dd January 10, 2020
++.Dd December 3, 2026
+ .Dt XHCI 4D
+ .Os
+ .Sh NAME
+@@ -87,15 +87,13 @@ Any other value, or the lack of the property, cause the default behavior
+ to take place.
+ .El
+ .Sh ARCHITECTURE
+-The
+-.Nm
+-driver is only supported on
+-.Sy x86
+-systems at this time.
++SPARC, x86
+ .Sh FILES
+ .Bl -tag -width Pa
+ .It Pa /kernel/drv/amd64/xhci
+ Device driver (x86)
++.It Pa /kernel/drv/sparcv9/xhci
++Device driver (SPARC)
+ .It Pa /kernel/drv/xhci.conf
+ Driver configuration file
+ .El
+diff --git a/usr/src/pkg/manifests/driver-usb.p5m b/usr/src/pkg/manifests/driver-usb.p5m
+index 52553f1c18..07d64f6bef 100644
+--- a/usr/src/pkg/manifests/driver-usb.p5m
++++ b/usr/src/pkg/manifests/driver-usb.p5m
+@@ -57,14 +57,14 @@ file path=kernel/drv/$(ARCH64)/usb_as group=sys
+ file path=kernel/drv/$(ARCH64)/usb_ia group=sys
+ file path=kernel/drv/$(ARCH64)/usb_mid group=sys
+ file path=kernel/drv/$(ARCH64)/usbprn group=sys
+-$(i386_ONLY)file path=kernel/drv/$(ARCH64)/xhci group=sys
++file path=kernel/drv/$(ARCH64)/xhci group=sys
+ file path=kernel/drv/ehci.conf group=sys
+ file path=kernel/drv/ohci.conf group=sys
+ file path=kernel/drv/scsa2usb.conf group=sys \
+     original_name=SUNWusb:kernel/drv/scsa2usb.conf preserve=true
+ file path=kernel/drv/uhci.conf group=sys
+ file path=kernel/drv/usb_ac.conf group=sys
+-$(i386_ONLY)file path=kernel/drv/xhci.conf group=sys
++file path=kernel/drv/xhci.conf group=sys
+ dir  path=kernel/kmdb group=sys
+ dir  path=kernel/kmdb/$(ARCH64) group=sys
+ $(i386_ONLY)file path=kernel/kmdb/$(ARCH64)/xhci group=sys mode=0555
+@@ -108,7 +108,7 @@ file path=usr/share/man/man4d/usb_ia.4d
+ file path=usr/share/man/man4d/usb_mid.4d
+ file path=usr/share/man/man4d/usba.4d
+ file path=usr/share/man/man4d/usbprn.4d
+-$(i386_ONLY)file path=usr/share/man/man4d/xhci.4d
++file path=usr/share/man/man4d/xhci.4d
+ dir  path=usr/share/man/man4m
+ file path=usr/share/man/man4m/usb_ah.4m
+ file path=usr/share/man/man4m/usbkbm.4m
+@@ -265,6 +265,9 @@ driver name=usb_ia alias=usb,ia
+ driver name=usb_mid alias=usb,device
+ driver name=usbprn perms="* 0666 root sys" alias=usbif,class7.1
+ $(i386_ONLY)driver name=xhci perms="* 0644 root sys" alias=pciclass,0c0330
++$(sparc_ONLY)driver name=xhci perms="* 0644 root sys" \
++    alias=pciclass,0c0330 \
++    alias=pciexclass,0c0330
+ legacy pkg=SUNWusb desc="USBA (USB framework) and USB Device Drivers" \
+     name="USB Device Drivers"
+ license cr_Sun license=cr_Sun
+diff --git a/usr/src/uts/sparc/Makefile.sparc b/usr/src/uts/sparc/Makefile.sparc
+index c4c7876ecf..d6be8a804a 100644
+--- a/usr/src/uts/sparc/Makefile.sparc
++++ b/usr/src/uts/sparc/Makefile.sparc
+@@ -336,6 +336,7 @@ DRV_KMODS	+= hubd
+ DRV_KMODS	+= ehci
+ DRV_KMODS	+= ohci
+ DRV_KMODS	+= uhci
++DRV_KMODS	+= xhci
+ DRV_KMODS	+= usb_mid
+ DRV_KMODS	+= usb_ia
+ DRV_KMODS	+= scsa2usb
+diff --git a/usr/src/uts/sparc/xhci/Makefile b/usr/src/uts/sparc/xhci/Makefile
+new file mode 100644
+index 0000000000..8af1fd5e00
+--- /dev/null
++++ b/usr/src/uts/sparc/xhci/Makefile
+@@ -0,0 +1,42 @@
++#
++# This file and its contents are supplied under the terms of the
++# Common Development and Distribution License ("CDDL"), version 1.0.
++# You may only use this file in accordance with the terms of version
++# 1.0 of the CDDL.
++#
++# A full copy of the text of the CDDL should have accompanied this
++# source.  A copy of the CDDL is also available via the Internet at
++# http://www.illumos.org/license/CDDL.
++#
++
++#
++# Copyright 2016 Joyent, Inc.
++#
++
++UTSBASE = ../..
++
++MODULE		= xhci
++OBJECTS		= $(XHCI_OBJS:%=$(OBJS_DIR)/%)
++ROOTMODULE	= $(ROOT_DRV_DIR)/$(MODULE)
++CONF_SRCDIR	= $(UTSBASE)/common/io/usb/hcd/xhci
++
++include $(UTSBASE)/sparc/Makefile.sparc
++
++ALL_TARGET	= $(BINARY) $(SRC_CONFFILE)
++INSTALL_TARGET	= $(BINARY) $(ROOTMODULE) $(ROOT_CONFFILE)
++
++LDFLAGS		+= -Nmisc/usba
++
++.KEEP_STATE:
++
++def:		$(DEF_DEPS)
++
++all:		$(ALL_DEPS)
++
++clean:		$(CLEAN_DEPS)
++
++clobber:	$(CLOBBER_DEPS)
++
++install:	$(INSTALL_DEPS)
++
++include $(UTSBASE)/sparc/Makefile.targ
+-- 
+2.56.1
+

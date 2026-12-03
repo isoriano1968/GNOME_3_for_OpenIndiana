@@ -1,0 +1,199 @@
+From 0129cd308c57400fed62d3509c4a2b29814a8352 Mon Sep 17 00:00:00 2001
+From: isoriano1968 <81116077+isoriano1968@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 22:21:26 +0100
+Subject: [PATCH 4/6] NNNNN xhci byte order on big-endian hosts
+
+xhci keeps TRBs and contexts in little-endian DMA memory (DDI_NEVERSWAP_ACC
+plus LE_*) and maps its registers with DDI_STRUCTURE_LE_ACC, but a few
+places mix the two, which only works where LE_* is the identity (x86):
+
+- DCBAAP and CRCR were written as LE_64(pa) through xhci_put64(), whose
+  LE access handle already swaps: the controller got a byte-reversed
+  address on a big-endian host.
+- the SETUP stage TRB byte-swapped wValue, wIndex and wLength with LE_16
+  before the final LE_64 of the whole quadword, swapping them twice.
+- the link TRB chain bit was tested and set with the host-order
+  XHCI_TRB_CHAIN on the little-endian trb_flags.
+- output endpoint context xec_info/xec_info2 (MPS, max burst, state) and
+  the input slot context xsc_info (context entries) were read or modified
+  without LE_32.
+- Enable Slot built LE_32(cmd) | XHCI_TRB_SET_STYPE(0) outside LE_32.
+- a PRIx64 argument was LE_64(), which is unsigned long long where
+  LE_64 swaps; cast it to uint64_t.
+
+No change on little-endian hosts.
+---
+ .../uts/common/io/usb/hcd/xhci/xhci_command.c   | 17 +++++++++--------
+ .../uts/common/io/usb/hcd/xhci/xhci_context.c   |  2 +-
+ usr/src/uts/common/io/usb/hcd/xhci/xhci_dma.c   |  6 ++++--
+ .../uts/common/io/usb/hcd/xhci/xhci_endpoint.c  |  2 +-
+ usr/src/uts/common/io/usb/hcd/xhci/xhci_ring.c  |  6 +++---
+ usr/src/uts/common/io/usb/hcd/xhci/xhci_usba.c  | 10 +++++-----
+ 6 files changed, 23 insertions(+), 20 deletions(-)
+
+diff --git a/usr/src/uts/common/io/usb/hcd/xhci/xhci_command.c b/usr/src/uts/common/io/usb/hcd/xhci/xhci_command.c
+index cac31c616c..d7455f3be5 100644
+--- a/usr/src/uts/common/io/usb/hcd/xhci/xhci_command.c
++++ b/usr/src/uts/common/io/usb/hcd/xhci/xhci_command.c
+@@ -176,7 +176,7 @@ xhci_command_ring_init(xhci_t *xhcip)
+ 	addr = xhci_get64(xhcip, XHCI_R_OPER, XHCI_CRCR);
+ 	VERIFY0(addr & XHCI_CRCR_CRR);
+ #endif
+-	addr = LE_64(xhci_dma_pa(&xcr->xcr_ring.xr_dma) | XHCI_CRCR_RCS);
++	addr = xhci_dma_pa(&xcr->xcr_ring.xr_dma) | XHCI_CRCR_RCS;
+ 	xhci_put64(xhcip, XHCI_R_OPER, XHCI_CRCR, addr);
+ 	if (xhci_check_regs_acc(xhcip) != DDI_FM_OK)
+ 		return (EIO);
+@@ -372,7 +372,7 @@ xhci_command_event_callback(xhci_t *xhcip, xhci_trb_t *trb)
+ 		mutex_exit(&xcr->xcr_lock);
+ 		xhci_error(xhcip, "encountered invalid TRB head while "
+ 		    "processing command ring: TRB with addr 0x%"PRIx64 " could "
+-		    "not be consumed", LE_64(trb->trb_addr));
++		    "not be consumed", (uint64_t)LE_64(trb->trb_addr));
+ 		xhci_fm_runtime_reset(xhcip);
+ 		return (B_FALSE);
+ 	}
+@@ -486,8 +486,8 @@ xhci_command_enable_slot(xhci_t *xhcip, uint8_t *slotp)
+ 	 * this to zero and thus only have the command to enable the slot set
+ 	 * below.
+ 	 */
+-	co.xco_req.trb_flags = LE_32(XHCI_CMD_ENABLE_SLOT) |
+-	    XHCI_TRB_SET_STYPE(0);
++	co.xco_req.trb_flags = LE_32(XHCI_CMD_ENABLE_SLOT |
++	    XHCI_TRB_SET_STYPE(0));
+ 	ret = xhci_command_submit(xhcip, &co);
+ 	if (ret != 0)
+ 		goto done;
+@@ -712,7 +712,7 @@ xhci_command_reset_endpoint(xhci_t *xhcip, xhci_device_t *xd,
+ 
+ 			epctx = xd->xd_endout[xep->xep_num];
+ 			xhci_log(xhcip, "!endpoint is in state %d",
+-			    XHCI_EPCTX_STATE(epctx->xec_info));
++			    XHCI_EPCTX_STATE(LE_32(epctx->xec_info)));
+ 		}
+ 		ret = USB_INVALID_CONTEXT;
+ 		break;
+@@ -774,7 +774,7 @@ xhci_command_set_tr_dequeue(xhci_t *xhcip, xhci_device_t *xd,
+ 
+ 			epctx = xd->xd_endout[xep->xep_num];
+ 			xhci_log(xhcip, "!endpoint is in state %d",
+-			    XHCI_EPCTX_STATE(epctx->xec_info));
++			    XHCI_EPCTX_STATE(LE_32(epctx->xec_info)));
+ 		}
+ 		ret = USB_INVALID_CONTEXT;
+ 		break;
+@@ -831,10 +831,11 @@ xhci_command_stop_endpoint(xhci_t *xhcip, xhci_device_t *xd,
+ 		 * complain about it.
+ 		 */
+ 		epctx = xd->xd_endout[xep->xep_num];
+-		if (XHCI_EPCTX_STATE(epctx->xec_info) != XHCI_EP_STOPPED) {
++		if (XHCI_EPCTX_STATE(LE_32(epctx->xec_info)) !=
++		    XHCI_EP_STOPPED) {
+ 			xhci_log(xhcip, "!stopped endpoint (%d)/slot (%u) in "
+ 			    "unexpected state %d", xep->xep_num, xd->xd_slot,
+-			    XHCI_EPCTX_STATE(epctx->xec_info));
++			    XHCI_EPCTX_STATE(LE_32(epctx->xec_info)));
+ 		}
+ 		ret = USB_INVALID_CONTEXT;
+ 		break;
+diff --git a/usr/src/uts/common/io/usb/hcd/xhci/xhci_context.c b/usr/src/uts/common/io/usb/hcd/xhci/xhci_context.c
+index 697574bd4f..14e53b0ab8 100644
+--- a/usr/src/uts/common/io/usb/hcd/xhci/xhci_context.c
++++ b/usr/src/uts/common/io/usb/hcd/xhci/xhci_context.c
+@@ -195,7 +195,7 @@ xhci_context_init(xhci_t *xhcip)
+ 	}
+ 
+ 	xhci_put64(xhcip, XHCI_R_OPER, XHCI_DCBAAP,
+-	    LE_64(xhci_dma_pa(&dcb->xdc_dma)));
++	    xhci_dma_pa(&dcb->xdc_dma));
+ 	if (xhci_check_regs_acc(xhcip) != DDI_FM_OK) {
+ 		ddi_fm_service_impact(xhcip->xhci_dip,
+ 		    DDI_SERVICE_LOST);
+diff --git a/usr/src/uts/common/io/usb/hcd/xhci/xhci_dma.c b/usr/src/uts/common/io/usb/hcd/xhci/xhci_dma.c
+index 712643aabe..b9c43f6812 100644
+--- a/usr/src/uts/common/io/usb/hcd/xhci/xhci_dma.c
++++ b/usr/src/uts/common/io/usb/hcd/xhci/xhci_dma.c
+@@ -566,6 +566,7 @@ xhci_transfer_calculate_isoc(xhci_device_t *xd, xhci_endpoint_t *xep,
+     uint_t trb_len, uint_t *tbc, uint_t *tlbpc)
+ {
+ 	uint_t mps, tdpc, burst;
++	uint32_t info2;
+ 
+ 	/*
+ 	 * Even if we're asked to send no data, that actually requires the
+@@ -574,8 +575,9 @@ xhci_transfer_calculate_isoc(xhci_device_t *xd, xhci_endpoint_t *xep,
+ 	if (trb_len == 0)
+ 		trb_len = 1;
+ 
+-	mps = XHCI_EPCTX_GET_MPS(xd->xd_endout[xep->xep_num]->xec_info2);
+-	burst = XHCI_EPCTX_GET_MAXB(xd->xd_endout[xep->xep_num]->xec_info2);
++	info2 = LE_32(xd->xd_endout[xep->xep_num]->xec_info2);
++	mps = XHCI_EPCTX_GET_MPS(info2);
++	burst = XHCI_EPCTX_GET_MAXB(info2);
+ 
+ 	/*
+ 	 * This is supposed to correspond to the Transfer Descriptor Packet
+diff --git a/usr/src/uts/common/io/usb/hcd/xhci/xhci_endpoint.c b/usr/src/uts/common/io/usb/hcd/xhci/xhci_endpoint.c
+index 800993224b..045b06f2d6 100644
+--- a/usr/src/uts/common/io/usb/hcd/xhci/xhci_endpoint.c
++++ b/usr/src/uts/common/io/usb/hcd/xhci/xhci_endpoint.c
+@@ -277,7 +277,7 @@ xhci_endpoint_update_default(xhci_t *xhcip, xhci_device_t *xd,
+ 	int mps, desc, info, ret;
+ 	ASSERT(xd->xd_usbdev != NULL);
+ 
+-	mps = XHCI_EPCTX_GET_MPS(xd->xd_endout[xep->xep_num]->xec_info2);
++	mps = XHCI_EPCTX_GET_MPS(LE_32(xd->xd_endout[xep->xep_num]->xec_info2));
+ 	desc = xd->xd_usbdev->usb_dev_descr->bMaxPacketSize0;
+ 	if (xd->xd_usbdev->usb_port_status >= USBA_SUPER_SPEED_DEV) {
+ 		desc = 1 << desc;
+diff --git a/usr/src/uts/common/io/usb/hcd/xhci/xhci_ring.c b/usr/src/uts/common/io/usb/hcd/xhci/xhci_ring.c
+index 66cbef7630..a57b599a94 100644
+--- a/usr/src/uts/common/io/usb/hcd/xhci/xhci_ring.c
++++ b/usr/src/uts/common/io/usb/hcd/xhci/xhci_ring.c
+@@ -371,10 +371,10 @@ xhci_ring_trb_produce(xhci_ring_t *xrp, uint_t ntrb)
+ 		if (xrp->xr_head == xrp->xr_ntrb - 1) {
+ 			trb = &xrp->xr_trb[xrp->xr_ntrb - 1];
+ 			if (xrp->xr_trb[xrp->xr_ntrb - 2].trb_flags &
+-			    XHCI_TRB_CHAIN) {
+-				trb->trb_flags |= XHCI_TRB_CHAIN;
++			    LE_32(XHCI_TRB_CHAIN)) {
++				trb->trb_flags |= LE_32(XHCI_TRB_CHAIN);
+ 			} else {
+-				trb->trb_flags &= ~XHCI_TRB_CHAIN;
++				trb->trb_flags &= ~LE_32(XHCI_TRB_CHAIN);
+ 
+ 			}
+ 			trb->trb_flags ^= LE_32(XHCI_TRB_CYCLE);
+diff --git a/usr/src/uts/common/io/usb/hcd/xhci/xhci_usba.c b/usr/src/uts/common/io/usb/hcd/xhci/xhci_usba.c
+index 37f54f3fd6..f1b8a27e0e 100644
+--- a/usr/src/uts/common/io/usb/hcd/xhci/xhci_usba.c
++++ b/usr/src/uts/common/io/usb/hcd/xhci/xhci_usba.c
+@@ -260,10 +260,10 @@ xhci_hcdi_pipe_open(usba_pipe_handle_data_t *ph, usb_flags_t usb_flags)
+ 	if (epid + 1 > XHCI_SCTX_GET_DCI(LE_32(xd->xd_slotin->xsc_info))) {
+ 		uint32_t info;
+ 
+-		info = xd->xd_slotin->xsc_info;
++		info = LE_32(xd->xd_slotin->xsc_info);
+ 		info &= ~XHCI_SCTX_DCI_MASK;
+ 		info |= XHCI_SCTX_SET_DCI(epid + 1);
+-		xd->xd_slotin->xsc_info = info;
++		xd->xd_slotin->xsc_info = LE_32(info);
+ 	}
+ 
+ 	XHCI_DMA_SYNC(xd->xd_ictx, DDI_DMA_SYNC_FORDEV);
+@@ -766,9 +766,9 @@ xhci_hcdi_ctrl_req_to_trb(usb_ctrl_req_t *ucrp)
+ {
+ 	uint64_t ret = ucrp->ctrl_bmRequestType |
+ 	    (ucrp->ctrl_bRequest << 8) |
+-	    ((uint64_t)LE_16(ucrp->ctrl_wValue) << 16) |
+-	    ((uint64_t)LE_16(ucrp->ctrl_wIndex) << 32) |
+-	    ((uint64_t)LE_16(ucrp->ctrl_wLength) << 48);
++	    ((uint64_t)ucrp->ctrl_wValue << 16) |
++	    ((uint64_t)ucrp->ctrl_wIndex << 32) |
++	    ((uint64_t)ucrp->ctrl_wLength << 48);
+ 	return (LE_64(ret));
+ }
+ 
+-- 
+2.56.1
+

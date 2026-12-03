@@ -1,0 +1,245 @@
+From d44dc9dd726d1133fddd7e3b24ac97bb7c592341 Mon Sep 17 00:00:00 2001
+From: isoriano1968 <81116077+isoriano1968@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 15:07:45 +0100
+Subject: [PATCH 3/6] NNNNN hid should give userland the report descriptor
+
+A program that opens a hid(4D) node gets the raw input reports, but
+has no way to learn their layout: the driver parses the report
+descriptor at attach and frees the bytes.  Keep a copy and return it
+with two transparent ioctls, HIDIOCGRDESCSIZE and HIDIOCGRDESC, as
+Linux HIDIOCGRDESC and the BSD USB_GET_REPORT_DESC do.  libusbhid and
+SDL use it for USB joysticks and gamepads.
+---
+ usr/src/man/man4d/hid.4d                      | 39 ++++++++-
+ usr/src/uts/common/io/usb/clients/hid/hid.c   | 80 +++++++++++++++++++
+ usr/src/uts/common/sys/usb/clients/hid/hid.h  | 17 ++++
+ .../uts/common/sys/usb/clients/hid/hidvar.h   |  2 +
+ 4 files changed, 137 insertions(+), 1 deletion(-)
+
+diff --git a/usr/src/man/man4d/hid.4d b/usr/src/man/man4d/hid.4d
+index c072ea8590..90e2122fcb 100644
+--- a/usr/src/man/man4d/hid.4d
++++ b/usr/src/man/man4d/hid.4d
+@@ -3,7 +3,7 @@
+ .\" The contents of this file are subject to the terms of the Common Development and Distribution License (the "License"). You may not use this file except in compliance with the License. You can obtain a copy of the license at usr/src/OPENSOLARIS.LICENSE or http://www.opensolaris.org/os/licensing.
+ .\"  See the License for the specific language governing permissions and limitations under the License. When distributing Covered Code, include this CDDL HEADER in each file and include the License file at usr/src/OPENSOLARIS.LICENSE. If applicable, add the following below this CDDL HEADER, with the
+ .\" fields enclosed by brackets "[]" replaced with your own identifying information: Portions Copyright [yyyy] [name of copyright owner]
+-.TH HID 4D "June 19, 2021"
++.TH HID 4D "November 28, 2026"
+ .SH NAME
+ hid \- Human interface device (HID) class driver
+ .SH SYNOPSIS
+@@ -74,6 +74,43 @@ means the internal stream gets the input, \fB1\fR means the external stream
+ gets the input.
+ .RE
+ 
++.sp
++.ne 2
++.na
++\fB\fBHIDIOCGRDESCSIZE\fR\fR
++.ad
++.RS 19n
++Returns the size in bytes of the device's report descriptor (HID 1.11 section
++6.2.2) in the \fBuint32_t\fR that \fIarg\fR points to.
++.RE
++
++.sp
++.ne 2
++.na
++\fB\fBHIDIOCGRDESC\fR\fR
++.ad
++.RS 19n
++Returns the device's report descriptor as the device sent it, so that an
++application that reads the device can decode its reports.  \fIarg\fR must
++point to a \fBhid_report_descr_t\fR:
++.sp
++.in +2
++.nf
++typedef struct hid_report_descr {
++        uint32_t hrd_size;
++        uint8_t  hrd_value[HID_MAX_REPORT_DESCR_SIZE];
++} hid_report_descr_t;
++.fi
++.in -2
++.sp
++Upon return, \fBhrd_size\fR holds the size of the descriptor and the first
++\fBhrd_size\fR bytes of \fBhrd_value\fR the descriptor; the rest of
++\fBhrd_value\fR is zero.  The ioctl fails with \fBEOVERFLOW\fR if the
++descriptor is larger than \fBHID_MAX_REPORT_DESCR_SIZE\fR (4096) bytes, and
++with \fBENODATA\fR if the driver did not read a report descriptor from the
++device.
++.RE
++
+ .SH FILES
+ .ne 2
+ .na
+diff --git a/usr/src/uts/common/io/usb/clients/hid/hid.c b/usr/src/uts/common/io/usb/clients/hid/hid.c
+index 31a0aad206..e26c4f4a90 100644
+--- a/usr/src/uts/common/io/usb/clients/hid/hid.c
++++ b/usr/src/uts/common/io/usb/clients/hid/hid.c
+@@ -94,6 +94,7 @@ static size_t hid_parse_hid_descr(usb_hid_descr_t *, size_t,
+ 		usb_alt_if_data_t *, usb_ep_data_t *);
+ static int hid_parse_hid_descr_failure(hid_state_t *);
+ static int hid_handle_report_descriptor(hid_state_t *, int);
++static void hid_ioctl_report_descr(queue_t *, mblk_t *, hid_state_t *, int);
+ static void hid_set_idle(hid_state_t *);
+ static void hid_set_protocol(hid_state_t *, int);
+ static void hid_detach_cleanup(dev_info_t *, hid_state_t *);
+@@ -1325,6 +1326,11 @@ hid_wput(queue_t *q, mblk_t *mp)
+ 			qreply(q, mp);
+ 			break;
+ 
++		case HIDIOCGRDESCSIZE:
++		case HIDIOCGRDESC:
++			hid_ioctl_report_descr(q, mp, hidp, iocbp->ioc_cmd);
++			break;
++
+ 		default:
+ 			miocnak(q, mp, 0, ENOTTY);
+ 		}
+@@ -1342,6 +1348,8 @@ hid_wput(queue_t *q, mblk_t *mp)
+ 
+ 		switch (crp->cp_cmd) {
+ 		case HIDIOCKMGDIRECT:
++		case HIDIOCGRDESCSIZE:
++		case HIDIOCGRDESC:
+ 			miocack(q, mp, 0, 0);
+ 			break;
+ 
+@@ -2151,6 +2159,22 @@ hid_handle_report_descriptor(hid_state_t *hidp, int interface)
+ 			if (hpack.report_id != HID_REPORT_ID_UNDEFINED) {
+ 				hidp->hid_packet_size++;
+ 			}
++
++			/*
++			 * Keep the descriptor as the device sent it for
++			 * HIDIOCGRDESC; the parser handle above does not
++			 * hold the original bytes.
++			 */
++			hidp->hid_raw_report_descr_len = MBLKL(data);
++			if (hidp->hid_raw_report_descr_len > n) {
++				hidp->hid_raw_report_descr_len = n;
++			}
++			if (hidp->hid_raw_report_descr_len > 0) {
++				hidp->hid_raw_report_descr = kmem_alloc(
++				    hidp->hid_raw_report_descr_len, KM_SLEEP);
++				bcopy(data->b_rptr, hidp->hid_raw_report_descr,
++				    hidp->hid_raw_report_descr_len);
++			}
+ 		} else {
+ 			USB_DPRINTF_L1(PRINT_MASK_ATTA, hidp->hid_log_handle,
+ 			    "Invalid Report Descriptor");
+@@ -2166,6 +2190,55 @@ hid_handle_report_descriptor(hid_state_t *hidp, int interface)
+ }
+ 
+ 
++/*
++ * hid_ioctl_report_descr:
++ *	Copy the size of the raw report descriptor (HIDIOCGRDESCSIZE) or the
++ *	descriptor itself (HIDIOCGRDESC) out to the caller of a transparent
++ *	ioctl.  The descriptor does not change while the device is attached.
++ */
++static void
++hid_ioctl_report_descr(queue_t *q, mblk_t *mp, hid_state_t *hidp, int cmd)
++{
++	mblk_t			*datap;
++	hid_report_descr_t	*rd;
++	size_t			len = hidp->hid_raw_report_descr_len;
++
++	if (hidp->hid_raw_report_descr == NULL) {
++		/* keyboard/mouse with a bad HID descriptor: none was read */
++		miocnak(q, mp, 0, ENODATA);
++		return;
++	}
++
++	if (cmd == HIDIOCGRDESCSIZE) {
++		if ((datap = allocb(sizeof (uint32_t), BPRI_MED)) == NULL) {
++			miocnak(q, mp, 0, ENOMEM);
++			return;
++		}
++		*(uint32_t *)datap->b_wptr = (uint32_t)len;
++		datap->b_wptr += sizeof (uint32_t);
++		mcopyout(mp, NULL, sizeof (uint32_t), NULL, datap);
++		qreply(q, mp);
++		return;
++	}
++
++	if (len > HID_MAX_REPORT_DESCR_SIZE) {
++		miocnak(q, mp, 0, EOVERFLOW);
++		return;
++	}
++	if ((datap = allocb(sizeof (hid_report_descr_t), BPRI_MED)) == NULL) {
++		miocnak(q, mp, 0, ENOMEM);
++		return;
++	}
++	rd = (hid_report_descr_t *)datap->b_wptr;
++	bzero(rd, sizeof (hid_report_descr_t));
++	rd->hrd_size = (uint32_t)len;
++	bcopy(hidp->hid_raw_report_descr, rd->hrd_value, len);
++	datap->b_wptr += sizeof (hid_report_descr_t);
++	mcopyout(mp, NULL, sizeof (hid_report_descr_t), NULL, datap);
++	qreply(q, mp);
++}
++
++
+ /*
+  * hid_set_idle:
+  *	Make a clas specific request to SET_IDLE.
+@@ -2339,6 +2412,13 @@ hid_detach_cleanup(dev_info_t *dip, hid_state_t *hidp)
+ 		    hidp->hid_report_descr);
+ 	}
+ 
++	if (hidp->hid_raw_report_descr != NULL) {
++		kmem_free(hidp->hid_raw_report_descr,
++		    hidp->hid_raw_report_descr_len);
++		hidp->hid_raw_report_descr = NULL;
++		hidp->hid_raw_report_descr_len = 0;
++	}
++
+ 	if (flags & HID_MINOR_NODES) {
+ 		ddi_remove_minor_node(dip, NULL);
+ 	}
+diff --git a/usr/src/uts/common/sys/usb/clients/hid/hid.h b/usr/src/uts/common/sys/usb/clients/hid/hid.h
+index 51a99873bc..ec23ddcdd8 100644
+--- a/usr/src/uts/common/sys/usb/clients/hid/hid.h
++++ b/usr/src/uts/common/sys/usb/clients/hid/hid.h
+@@ -161,6 +161,23 @@ _NOTE(SCHEME_PROTECTS_DATA("unique per call", hid_req_t))
+ #define	HIDIOCKMGDIRECT	(HIDIOC | 0)
+ #define	HIDIOCKMSDIRECT	(HIDIOC | 1)
+ 
++/*
++ * Return the device's report descriptor (HID 1.11 section 6.2.2) exactly as
++ * the device sent it, so that a program which opened the device node can
++ * parse its input reports.  HIDIOCGRDESCSIZE returns the size in a uint32_t;
++ * HIDIOCGRDESC fills in a hid_report_descr_t.  A descriptor larger than
++ * HID_MAX_REPORT_DESCR_SIZE fails HIDIOCGRDESC with EOVERFLOW.
++ */
++#define	HIDIOCGRDESCSIZE	(HIDIOC | 2)
++#define	HIDIOCGRDESC		(HIDIOC | 3)
++
++#define	HID_MAX_REPORT_DESCR_SIZE	4096
++
++typedef struct hid_report_descr {
++	uint32_t	hrd_size;	/* bytes used in hrd_value */
++	uint8_t		hrd_value[HID_MAX_REPORT_DESCR_SIZE];
++} hid_report_descr_t;
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/usr/src/uts/common/sys/usb/clients/hid/hidvar.h b/usr/src/uts/common/sys/usb/clients/hid/hidvar.h
+index 61ac49800a..80b6056c7d 100644
+--- a/usr/src/uts/common/sys/usb/clients/hid/hidvar.h
++++ b/usr/src/uts/common/sys/usb/clients/hid/hidvar.h
+@@ -193,6 +193,8 @@ typedef struct hid_state {
+ 	usb_hid_descr_t		hid_hid_descr;		/* hid descriptor */
+ 	usb_ep_xdescr_t		hid_ep_intr_xdescr;	/* ep extended desc */
+ 	hidparser_handle_t	hid_report_descr;	/* report descr */
++	uchar_t			*hid_raw_report_descr;	/* as read from dev */
++	size_t			hid_raw_report_descr_len;
+ 
+ 	usb_pipe_handle_t	hid_default_pipe;	/* default pipe */
+ 	usb_pipe_handle_t	hid_interrupt_pipe;	/* intr pipe handle */
+-- 
+2.56.1
+

@@ -1,0 +1,52 @@
+From e4fea2f5e6ef33df88c77cb684efdb91a75e85ea Mon Sep 17 00:00:00 2001
+From: isoriano1968 <81116077+isoriano1968@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 22:21:27 +0100
+Subject: [PATCH 5/6] NNNNN xhci DMA attributes fail on IOMMUs with pages
+ larger than 4k
+
+xhci_dma_dma_attr() states the xHCI rule that contexts, the DCBAA, the
+ERST and the scratchpad array must not cross an xHCI page with
+dma_attr_seg = 4k - 1.  px(4D) on SPARC maps DVMA in 8k IOMMU pages and
+fails every handle whose dma_attr_seg doesn't cover its page with
+DDI_DMA_BADATTR ("dma_attr_seg not aligned"), so attach failed, and
+scsa2usb's HBA attributes (the same ones, via usba) would have too.
+
+None of these structures is longer than an xHCI page, so when the system
+page is larger than the xHCI page, align them to the xHCI page instead;
+an IOMMU keeps the offset within its page, so the bus address stays
+within one xHCI page.  Unchanged where PAGESIZE equals the xHCI page
+size (x86).
+---
+ usr/src/uts/common/io/usb/hcd/xhci/xhci_dma.c | 16 +++++++++++++++-
+ 1 file changed, 15 insertions(+), 1 deletion(-)
+
+diff --git a/usr/src/uts/common/io/usb/hcd/xhci/xhci_dma.c b/usr/src/uts/common/io/usb/hcd/xhci/xhci_dma.c
+index b9c43f6812..6614cc9d02 100644
+--- a/usr/src/uts/common/io/usb/hcd/xhci/xhci_dma.c
++++ b/usr/src/uts/common/io/usb/hcd/xhci/xhci_dma.c
+@@ -138,7 +138,21 @@ xhci_dma_dma_attr(xhci_t *xhcip, ddi_dma_attr_t *attrp)
+ 	 */
+ 	attrp->dma_attr_count_max = xhcip->xhci_caps.xcap_pagesize;
+ 	attrp->dma_attr_maxxfer = xhcip->xhci_caps.xcap_pagesize;
+-	attrp->dma_attr_seg = xhcip->xhci_caps.xcap_pagesize - 1;
++
++	/*
++	 * When the system page is larger than the xHCI page, the DMA nexus may
++	 * have an IOMMU with pages of that size which can't honour a boundary
++	 * smaller than its page: px on SPARC (8k pages) fails a handle whose
++	 * dma_attr_seg is 4k - 1 with DDI_DMA_BADATTR. As none of these
++	 * structures is longer than an xHCI page, aligning them to the xHCI
++	 * page keeps each of them within one page just as well, and an IOMMU
++	 * keeps the offset within its page, so the bus address is aligned too.
++	 */
++	if (PAGESIZE > xhcip->xhci_caps.xcap_pagesize) {
++		attrp->dma_attr_align = xhcip->xhci_caps.xcap_pagesize;
++	} else {
++		attrp->dma_attr_seg = xhcip->xhci_caps.xcap_pagesize - 1;
++	}
+ }
+ 
+ /*
+-- 
+2.56.1
+

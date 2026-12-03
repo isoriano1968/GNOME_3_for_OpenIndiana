@@ -1,0 +1,22 @@
+#
+# This file and its contents are supplied under the terms of the
+# Common Development and Distribution License ("CDDL"), version 1.0.
+# You may only use this file in accordance with the terms of version
+# 1.0 of the CDDL.
+#
+# A full copy of the text of the CDDL should have accompanied this
+# source.  A copy of the CDDL is also available via the Internet at
+# http://www.illumos.org/license/CDDL.
+#
+
+# The xhci actions that patch 0004 adds to usr/src/pkg/manifests/driver-usb.p5m
+# for SPARC, with the attributes of the stock ehci actions of driver/usb.
+# The THIRDPARTYLICENSE of xhci is already in the stock package.
+file path=kernel/drv/sparcv9/xhci group=sys mode=0755 owner=root \
+    reboot-needed=true variant.opensolaris.zone=global
+file path=kernel/drv/xhci.conf group=sys mode=0644 owner=root \
+    variant.opensolaris.zone=global
+file path=usr/share/man/man4d/xhci.4d facet.doc.man=true group=bin mode=0444 \
+    owner=root restart_fmri=svc:/system/update-man-index:default
+driver name=xhci perms="* 0644 root sys" alias=pciclass,0c0330 \
+    alias=pciexclass,0c0330
