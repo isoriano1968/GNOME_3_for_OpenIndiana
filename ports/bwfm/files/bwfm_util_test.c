@@ -1,0 +1,463 @@
+/*
+ * This file and its contents are supplied under the terms of the
+ * Common Development and Distribution License ("CDDL"), version 1.0.
+ * You may only use this file in accordance with the terms of version
+ * 1.0 of the CDDL.
+ *
+ * A full copy of the text of the CDDL should have accompanied this
+ * source.  A copy of the CDDL is also available via the Internet at
+ * http://www.illumos.org/license/CDDL.
+ */
+
+/*
+ * Copyright 2026 isoriano1968
+ */
+
+/*
+ * Userland tests of src/bwfm_util.c: the OTP parser, the Apple board
+ * types and the firmware names the driver derives from them (the order
+ * of brcmf_pcie_prepare_fw_request + t2linux 9007), the WPA/RSN IE wpad
+ * hands down, frame priorities, the 802.3 <-> 802.11 framing between the
+ * dongle and mac_wifi, and scan results as beacons.  The OTP values are
+ * illustrative, not the 16,1's.
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/types.h>
+
+#include "bwfm_util.h"
+
+static int failures, checks;
+
+#define	CHECK(cond, ...)	do {					\
+	checks++;							\
+	if (!(cond)) {							\
+		(void) printf("FAIL %s:%d: ", __func__, __LINE__);	\
+		(void) printf(__VA_ARGS__);				\
+		(void) printf("\n");					\
+		failures++;						\
+	}								\
+} while (0)
+
+static void
+expect(const char *what, const char *got, const char *want)
+{
+	CHECK(strcmp(got, want) == 0, "%s: got '%s', want '%s'", what, got,
+	    want);
+}
+
+/* an OTP image: one system vendor tuple, maybe after a CIS tuple */
+static size_t
+mk_otp(uint8_t *buf, const char *chip, const char *board, int cis_first)
+{
+	size_t n = 0, start;
+
+	if (cis_first) {
+		buf[n++] = 0x80;	/* Broadcom CIS */
+		buf[n++] = 3;
+		buf[n++] = 1;
+		buf[n++] = 2;
+		buf[n++] = 3;
+	}
+	buf[n++] = 0x15;		/* system vendor */
+	start = n++;
+	buf[n++] = 8;
+	buf[n++] = 0;
+	buf[n++] = 0;
+	buf[n++] = 0;
+	(void) strcpy((char *)&buf[n], chip);
+	n += strlen(chip) + 1;
+	(void) strcpy((char *)&buf[n], board);
+	n += strlen(board) + 1;
+	buf[start] = n - start - 1;
+	buf[n++] = 0;			/* end */
+	buf[n++] = 0;
+	return (n);
+}
+
+static void
+test_otp(void)
+{
+	uint8_t otp[256];
+	char mo[16], ve[16], vr[16];
+	size_t n;
+
+	n = mk_otp(otp, "s=B3", " M=HRPN V=u m=7.7 ", 0);
+	CHECK(bwfm_otp_parse(otp, n, mo, ve, vr, 16) == 1, "valid OTP");
+	expect("module", mo, "HRPN");
+	expect("vendor", ve, "u");
+	expect("version", vr, "7.7");
+
+	n = mk_otp(otp, "", "M=HRPN V=u m=7.7", 1);
+	CHECK(bwfm_otp_parse(otp, n, mo, ve, vr, 16) == 1, "after CIS");
+	expect("module after CIS", mo, "HRPN");
+
+	n = mk_otp(otp, "", "M=HRPN V=u", 0);
+	CHECK(bwfm_otp_parse(otp, n, mo, ve, vr, 16) == 0, "no version");
+	CHECK(mo[0] == '\0', "fields cleared when invalid");
+
+	n = mk_otp(otp, "", "M=ABCDEFGHIJKLMNOPQ V=u m=1", 0);
+	CHECK(bwfm_otp_parse(otp, n, mo, ve, vr, 16) == 0, "value too long");
+
+	n = mk_otp(otp, "", "M=HRPN V=u m=7.7", 0);
+	otp[2] = 9;			/* wrong vendor header */
+	CHECK(bwfm_otp_parse(otp, n, mo, ve, vr, 16) == 0, "bad header");
+
+	n = mk_otp(otp, "", "M=HRPN V=u m=7.7", 0);
+	otp[1] = 200;			/* tuple longer than the OTP */
+	CHECK(bwfm_otp_parse(otp, n, mo, ve, vr, 16) == 0, "overlong tuple");
+
+	n = mk_otp(otp, "", "M=HRPN V=u m=7.7", 0);
+	otp[1] -= 1;			/* tuple ends before the board's NUL */
+	CHECK(bwfm_otp_parse(otp, n, mo, ve, vr, 16) == 0, "unterminated");
+
+	CHECK(bwfm_otp_parse(otp, 0, mo, ve, vr, 16) == 0, "empty OTP");
+}
+
+/* the names bwfm_loadfirmware (patches/0002) tries, in order */
+static int
+fw_names(const char *chip, char bt[][BWFM_BOARD_TYPE_LEN], int nbt,
+    const char *ext, char names[][192])
+{
+	int i, n = 0;
+
+	for (i = 0; i <= nbt; i++) {
+		if (i < nbt)
+			(void) snprintf(names[n++], 192,
+			    "brcmfmac%s-pcie.%s.%s", chip, bt[i], ext);
+		else
+			(void) snprintf(names[n++], 192, "brcmfmac%s-pcie.%s",
+			    chip, ext);
+	}
+	return (n);
+}
+
+static void
+test_board_types(void)
+{
+	char bt[6][BWFM_BOARD_TYPE_LEN];
+	char names[8][192];
+	int nbt, n;
+
+	nbt = bwfm_board_types("apple,bali", "HRPN", "u", "7.7", "X0", 1,
+	    0x4364, 4, bt, 6);
+	CHECK(nbt == 6, "%d board types, want 6", nbt);
+	expect("bt0", bt[0], "apple,bali-HRPN-u-7.7-X0");
+	expect("bt1", bt[1], "apple,bali-HRPN-u-7.7");
+	expect("bt2", bt[2], "apple,bali-HRPN-u");
+	expect("bt3", bt[3], "apple,bali-HRPN");
+	expect("bt4", bt[4], "apple,bali-X0");
+	expect("bt5", bt[5], "apple,bali");
+
+	n = fw_names("4364b3", bt, nbt, "bin", names);
+	CHECK(n == 7, "%d names", n);
+	expect("name0", names[0],
+	    "brcmfmac4364b3-pcie.apple,bali-HRPN-u-7.7-X0.bin");
+	expect("name5", names[5], "brcmfmac4364b3-pcie.apple,bali.bin");
+	expect("name6", names[6], "brcmfmac4364b3-pcie.bin");
+	n = fw_names("4364b3", bt, nbt, "txcap_blob", names);
+	expect("txcap1", names[1],
+	    "brcmfmac4364b3-pcie.apple,bali-HRPN-u-7.7.txcap_blob");
+
+	/* rev 4 (B3) without SKU: only the plain board type (brcmfmac) */
+	nbt = bwfm_board_types("apple,bali", "HRPN", "u", "7.7", "", 1,
+	    0x4364, 4, bt, 6);
+	CHECK(nbt == 1, "no SKU: %d", nbt);
+	expect("bt0 no sku", bt[0], "apple,bali");
+
+	/* rev 3 (B2) without SKU: four names (t2linux 9007) */
+	nbt = bwfm_board_types("apple,bali", "HRPN", "u", "7.7", "", 1,
+	    0x4364, 3, bt, 6);
+	CHECK(nbt == 4, "b2 no SKU: %d", nbt);
+	expect("bt0 b2", bt[0], "apple,bali-HRPN-u-7.7");
+	expect("bt3 b2", bt[3], "apple,bali");
+
+	/* OTP invalid: only the board type */
+	nbt = bwfm_board_types("apple,bali", "", "", "", "X0", 0, 0x4364, 4,
+	    bt, 6);
+	CHECK(nbt == 1, "no OTP: %d", nbt);
+
+	/* no board type (no ACPI): the chip's generic name only */
+	nbt = bwfm_board_types("", "HRPN", "u", "7.7", "X0", 1, 0x4364, 4,
+	    bt, 6);
+	CHECK(nbt == 0, "no board: %d", nbt);
+	n = fw_names("4364b3", bt, nbt, "txt", names);
+	CHECK(n == 1, "generic only");
+	expect("generic", names[0], "brcmfmac4364b3-pcie.txt");
+
+	/* the caller's array must hold six */
+	CHECK(bwfm_board_types("apple,bali", "a", "b", "c", "d", 1, 0x4364,
+	    4, bt, 5) == 0, "max < 6");
+}
+
+static void
+test_wpa_ie(void)
+{
+	/* RSN, CCMP group + pairwise, PSK */
+	static const uint8_t rsn_psk[] = {
+		48, 20, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 4,
+		1, 0, 0x00, 0x0f, 0xac, 2, 0x0c, 0x00
+	};
+	/* RSN, TKIP group, CCMP pairwise, 802.1X + PSK-SHA256 */
+	static const uint8_t rsn_mix[] = {
+		48, 24, 1, 0, 0x00, 0x0f, 0xac, 2, 1, 0, 0x00, 0x0f, 0xac, 4,
+		2, 0, 0x00, 0x0f, 0xac, 1, 0x00, 0x0f, 0xac, 6, 0, 0
+	};
+	/* WPA1: vendor IE, TKIP, PSK */
+	static const uint8_t wpa_psk[] = {
+		221, 22, 0x00, 0x50, 0xf2, 1, 1, 0, 0x00, 0x50, 0xf2, 2, 1, 0,
+		0x00, 0x50, 0xf2, 2, 1, 0, 0x00, 0x50, 0xf2, 2
+	};
+	/* truncated pairwise list */
+	static const uint8_t rsn_bad[] = {
+		48, 10, 1, 0, 0x00, 0x0f, 0xac, 4, 2, 0, 0x00, 0x0f
+	};
+	uint32_t auth, wsec;
+
+	CHECK(bwfm_wpa_ie_params(rsn_psk, sizeof (rsn_psk), &auth, &wsec) == 0,
+	    "rsn psk");
+	CHECK(auth == (1 << 7) && wsec == (1 << 2),
+	    "rsn psk: auth %x wsec %x", auth, wsec);
+
+	CHECK(bwfm_wpa_ie_params(rsn_mix, sizeof (rsn_mix), &auth, &wsec) == 0,
+	    "rsn mix");
+	CHECK(auth == ((1 << 6) | (1 << 15)) && wsec == ((1 << 1) | (1 << 2)),
+	    "rsn mix: auth %x wsec %x", auth, wsec);
+
+	CHECK(bwfm_wpa_ie_params(wpa_psk, sizeof (wpa_psk), &auth, &wsec) == 0,
+	    "wpa psk");
+	CHECK(auth == (1 << 2) && wsec == (1 << 1),
+	    "wpa psk: auth %x wsec %x", auth, wsec);
+
+	CHECK(bwfm_wpa_ie_params(rsn_bad, sizeof (rsn_bad), &auth, &wsec) ==
+	    -1, "truncated IE accepted");
+	CHECK(bwfm_wpa_ie_params(rsn_psk, 5, &auth, &wsec) == -1,
+	    "IE longer than buffer accepted");
+}
+
+static void
+test_prio(void)
+{
+	uint8_t f[64];
+
+	bzero(f, sizeof (f));
+	f[12] = 0x08;			/* IPv4, TOS 0xb8 (EF): 5 */
+	f[13] = 0x00;
+	f[14] = 0x45;
+	f[15] = 0xb8;
+	CHECK(bwfm_frame_prio(f, 40) == 5, "ipv4 EF");
+	f[12] = 0x86;			/* IPv6, class 0xe0: 7 */
+	f[13] = 0xdd;
+	f[14] = 0x6e;
+	f[15] = 0x00;
+	CHECK(bwfm_frame_prio(f, 40) == 7, "ipv6 class e0");
+	f[12] = 0x81;			/* VLAN PCP 3 */
+	f[13] = 0x00;
+	f[14] = 0x60;
+	CHECK(bwfm_frame_prio(f, 40) == 3, "vlan pcp");
+	f[12] = 0x08;			/* ARP: 0 */
+	f[13] = 0x06;
+	CHECK(bwfm_frame_prio(f, 40) == 0, "arp");
+	CHECK(bwfm_frame_prio(f, 10) == 0, "runt");
+}
+
+static const uint8_t da[6] = { 0x00, 0x11, 0x22, 0x33, 0x44, 0x55 };
+static const uint8_t sa[6] = { 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb };
+static const uint8_t bssid[6] = { 0x02, 0xde, 0xad, 0xbe, 0xef, 0x01 };
+
+/* what mac_wifi's header builder makes for a station (mac_wifi.c) */
+static size_t
+mk_wifi_tx(uint8_t *w, int qospad, int ivlen, uint16_t type,
+    const uint8_t *pl, size_t plen)
+{
+	size_t n = 24;
+
+	bzero(w, 64);
+	w[0] = 0x08;			/* data */
+	w[1] = 0x01;			/* to DS */
+	(void) memcpy(w + 4, bssid, 6);
+	(void) memcpy(w + 10, sa, 6);
+	(void) memcpy(w + 16, da, 6);
+	if (qospad) {
+		w[0] |= 0x80;
+		n += qospad;
+	}
+	if (ivlen) {
+		w[1] |= 0x40;
+		n += ivlen;
+	}
+	w[n++] = 0xaa;
+	w[n++] = 0xaa;
+	w[n++] = 0x03;
+	w[n++] = 0;
+	w[n++] = 0;
+	w[n++] = 0;
+	w[n++] = type >> 8;
+	w[n++] = type & 0xff;
+	(void) memcpy(w + n, pl, plen);
+	return (n + plen);
+}
+
+static void
+test_framing(void)
+{
+	static const uint8_t pl[] = "payload-0123456789";
+	uint8_t w[256], e[256], w2[256];
+	int qos, iv, n, m;
+
+	for (qos = 0; qos <= 4; qos += 2) {
+		for (iv = 0; iv <= 8; iv += 4) {
+			size_t wl = mk_wifi_tx(w, qos, iv, 0x0800, pl,
+			    sizeof (pl));
+
+			n = bwfm_wifi_to_eth(w, wl, e, sizeof (e));
+			CHECK(n == (int)(14 + sizeof (pl)),
+			    "qos %d iv %d: len %d", qos, iv, n);
+			CHECK(memcmp(e, da, 6) == 0 &&
+			    memcmp(e + 6, sa, 6) == 0,
+			    "qos %d iv %d: addresses", qos, iv);
+			CHECK(e[12] == 0x08 && e[13] == 0x00 &&
+			    memcmp(e + 14, pl, sizeof (pl)) == 0,
+			    "qos %d iv %d: type/payload", qos, iv);
+		}
+	}
+
+	/* EAPOL (wpad) */
+	n = bwfm_wifi_to_eth(w, mk_wifi_tx(w, 0, 0, 0x888e, pl, 4), e,
+	    sizeof (e));
+	CHECK(n == 18 && e[12] == 0x88 && e[13] == 0x8e, "eapol");
+
+	/* too small output, not data, no SNAP */
+	CHECK(bwfm_wifi_to_eth(w, mk_wifi_tx(w, 0, 0, 0x0800, pl,
+	    sizeof (pl)), e, 20) == -1, "short output");
+	mk_wifi_tx(w, 0, 0, 0x0800, pl, sizeof (pl));
+	w[0] = 0x80;			/* beacon */
+	CHECK(bwfm_wifi_to_eth(w, 60, e, sizeof (e)) == -1, "mgmt frame");
+	mk_wifi_tx(w, 0, 0, 0x0800, pl, sizeof (pl));
+	w[24] = 0x42;
+	CHECK(bwfm_wifi_to_eth(w, 60, e, sizeof (e)) == -1, "no SNAP");
+
+	/* rx: Ethernet II -> From DS + SNAP, and back */
+	(void) memcpy(e, da, 6);
+	(void) memcpy(e + 6, sa, 6);
+	e[12] = 0x86;
+	e[13] = 0xdd;
+	(void) memcpy(e + 14, pl, sizeof (pl));
+	n = bwfm_eth_to_wifi(e, 14 + sizeof (pl), bssid, w2, sizeof (w2));
+	CHECK(n == (int)(14 + sizeof (pl) + BWFM_WIFI_HDR_EXTRA),
+	    "rx len %d", n);
+	CHECK(w2[0] == 0x08 && w2[1] == 0x02, "rx fc %x %x", w2[0], w2[1]);
+	CHECK(memcmp(w2 + 4, da, 6) == 0 && memcmp(w2 + 10, bssid, 6) == 0 &&
+	    memcmp(w2 + 16, sa, 6) == 0, "rx addresses (A1 DA A2 BSSID A3 SA)");
+	CHECK(w2[24] == 0xaa && w2[29] == 0x00 && w2[30] == 0x86 &&
+	    w2[31] == 0xdd, "rx SNAP");
+	CHECK(memcmp(w2 + 32, pl, sizeof (pl)) == 0, "rx payload");
+
+	/* IPX gets the 802.1H bridge tunnel */
+	e[12] = 0x81;
+	e[13] = 0x37;
+	n = bwfm_eth_to_wifi(e, 30, bssid, w2, sizeof (w2));
+	CHECK(n > 0 && w2[29] == 0xf8, "802.1H for IPX");
+
+	/* 802.3 length frame: the payload is already LLC */
+	e[12] = 0x00;
+	e[13] = 0x06;
+	(void) memcpy(e + 14, "\x42\x42\x03xyz", 6);
+	n = bwfm_eth_to_wifi(e, 14 + 6 + 10, bssid, w2, sizeof (w2));
+	CHECK(n == 24 + 6 && w2[24] == 0x42, "802.3 LLC frame: %d", n);
+
+	CHECK(bwfm_eth_to_wifi(e, 10, bssid, w2, sizeof (w2)) == -1, "runt");
+	e[12] = 0x08;
+	e[13] = 0x00;
+	CHECK(bwfm_eth_to_wifi(e, 100, bssid, w2, 50) == -1, "small output");
+
+	/* round trip rx -> (pretend loop) tx */
+	(void) memcpy(e + 14, pl, sizeof (pl));
+	m = bwfm_eth_to_wifi(e, 14 + sizeof (pl), bssid, w2, sizeof (w2));
+	w2[1] = 0x01;			/* as if to DS: A3 is the DA */
+	(void) memcpy(w2 + 16, da, 6);
+	(void) memcpy(w2 + 10, sa, 6);
+	n = bwfm_wifi_to_eth(w2, m, w, sizeof (w));
+	CHECK(n == (int)(14 + sizeof (pl)) &&
+	    memcmp(w + 14, pl, sizeof (pl)) == 0, "round trip");
+}
+
+static void
+put16(uint8_t *p, uint16_t v)
+{
+	p[0] = v & 0xff;
+	p[1] = v >> 8;
+}
+
+static void
+put32(uint8_t *p, uint32_t v)
+{
+	put16(p, v & 0xffff);
+	put16(p + 2, v >> 16);
+}
+
+static void
+test_beacon(void)
+{
+	uint8_t bss[256], f[512];
+	static const uint8_t ies[] = { 0, 4, 'h', 'o', 'm', 'e', 3, 1, 36 };
+	int rssi, n;
+
+	bzero(bss, sizeof (bss));
+	put32(bss + 0, 109);			/* version */
+	put32(bss + 4, 128 + sizeof (ies));	/* length */
+	(void) memcpy(bss + 8, bssid, 6);
+	put16(bss + 14, 100);			/* beacon period */
+	put16(bss + 16, 0x0411);		/* capabilities */
+	put16(bss + 78, (uint16_t)-47);		/* RSSI dBm */
+	put16(bss + 116, 128);			/* IE offset */
+	put32(bss + 120, sizeof (ies));		/* IE length */
+	(void) memcpy(bss + 128, ies, sizeof (ies));
+
+	n = bwfm_bss_to_beacon(bss, 128 + sizeof (ies), f, sizeof (f), &rssi);
+	CHECK(n == (int)(BWFM_BEACON_HDR + sizeof (ies)), "beacon len %d", n);
+	CHECK(f[0] == 0x80 && f[1] == 0, "beacon fc");
+	CHECK(f[4] == 0xff && f[9] == 0xff, "broadcast A1");
+	CHECK(memcmp(f + 10, bssid, 6) == 0 && memcmp(f + 16, bssid, 6) == 0,
+	    "bssid");
+	CHECK(f[32] == 100 && f[33] == 0 && f[34] == 0x11 && f[35] == 0x04,
+	    "interval/capabilities");
+	CHECK(memcmp(f + 36, ies, sizeof (ies)) == 0, "IEs");
+	CHECK(rssi == 53, "rssi %d", rssi);
+
+	put16(bss + 78, (uint16_t)-120);
+	(void) bwfm_bss_to_beacon(bss, 128 + sizeof (ies), f, sizeof (f),
+	    &rssi);
+	CHECK(rssi == 0, "rssi floor %d", rssi);
+
+	put32(bss + 120, 200);			/* IEs past the BSS */
+	CHECK(bwfm_bss_to_beacon(bss, 128 + sizeof (ies), f, sizeof (f),
+	    &rssi) == -1, "IEs out of bounds");
+	put32(bss + 120, sizeof (ies));
+	put32(bss + 4, 400);			/* length past the buffer */
+	CHECK(bwfm_bss_to_beacon(bss, 128 + sizeof (ies), f, sizeof (f),
+	    &rssi) == -1, "length out of bounds");
+	put32(bss + 4, 128 + sizeof (ies));
+	CHECK(bwfm_bss_to_beacon(bss, 100, f, sizeof (f), &rssi) == -1,
+	    "short BSS");
+	CHECK(bwfm_bss_to_beacon(bss, 128 + sizeof (ies), f, 40, &rssi) ==
+	    -1, "small frame buffer");
+}
+
+int
+main(void)
+{
+	test_otp();
+	test_board_types();
+	test_wpa_ie();
+	test_prio();
+	test_framing();
+	test_beacon();
+
+	(void) printf("bwfm_util_test: %d checks, %d failed\n", checks,
+	    failures);
+	return (failures == 0 ? 0 : 1);
+}

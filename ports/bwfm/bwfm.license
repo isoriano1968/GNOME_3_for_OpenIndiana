@@ -1,5 +1,32 @@
-bwfm: src/bwfm_illumos.c, src/bwfm_illumos.h, files/bwfm_otp_test.c,
-CDDL 1.0.
+bwfm: Broadcom FullMAC PCIe Wi-Fi driver for illumos
+
+The driver is OpenBSD's bwfm(4) (sys/dev/ic/bwfm.c, bwfmvar.h,
+bwfmreg.h, sys/dev/pci/if_bwfm_pci.c, if_bwfm_pci.h) with patches, under
+the ISC licence below, and an illumos attachment (src/bwfm_illumos.c,
+src/bwfm_compat.h, src/bwfm_util.c, src/bwfm_util.h, the tests in files/
+and the bwfm-firmware tool) under the CDDL 1.0.
+
+------------------------------------------------------------------------
+ISC licence (OpenBSD bwfm(4), and the patches to those files)
+
+  Copyright (c) 2010-2016 Broadcom Corporation
+  Copyright (c) 2016,2017 Patrick Wildt <patrick@blueri.se>
+  Copyright 2026 isoriano1968 (patches)
+
+  Permission to use, copy, modify, and/or distribute this software for any
+  purpose with or without fee is hereby granted, provided that the above
+  copyright notice and this permission notice appear in all copies.
+
+  THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+  WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+  MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+  ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+  WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+  ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+  OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+------------------------------------------------------------------------
+CDDL 1.0 (the illumos attachment)
 
   Copyright 2026 isoriano1968
 
@@ -9,13 +36,12 @@ CDDL 1.0.
   A copy of the License is available at http://www.illumos.org/license/CDDL
   and at https://opensource.org/licenses/CDDL-1.0.
 
-The register offsets of the Broadcom PCIe dongle interface and the Apple
-firmware selection (OTP system vendor tuple, ACPI module-instance and
-RWCV, the order of the firmware names) follow what OpenBSD's bwfm(4) and
-Linux's brcmfmac document; both are under the ISC licence.  No code is
-taken from them in stage 1.  Stage 2 adds OpenBSD's bwfm sources with
-their ISC notices, and this file then carries the ISC text as well.
+------------------------------------------------------------------------
+The Apple firmware selection (OTP system vendor tuple, ACPI
+module-instance and RWCV, the order of the firmware names) follows
+Linux's brcmfmac (pcie.c, acpi.c: ISC) and the t2linux patches 9006 and
+9007; no GPL code is used.
 
 The Broadcom firmware, NVRAM, CLM and TX cap files are Apple's and are
-not part of this package: the user extracts them from the Mac's own
-macOS installation (see notes/mbp16-bcm4364-wifi.md).
+not part of this package: bwfm-firmware(8) copies the user's own files
+from the Mac's macOS or Linux installation.

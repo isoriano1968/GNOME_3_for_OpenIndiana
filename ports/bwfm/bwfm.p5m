@@ -13,17 +13,21 @@
 # Copyright 2026 isoriano1968
 #
 
-# driver/network/bwfm: Broadcom FullMAC PCIe Wi-Fi.  Built against osnet
-# $(OSNET_VERSION) (illumos-gate $(GATE_SHORT)); the incorporate dependency
-# holds pkg update to a newer osnet build until the module is rebuilt.
-# Stage 1 is a probe: not published, loaded by hand for its test.
+# driver/network/bwfm: Broadcom FullMAC PCIe Wi-Fi, OpenBSD's bwfm(4)
+# (openbsd/src $(OBSD_COMMIT)) with patches and an illumos attachment.
+# Built against osnet $(OSNET_VERSION) (illumos-gate $(GATE_SHORT)); the
+# incorporate dependency holds pkg update to a newer osnet build until the
+# module is rebuilt.  Not published before its first test on the Mac.
 
 set name=pkg.fmri value=pkg:/driver/network/bwfm@$(PKG_VERSION)
 set name=pkg.summary value="Broadcom FullMAC PCIe Wi-Fi driver"
 set name=pkg.description \
-    value="Driver for Broadcom FullMAC Wi-Fi chips on PCIe (msgbuf protocol), first the BCM4364 of the T2 Macs (MacBook Pro 16,1), with Apple's firmware selection; the firmware itself is extracted from the Mac's macOS (OpenIndiana project)"
+    value="Driver for Broadcom FullMAC Wi-Fi chips on PCIe (msgbuf protocol), first the BCM4364 of the T2 Macs (MacBook Pro 16,1): OpenBSD's bwfm(4) on GLDv3/net80211 with Apple's firmware selection; bwfm-firmware installs the firmware from the Mac's own macOS or Linux (OpenIndiana project)"
 set name=info.classification value=org.opensolaris.category.2008:Drivers/Networking
 set name=illumos-gate.info.git-rev value=$(GATE_COMMIT)
+set name=info.upstream-url value=https://man.openbsd.org/bwfm.4
+set name=info.source-url \
+    value=https://github.com/openbsd/src/tree/$(OBSD_COMMIT)/sys/dev/ic
 set name=variant.arch value=i386
 set name=variant.opensolaris.zone value=global value=nonglobal
 
@@ -37,6 +41,17 @@ dir path=kernel/firmware/bwfm group=sys mode=0755 owner=root \
     variant.opensolaris.zone=global
 file bwfm path=kernel/drv/amd64/bwfm group=sys mode=0755 owner=root \
     reboot-needed=true variant.opensolaris.zone=global
+file bwfm.conf path=kernel/drv/bwfm.conf group=sys mode=0644 owner=root \
+    preserve=true variant.opensolaris.zone=global
+dir path=usr group=sys mode=0755 owner=root
+dir path=usr/sbin group=bin mode=0755 owner=root
+file bwfm-firmware path=usr/sbin/bwfm-firmware group=bin mode=0555 \
+    owner=root
+dir path=usr/share group=sys mode=0755 owner=root
+dir path=usr/share/man group=bin mode=0755 owner=root
+dir path=usr/share/man/man8 group=bin mode=0755 owner=root
+file bwfm-firmware.8 path=usr/share/man/man8/bwfm-firmware.8 group=bin \
+    mode=0444 owner=root
 # BCM4364 (Apple subsystem 106b:07bf on the MacBook Pro 16,1); further
 # chips as they are tested
 driver name=bwfm alias=pciex14e4,4464 variant.opensolaris.zone=global

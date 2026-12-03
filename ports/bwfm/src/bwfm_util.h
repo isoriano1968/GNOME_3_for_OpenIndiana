@@ -1,0 +1,98 @@
+/*
+ * This file and its contents are supplied under the terms of the
+ * Common Development and Distribution License ("CDDL"), version 1.0.
+ * You may only use this file in accordance with the terms of version
+ * 1.0 of the CDDL.
+ *
+ * A full copy of the text of the CDDL should have accompanied this
+ * source.  A copy of the CDDL is also available via the Internet at
+ * http://www.illumos.org/license/CDDL.
+ */
+
+/*
+ * Copyright 2026 isoriano1968
+ */
+
+/*
+ * bwfm_util.h: the parts of the illumos attachment that are plain
+ * functions of their arguments, built into the module and into the
+ * userland tests (files/bwfm_util_test.c): OTP board parameters, the
+ * Apple board-type list for the firmware names, the WPA/RSN IE that wpad
+ * hands down, frame priority, and the 802.3 <-> 802.11 framing between
+ * the dongle (Ethernet frames) and mac_wifi (802.11 data frames).
+ * Everything works on bytes, so it is the same on little- and big-endian
+ * hosts.
+ */
+
+#ifndef _BWFM_UTIL_H
+#define	_BWFM_UTIL_H
+
+#include <sys/types.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define	BWFM_BOARD_TYPE_LEN	128
+#define	BWFM_OTP_PARAM_LEN	16
+
+/* chip ids (bwfmvar.h has the full list) */
+#define	BWFM_UTIL_4364_CHIP_ID	0x4364
+
+/*
+ * The OTP image (tuples: type, length, data) as bytes.  Fills module,
+ * vendor, version (each len bytes, NUL-terminated) from the system
+ * vendor tuple; returns 1 if all three were found (brcmf_pcie_read_otp,
+ * brcmf_pcie_parse_otp_sys_vendor).
+ */
+int	bwfm_otp_parse(const uint8_t *, size_t, char *, char *, char *,
+	    size_t);
+
+/*
+ * Apple's board-type candidates, most specific first
+ * (brcmf_pcie_prepare_fw_request + t2linux 9007): board, OTP module,
+ * vendor, version, antenna SKU, OTP valid, chip, chip rev; at most max
+ * entries of BWFM_BOARD_TYPE_LEN.  Returns the count (0: no board type).
+ */
+int	bwfm_board_types(const char *, const char *, const char *,
+	    const char *, const char *, int, uint32_t, uint32_t,
+	    char [][BWFM_BOARD_TYPE_LEN], int);
+
+/*
+ * The firmware's "wpa_auth" and "wsec" for the WPA (vendor 00:50:f2:1)
+ * or RSN IE wpad passes (brcmf_set_wpa_version/_cipher/_key_mgmt).
+ * Returns 0, or -1 if the IE cannot be parsed.
+ */
+int	bwfm_wpa_ie_params(const uint8_t *, size_t, uint32_t *, uint32_t *);
+
+/* 802.1D priority 0..7 of an Ethernet frame (IP precedence, VLAN PCP) */
+int	bwfm_frame_prio(const uint8_t *, size_t);
+
+/*
+ * mac_wifi -> dongle: an 802.11 data frame (To DS) with LLC/SNAP, maybe
+ * with QoS/IV space (mac_wifi's pdata), to an Ethernet frame.  Returns
+ * the Ethernet length, or -1.
+ */
+int	bwfm_wifi_to_eth(const uint8_t *, size_t, uint8_t *, size_t);
+
+/*
+ * dongle -> mac_wifi: an Ethernet frame to an 802.11 data frame (From
+ * DS, BSSID given) with LLC/SNAP.  Returns the length, or -1.
+ */
+int	bwfm_eth_to_wifi(const uint8_t *, size_t, const uint8_t *, uint8_t *,
+	    size_t);
+#define	BWFM_WIFI_HDR_EXTRA	(24 + 8 - 14)	/* 802.11 + SNAP - Ethernet */
+
+/*
+ * A scan result (struct bwfm_bss_info, little-endian, len bytes) as an
+ * 802.11 beacon for net80211.  Returns the frame length or -1; *rssi
+ * gets the signal as dBm + 100 (0..100).
+ */
+int	bwfm_bss_to_beacon(const uint8_t *, size_t, uint8_t *, size_t, int *);
+#define	BWFM_BEACON_HDR		(24 + 12)	/* header + fixed fields */
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* _BWFM_UTIL_H */

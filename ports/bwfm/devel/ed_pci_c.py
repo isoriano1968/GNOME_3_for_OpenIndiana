@@ -1,0 +1,848 @@
+import sys, re
+sys.path.insert(0, sys.argv[2])
+from edlib import Ed
+e = Ed(sys.argv[1])
+
+a = e.s.index('#include <sys/param.h>')
+b = e.s.index('#include <dev/ic/bwfmvar.h>')
+e.s = e.s[:a] + '#include <sys/pci.h>\n#include "bwfm_compat.h"\n\n' + e.s[b:]
+e.rep("""#include <dev/pci/if_bwfm_pci.h>
+""", """#include <dev/pci/if_bwfm_pci.h>
+
+/* illumos: DDI DMA memory (bwfm_compat.h) */
+#define	bwfm_pci_dmamem		bwfm_dmamem
+""")
+
+e.rep("""	struct bwfm_pci_dmamem	*ring;
+	struct mbuf		*m;
+""", """	struct bwfm_pci_dmamem	*ring;
+	struct mbuf		*m;
+	kcondvar_t		 cv;	/* illumos: flowring deleted */
+""")
+e.rep("""	int16_t			 status;
+	struct mbuf		*m;
+	TAILQ_ENTRY(bwfm_pci_ioctl) next;""", """	int16_t			 status;
+	int			 done;	/* illumos: response arrived */
+	struct mbuf		*m;
+	TAILQ_ENTRY(bwfm_pci_ioctl) next;""")
+e.rep("""	uint8_t			 sc_mbdata_done;
+	uint8_t			 sc_pcireg64;
+	uint8_t			 sc_mb_via_ctl;
+};
+
+struct bwfm_pci_dmamem {
+	bus_dmamap_t		bdm_map;
+	bus_dma_segment_t	bdm_seg;
+	size_t			bdm_size;
+	caddr_t			bdm_kva;
+};
+
+#define BWFM_PCI_DMA_MAP(_bdm)	((_bdm)->bdm_map)
+#define BWFM_PCI_DMA_LEN(_bdm)	((_bdm)->bdm_size)
+#define BWFM_PCI_DMA_DVA(_bdm)	((uint64_t)(_bdm)->bdm_map->dm_segs[0].ds_addr)
+#define BWFM_PCI_DMA_KVA(_bdm)	((void *)(_bdm)->bdm_kva)
+""", """	uint8_t			 sc_mbdata_done;
+	uint8_t			 sc_pcireg64;
+	uint8_t			 sc_mb_via_ctl;
+
+	/* illumos */
+	dev_info_t		*sc_dip;
+	ddi_intr_handle_t	 sc_intrh;
+	uint_t			 sc_intr_pri;
+	int			 sc_intr_cap;
+	int			 sc_tx_restart;	/* mac_tx_update() due */
+	int			 sc_rings_up;	/* DMA handed to the dongle */
+};
+
+#define BWFM_PCI_DMA_MAP(_bdm)	((_bdm)->bdm_map)
+#define BWFM_PCI_DMA_LEN(_bdm)	((_bdm)->bdm_size)
+#define BWFM_PCI_DMA_DVA(_bdm)	((_bdm)->bdm_dva)
+#define BWFM_PCI_DMA_KVA(_bdm)	((void *)(_bdm)->bdm_kva)
+""")
+
+e.rep("""int		 bwfm_pci_match(struct device *, void *, void *);
+void		 bwfm_pci_attach(struct device *, struct device *, void *);
+int		 bwfm_pci_detach(struct device *, int);
+int		 bwfm_pci_activate(struct device *, int);
+void		 bwfm_pci_cleanup(struct bwfm_pci_softc *);
+
+#if defined(__HAVE_FDT)
+int		 bwfm_pci_read_otp(struct bwfm_pci_softc *);
+void		 bwfm_pci_process_otp_tuple(struct bwfm_pci_softc *, uint8_t,
+		    uint8_t, uint8_t *);
+#endif
+
+int		 bwfm_pci_intr(void *);""", """int		 bwfm_pci_attach(dev_info_t *);
+int		 bwfm_pci_detach(dev_info_t *);
+int		 bwfm_pci_quiesce(dev_info_t *);
+void		 bwfm_pci_cleanup(struct bwfm_pci_softc *);
+void		 bwfm_pci_hw_stop(struct bwfm_pci_softc *);
+
+int		 bwfm_pci_read_otp(struct bwfm_pci_softc *);
+
+uint_t		 bwfm_pci_intr(caddr_t, caddr_t);""")
+e.rep("""#ifdef BWFM_DEBUG
+void		 bwfm_pci_debug_console(struct bwfm_pci_softc *);
+#endif
+""", """void		 bwfm_pci_debug_console(struct bwfm_pci_softc *);
+""")
+
+# the OpenBSD detach/activate: replaced by the illumos ones below
+e.func_delete("bwfm_pci_detach")
+e.func_delete("bwfm_pci_activate")
+
+a = e.s.index("const struct cfattach bwfm_pci_ca = {")
+b = e.s.index("int\nbwfm_pci_preinit(struct bwfm_softc *bwfm)")
+e.s = e.s[:a] + """/*
+ * illumos attachment, replacing autoconf(9)'s match/attach.  The DDI
+ * plumbing (BARs, MSI, ACPI board type) is in bwfm_illumos.c; the order
+ * follows OpenBSD's bwfm_pci_attach + bwfm_attachhook, as Linux's
+ * brcmf_pcie_probe: chip attach, OTP, firmware, rings, then the
+ * control path.  "bwfm-init-stage" (driver.conf) stops early for
+ * bring-up: 1 chip + OTP + firmware lookup, 2 + firmware boot,
+ * 3 + rings and the control path, 4 (default) + net80211/GLDv3.
+ */
+int
+bwfm_pci_attach(dev_info_t *dip)
+{
+	struct bwfm_pci_softc *sc;
+	struct bwfm_softc *bwfm;
+
+	sc = kmem_zalloc(sizeof(*sc), KM_SLEEP);
+	bwfm = &sc->sc_sc;
+	sc->sc_dip = dip;
+	bwfm->sc_dev.dv_dip = dip;
+	snprintf(bwfm->sc_dev.dv_xname, sizeof(bwfm->sc_dev.dv_xname),
+	    "%s%d", ddi_driver_name(dip), ddi_get_instance(dip));
+	ddi_set_driver_private(dip, sc);
+	sc->sc_dmat = dip;
+
+	if (bwfm_illumos_pci_setup(dip, &sc->sc_pc, &sc->sc_reg_iot,
+	    &sc->sc_reg_ioh, &sc->sc_reg_ios, &sc->sc_tcm_iot,
+	    &sc->sc_tcm_ioh, &sc->sc_tcm_ios) != 0)
+		goto fail;
+	sc->sc_pcie_iot = sc->sc_reg_iot;
+	sc->sc_pcie_ioh = sc->sc_reg_ioh + 0x2000;
+
+	if (bwfm_illumos_intr_setup(dip, bwfm_pci_intr, (caddr_t)sc,
+	    &sc->sc_intrh, &sc->sc_intr_pri, &sc->sc_intr_cap) != 0)
+		goto fail;
+	mutex_init(&bwfm->sc_mtx, NULL, MUTEX_DRIVER,
+	    DDI_INTR_PRI(sc->sc_intr_pri));
+	/* both are taken by the interrupt handler (events: bwfm_rx_event) */
+	mutex_init(&bwfm->sc_cmd_mtx, NULL, MUTEX_DRIVER,
+	    DDI_INTR_PRI(sc->sc_intr_pri));
+	cv_init(&bwfm->sc_ioctl_cv, NULL, CV_DRIVER, NULL);
+	TAILQ_INIT(&sc->sc_ioctlq);
+
+	bwfm_illumos_board_type(dip, bwfm->sc_board_type,
+	    sizeof(bwfm->sc_board_type), bwfm->sc_antenna_sku,
+	    sizeof(bwfm->sc_antenna_sku));
+	bwfm->sc_stage = ddi_prop_get_int(DDI_DEV_T_ANY, dip,
+	    DDI_PROP_DONTPASS, "bwfm-init-stage", 4);
+
+	sc->sc_sc.sc_bus_ops = &bwfm_pci_bus_ops;
+	sc->sc_sc.sc_proto_ops = &bwfm_pci_msgbuf_ops;
+	bwfm_attach(&sc->sc_sc);
+
+	if (bwfm_illumos_intr_enable(sc->sc_intrh, sc->sc_intr_cap) != 0)
+		goto fail;
+
+	/* bwfm_attachhook: bus, firmware, control path */
+	if (bwfm_pci_preinit(bwfm) != 0)
+		goto fail;
+	if (bwfm->sc_stage < 3) {
+		bwfm_illumos_props(dip, bwfm);
+		return 0;
+	}
+	if (bwfm_preinit(bwfm) != 0)
+		goto fail;
+	bwfm->sc_initialized = 1;
+	bwfm_illumos_props(dip, bwfm);
+	if (bwfm->sc_stage < 4) {
+		printf("%s: bwfm-init-stage %d: stopping the dongle\\n",
+		    DEVNAME(sc), bwfm->sc_stage);
+		bwfm_pci_hw_stop(sc);
+		return 0;
+	}
+
+	if (bwfm_illumos_mac_attach(bwfm) != 0)
+		goto fail;
+	return 0;
+
+fail:
+	bwfm_pci_hw_stop(sc);
+	if (bwfm->sc_taskq != NULL)
+		bwfm_detach(bwfm, 0);
+	bwfm_pci_cleanup(sc);		/* frees sc */
+	return 1;
+}
+
+/*
+ * Stop the dongle before its DMA memory goes away: interrupts off, then
+ * the chip reset by the ChipCommon watchdog (brcmf_pcie_remove ->
+ * brcmf_pcie_reset_device), so that the firmware no longer touches host
+ * memory.  Also what quiesce(9E) does, without sleeping.
+ */
+void
+bwfm_pci_hw_stop(struct bwfm_pci_softc *sc)
+{
+	struct bwfm_softc *bwfm = (void *)sc;
+
+	if (sc->sc_intrh != NULL)
+		(void) bwfm_illumos_intr_disable(sc->sc_intrh,
+		    sc->sc_intr_cap);
+	if (bwfm_chip_get_core(bwfm, BWFM_AGENT_CORE_PCIE2) == NULL)
+		return;
+	bwfm_pci_select_core(sc, BWFM_AGENT_CORE_PCIE2);
+	bwfm_pci_intr_disable(sc);
+	(void) bwfm_pci_buscore_reset(bwfm);
+	sc->sc_initialized = 0;
+	sc->sc_rings_up = 0;
+}
+
+int
+bwfm_pci_detach(dev_info_t *dip)
+{
+	struct bwfm_pci_softc *sc = ddi_get_driver_private(dip);
+	struct bwfm_softc *bwfm = (void *)sc;
+
+	if (sc == NULL)
+		return 0;
+	if (bwfm->sc_mh != NULL && bwfm_illumos_mac_detach(bwfm) != 0)
+		return 1;
+	bwfm_pci_hw_stop(sc);
+	bwfm_detach(bwfm, 0);
+	bwfm_pci_cleanup(sc);
+	return 0;
+}
+
+int
+bwfm_pci_quiesce(dev_info_t *dip)
+{
+	struct bwfm_pci_softc *sc = ddi_get_driver_private(dip);
+
+	if (sc == NULL)
+		return 0;
+	/* no locks, no sleeping: interrupts off, chip in reset */
+	bwfm_pci_select_core(sc, BWFM_AGENT_CORE_PCIE2);
+	bwfm_pci_intr_disable(sc);
+	bwfm_pci_select_core(sc, BWFM_AGENT_CORE_CHIPCOMMON);
+	bus_space_write_4(sc->sc_reg_iot, sc->sc_reg_ioh,
+	    BWFM_CHIP_REG_WATCHDOG, 4);
+	drv_usecwait(100 * 1000);
+	return 0;
+}
+
+""" + e.s[b:]
+
+e.rep("""#if defined(__HAVE_FDT)
+	if (bwfm_pci_read_otp(sc)) {
+		printf("%s: cannot read OTP\\n", DEVNAME(sc));
+		return 1;
+	}
+#endif
+""", """	/* illumos: Apple's x86 Macs have no device tree, but the OTP */
+	if (bwfm_pci_read_otp(sc)) {
+		printf("%s: cannot read OTP\\n", DEVNAME(sc));
+		return 1;
+	}
+""")
+e.rep("""	if (bwfm_loadfirmware(bwfm, chip, "-pcie", &ucode, &size,
+	    &nvram, &nvsize, &nvlen) != 0)
+		return 1;
+""", """	strlcpy(bwfm->sc_chip.ch_name, chip, sizeof(bwfm->sc_chip.ch_name));
+	printf("%s: chip %x rev %u (%s), RAM 0x%x at 0x%x, board %s%s%s\\n",
+	    DEVNAME(sc), bwfm->sc_chip.ch_chip, bwfm->sc_chip.ch_chiprev,
+	    chip, bwfm->sc_chip.ch_ramsize, bwfm->sc_chip.ch_rambase,
+	    bwfm->sc_board_type[0] ? bwfm->sc_board_type : "-",
+	    bwfm->sc_otp_valid ? " OTP " : "",
+	    bwfm->sc_otp_valid ? bwfm->sc_module : "");
+
+	if (bwfm_loadfirmware(bwfm, chip, "-pcie", &ucode, &size,
+	    &nvram, &nvsize, &nvlen) != 0)
+		return 1;
+	if (bwfm->sc_stage < 2) {
+		printf("%s: bwfm-init-stage 1: not starting the firmware\\n",
+		    DEVNAME(sc));
+		free(ucode, M_DEVBUF, size);
+		free(nvram, M_DEVBUF, nvsize);
+		return 0;
+	}
+""")
+e.rep("""	sc->sc_shared_flags = bus_space_read_4(sc->sc_tcm_iot, sc->sc_tcm_ioh,
+	    sc->sc_shared_address + BWFM_SHARED_INFO);""", """	sc->sc_shared_flags = bus_space_read_4(sc->sc_tcm_iot, sc->sc_tcm_ioh,
+	    sc->sc_shared_address + BWFM_SHARED_INFO);
+	printf("%s: firmware up, shared RAM at 0x%08x, flags 0x%08x\\n",
+	    DEVNAME(sc), sc->sc_shared_address, sc->sc_shared_flags);""")
+e.rep("""	/* Read ring information. */
+	bus_space_read_region_1(sc->sc_tcm_iot, sc->sc_tcm_ioh,
+	    sc->sc_ring_info_addr, (void *)&ringinfo, sizeof(ringinfo));
+""", """	sc->sc_console_readidx = 0;
+	bwfm_pci_debug_console(sc);
+	if (bwfm->sc_stage < 3) {
+		printf("%s: bwfm-init-stage 2: stopping the firmware\\n",
+		    DEVNAME(sc));
+		bwfm_pci_hw_stop(sc);
+		return 0;
+	}
+
+	/* Read ring information. */
+	bus_space_read_region_1(sc->sc_tcm_iot, sc->sc_tcm_ioh,
+	    sc->sc_ring_info_addr, (void *)&ringinfo, sizeof(ringinfo));
+""")
+e.rep("""	sc->sc_flowrings = malloc(sc->sc_max_flowrings *
+	    sizeof(struct bwfm_pci_msgring), M_DEVBUF, M_WAITOK | M_ZERO);
+	for (i = 0; i < sc->sc_max_flowrings; i++) {
+		struct bwfm_pci_msgring *ring = &sc->sc_flowrings[i];
+		ring->w_idx_addr = h2d_w_idx_ptr + (i + 2) * idx_offset;
+		ring->r_idx_addr = h2d_r_idx_ptr + (i + 2) * idx_offset;
+	}""", """	sc->sc_flowrings = malloc(sc->sc_max_flowrings *
+	    sizeof(struct bwfm_pci_msgring), M_DEVBUF, M_WAITOK | M_ZERO);
+	for (i = 0; i < sc->sc_max_flowrings; i++) {
+		struct bwfm_pci_msgring *ring = &sc->sc_flowrings[i];
+		ring->w_idx_addr = h2d_w_idx_ptr + (i + 2) * idx_offset;
+		ring->r_idx_addr = h2d_r_idx_ptr + (i + 2) * idx_offset;
+		cv_init(&ring->cv, NULL, CV_DRIVER, NULL);
+	}""")
+e.rep("""	bwfm_pci_select_core(sc, BWFM_AGENT_CORE_PCIE2);
+	bwfm_pci_intr_enable(sc);
+	bwfm_pci_hostready(sc);
+
+	/* Maps RX mbufs to a packet id and back. */""", """	/* Maps RX mbufs to a packet id and back. */""")
+e.rep("""	if_rxr_init(&sc->sc_rxbuf_ring, min(256, sc->sc_max_rxbufpost),
+	    sc->sc_max_rxbufpost);
+	if_rxr_init(&sc->sc_ioctl_ring, 8, 8);
+	if_rxr_init(&sc->sc_event_ring, 8, 8);
+	bwfm_pci_fill_rx_rings(sc);
+
+	TAILQ_INIT(&sc->sc_ioctlq);
+
+#ifdef BWFM_DEBUG
+	sc->sc_console_readidx = 0;
+	bwfm_pci_debug_console(sc);
+#endif
+
+	sc->sc_initialized = 1;
+	return 0;
+""", """	if_rxr_init(&sc->sc_rxbuf_ring, min(256, sc->sc_max_rxbufpost),
+	    sc->sc_max_rxbufpost);
+	if_rxr_init(&sc->sc_ioctl_ring, 8, 8);
+	if_rxr_init(&sc->sc_event_ring, 8, 8);
+
+	/*
+	 * illumos: the rings and their buffers are complete before the
+	 * dongle may interrupt (OpenBSD enables the mailbox interrupt
+	 * before the packet id maps exist; harmless there under spl).
+	 */
+	mutex_enter(&bwfm->sc_mtx);
+	sc->sc_rings_up = 1;
+	sc->sc_initialized = 1;
+	bwfm_pci_select_core(sc, BWFM_AGENT_CORE_PCIE2);
+	bwfm_pci_intr_enable(sc);
+	bwfm_pci_hostready(sc);
+	bwfm_pci_fill_rx_rings(sc);
+	mutex_exit(&bwfm->sc_mtx);
+
+	bwfm_pci_debug_console(sc);
+	return 0;
+""")
+
+# load_microcode: the reset vector is little-endian
+e.rep("""	bwfm_chip_set_active(bwfm, *(uint32_t *)ucode);""",
+      """	bwfm_chip_set_active(bwfm, letoh32(*(uint32_t *)ucode));""")
+
+
+e.func_replace("bwfm_pci_cleanup", """void
+bwfm_pci_cleanup(struct bwfm_pci_softc *sc)
+{
+	struct bwfm_softc *bwfm = (void *)sc;
+	int i;
+
+	/* illumos: also after a partial bwfm_pci_preinit */
+	if (sc->sc_rx_pkts.pkts != NULL) {
+		for (i = 0; i < BWFM_NUM_RX_PKTIDS; i++) {
+			bus_dmamap_destroy(sc->sc_dmat,
+			    sc->sc_rx_pkts.pkts[i].bb_map);
+			if (sc->sc_rx_pkts.pkts[i].bb_m)
+				m_freem(sc->sc_rx_pkts.pkts[i].bb_m);
+		}
+		free(sc->sc_rx_pkts.pkts, M_DEVBUF, BWFM_NUM_RX_PKTIDS *
+		    sizeof(struct bwfm_pci_buf));
+		sc->sc_rx_pkts.pkts = NULL;
+	}
+
+	if (sc->sc_tx_pkts.pkts != NULL) {
+		for (i = 0; i < BWFM_NUM_TX_PKTIDS; i++) {
+			bus_dmamap_destroy(sc->sc_dmat,
+			    sc->sc_tx_pkts.pkts[i].bb_map);
+			if (sc->sc_tx_pkts.pkts[i].bb_m)
+				m_freem(sc->sc_tx_pkts.pkts[i].bb_m);
+		}
+		free(sc->sc_tx_pkts.pkts, M_DEVBUF, BWFM_NUM_TX_PKTIDS *
+		    sizeof(struct bwfm_pci_buf));
+		sc->sc_tx_pkts.pkts = NULL;
+	}
+
+	if (sc->sc_ioctl_pkts.pkts != NULL) {
+		for (i = 0; i < BWFM_NUM_IOCTL_PKTIDS; i++) {
+			bus_dmamap_destroy(sc->sc_dmat,
+			    sc->sc_ioctl_pkts.pkts[i].bb_map);
+			if (sc->sc_ioctl_pkts.pkts[i].bb_m)
+				m_freem(sc->sc_ioctl_pkts.pkts[i].bb_m);
+		}
+		free(sc->sc_ioctl_pkts.pkts, M_DEVBUF, BWFM_NUM_IOCTL_PKTIDS *
+		    sizeof(struct bwfm_pci_buf));
+		sc->sc_ioctl_pkts.pkts = NULL;
+	}
+
+	if (sc->sc_flowrings != NULL) {
+		for (i = 0; i < sc->sc_max_flowrings; i++) {
+			if (sc->sc_flowrings[i].status >= RING_OPEN)
+				bwfm_pci_dmamem_free(sc,
+				    sc->sc_flowrings[i].ring);
+			cv_destroy(&sc->sc_flowrings[i].cv);
+		}
+		free(sc->sc_flowrings, M_DEVBUF, sc->sc_max_flowrings *
+		    sizeof(struct bwfm_pci_msgring));
+		sc->sc_flowrings = NULL;
+	}
+
+#define	BWFM_PCI_DMAMEM_FREE(x)	do {					\\
+	if ((x) != NULL) {						\\
+		bwfm_pci_dmamem_free(sc, (x));				\\
+		(x) = NULL;						\\
+	}								\\
+	_NOTE(CONSTCOND) } while (0)
+	BWFM_PCI_DMAMEM_FREE(sc->sc_ringupd_buf);
+	BWFM_PCI_DMAMEM_FREE(sc->sc_scratch_buf);
+	BWFM_PCI_DMAMEM_FREE(sc->sc_rx_complete.ring);
+	BWFM_PCI_DMAMEM_FREE(sc->sc_tx_complete.ring);
+	BWFM_PCI_DMAMEM_FREE(sc->sc_ctrl_complete.ring);
+	BWFM_PCI_DMAMEM_FREE(sc->sc_rxpost_submit.ring);
+	BWFM_PCI_DMAMEM_FREE(sc->sc_ctrl_submit.ring);
+	BWFM_PCI_DMAMEM_FREE(sc->sc_dma_idx_buf);
+#undef	BWFM_PCI_DMAMEM_FREE
+
+	sc->sc_initialized = 0;
+
+	/* illumos: the attachment's own resources */
+	if (sc->sc_dip != NULL && ddi_get_driver_private(sc->sc_dip) == sc) {
+		bwfm_chip_detach(bwfm);
+		bwfm_illumos_intr_teardown(sc->sc_intrh, sc->sc_intr_cap);
+		if (sc->sc_intrh != NULL) {
+			cv_destroy(&bwfm->sc_ioctl_cv);
+			mutex_destroy(&bwfm->sc_cmd_mtx);
+			mutex_destroy(&bwfm->sc_mtx);
+		}
+		bwfm_illumos_pci_teardown(&sc->sc_pc, &sc->sc_reg_iot,
+		    &sc->sc_tcm_iot);
+		ddi_set_driver_private(sc->sc_dip, NULL);
+		kmem_free(sc, sizeof(*sc));
+	}
+}""")
+
+# OTP: on every platform; Linux's tuple semantics (bwfm_otp_parse)
+e.rep("""#if defined(__HAVE_FDT)
+int
+bwfm_pci_read_otp(struct bwfm_pci_softc *sc)""", """int
+bwfm_pci_read_otp(struct bwfm_pci_softc *sc)""")
+e.rep("""	for (i = 0; i < (words * sizeof(uint16_t)) - 1; i += otp[i + 1]) {
+		if (otp[i + 0] == 0)
+			break;
+		if (i + otp[i + 1] > words * sizeof(uint16_t))
+			break;
+		bwfm_pci_process_otp_tuple(sc, otp[i + 0], otp[i + 1],
+		    &otp[i + 2]);
+	}
+
+	free(otp, M_TEMP, words * sizeof(uint16_t));
+	return 0;
+}""", """	/*
+	 * illumos: brcmf_pcie_read_otp's walk and parser (tuple type,
+	 * length, then length bytes; the system vendor tuple's board
+	 * string), on the little-endian words as bytes.
+	 */
+	for (i = 0; i < words; i++)
+		((uint16_t *)otp)[i] = htole16(((uint16_t *)otp)[i]);
+	bwfm->sc_otp_valid = bwfm_otp_parse(otp, words * sizeof(uint16_t),
+	    bwfm->sc_module, bwfm->sc_vendor, bwfm->sc_modrev,
+	    sizeof(bwfm->sc_module));
+	if (!bwfm->sc_otp_valid)
+		printf("%s: no board parameters in the OTP\\n", DEVNAME(sc));
+
+	free(otp, M_TEMP, words * sizeof(uint16_t));
+	return 0;
+}""")
+e.func_delete("bwfm_pci_process_otp_tuple")
+# the #endif that closed the FDT block
+e.rep("""#endif
+
+/* DMA code */""", """/* DMA code */""")
+
+e.func_replace("bwfm_pci_dmamem_alloc", """struct bwfm_pci_dmamem *
+bwfm_pci_dmamem_alloc(struct bwfm_pci_softc *sc, bus_size_t size, bus_size_t align)
+{
+	/* illumos: ddi_dma_mem_alloc, zeroed (bwfm_illumos.c) */
+	return (bwfm_dmamem_alloc(sc->sc_dip, size, align));
+}""")
+e.func_replace("bwfm_pci_dmamem_free", """void
+bwfm_pci_dmamem_free(struct bwfm_pci_softc *sc, struct bwfm_pci_dmamem *bdm)
+{
+	bwfm_dmamem_free(bdm);
+}""")
+
+# --- locking: spl(9) -> the ring mutex (sc_mtx), taken by the callers of
+# the fill functions (interrupt handler, preinit)
+for f in ["bwfm_pci_fill_rx_ioctl_ring", "bwfm_pci_fill_rx_buf_ring"]:
+    a, b = e.func_span(f)
+    body = e.s[a:b]
+    body = body.replace("\tint s, slots;\n", "\tint slots;\n")
+    body = body.replace("\ts = splnet();\n", "\tASSERT(MUTEX_HELD(&sc->sc_sc.sc_mtx));\n")
+    body = body.replace("\tsplx(s);\n", "")
+    e.s = e.s[:a] + body + e.s[b:]
+
+e.rep("""	struct ifnet *ifp = &sc->sc_sc.sc_ic.ic_if;
+	struct msgbuf_ioctl_resp_hdr *resp;""", """	struct msgbuf_ioctl_resp_hdr *resp;""")
+e.s = e.s.replace("\t\t\tifq_restart(&ifp->if_snd);\n", "\t\t\tsc->sc_tx_restart = 1;\n")
+e.s = e.s.replace("\t\tifq_restart(&ifp->if_snd);\n", "\t\tsc->sc_tx_restart = 1;\n")
+e.rep("""			if (bwfm_pci_txdata(&sc->sc_sc, m))
+				m_freem(ring->m);""", """			if (bwfm_pci_txdata(&sc->sc_sc, m))
+				m_freem(m);	/* illumos: was ring->m (NULL) */""")
+e.rep("""		if (d2h->data & BWFM_PCI_D2H_DEV_D3_ACK) {
+			sc->sc_mbdata_done = 1;
+			wakeup(&sc->sc_mbdata_done);
+		}""", """		if (d2h->data & BWFM_PCI_D2H_DEV_D3_ACK) {
+			sc->sc_mbdata_done = 1;
+			cv_broadcast(&sc->sc_sc.sc_ioctl_cv);
+		}""")
+e.rep("""	if (reg & BWFM_PCI_D2H_DEV_D3_ACK) {
+		sc->sc_mbdata_done = 1;
+		wakeup(&sc->sc_mbdata_done);
+	}""", """	if (reg & BWFM_PCI_D2H_DEV_D3_ACK) {
+		sc->sc_mbdata_done = 1;
+		cv_broadcast(&sc->sc_sc.sc_ioctl_cv);
+	}""")
+
+e.s = e.s.replace("prio = ieee80211_classify(ic, m);", "prio = bwfm_classify(m);")
+e.rep("""	tx->flags |= ieee80211_classify(&sc->sc_sc.sc_ic, m) <<
+	    BWFM_MSGBUF_PKT_FLAGS_PRIO_SHIFT;""", """	tx->flags |= bwfm_classify(m) <<
+	    BWFM_MSGBUF_PKT_FLAGS_PRIO_SHIFT;""")
+
+a, b = e.func_span("bwfm_pci_flowring_create_cb")
+body = e.s[a:b]
+body = body.replace("\tuint8_t *da, *sa;\n\tint s;\n", "\tuint8_t *da, *sa;\n")
+body = body.replace("\ts = splnet();\n", "\tmutex_enter(&sc->sc_sc.sc_mtx);\n")
+body = body.replace("\t\tsplx(s);\n", "\t\tmutex_exit(&sc->sc_sc.sc_mtx);\n")
+body = body.replace("\tsplx(s);\n", "\tmutex_exit(&sc->sc_sc.sc_mtx);\n")
+e.s = e.s[:a] + body + e.s[b:]
+
+e.func_replace("bwfm_pci_flowring_delete", """void
+bwfm_pci_flowring_delete(struct bwfm_pci_softc *sc, int flowid)
+{
+	struct msgbuf_tx_flowring_delete_req *req;
+	struct bwfm_pci_msgring *ring;
+	clock_t deadline;
+
+	ring = &sc->sc_flowrings[flowid];
+	if (ring->status != RING_OPEN) {
+		printf("%s: flowring not open\\n", DEVNAME(sc));
+		return;
+	}
+
+	mutex_enter(&sc->sc_sc.sc_mtx);
+	req = bwfm_pci_ring_write_reserve(sc, &sc->sc_ctrl_submit);
+	if (req == NULL) {
+		printf("%s: cannot reserve for flowring\\n", DEVNAME(sc));
+		mutex_exit(&sc->sc_sc.sc_mtx);
+		return;
+	}
+
+	ring->status = RING_CLOSING;
+
+	req->msg.msgtype = MSGBUF_TYPE_FLOW_RING_DELETE;
+	req->msg.ifidx = 0;
+	req->msg.request_id = 0;
+	req->flow_ring_id = letoh16(flowid + 2);
+	req->reason = 0;
+
+	bwfm_pci_ring_write_commit(sc, &sc->sc_ctrl_submit);
+
+	/* illumos: tsleep_nsec(ring, 2 s) */
+	deadline = ddi_get_lbolt() + drv_usectohz(2000000);
+	while (ring->status != RING_CLOSED &&
+	    cv_timedwait(&ring->cv, &sc->sc_sc.sc_mtx, deadline) != -1)
+		;
+	mutex_exit(&sc->sc_sc.sc_mtx);
+	if (ring->status != RING_CLOSED)
+		printf("%s: flowring not closing\\n", DEVNAME(sc));
+}""")
+e.func_replace("bwfm_pci_flowring_delete_cb", """void
+bwfm_pci_flowring_delete_cb(struct bwfm_softc *bwfm, void *arg)
+{
+	struct bwfm_pci_softc *sc = (void *)bwfm;
+	struct bwfm_cmd_flowring_create *cmd = arg;
+	struct bwfm_pci_msgring *ring;
+
+	ring = &sc->sc_flowrings[cmd->flowid];
+	bwfm_pci_dmamem_free(sc, ring->ring);
+	mutex_enter(&sc->sc_sc.sc_mtx);
+	ring->ring = NULL;
+	ring->status = RING_CLOSED;
+	cv_broadcast(&ring->cv);
+	mutex_exit(&sc->sc_sc.sc_mtx);
+}""")
+# stop: called from mc_stop; txcheck/txdata: from mc_tx with sc_mtx held
+e.rep("""	/* If we are transitioning, we cannot send. */""",
+      """	ASSERT(MUTEX_HELD(&sc->sc_sc.sc_mtx));
+	/* If we are transitioning, we cannot send. */""")
+
+e.func_replace("bwfm_pci_debug_console", """void
+bwfm_pci_debug_console(struct bwfm_pci_softc *sc)
+{
+	/*
+	 * illumos: the firmware's console as messages, a line at a time
+	 * ("?" = verbose boot / dmesg only), as brcmf_pcie_bus_console_read.
+	 */
+	char line[128];
+	size_t n = 0;
+	uint32_t newidx;
+
+	if (sc->sc_console_buf_size == 0 ||
+	    sc->sc_console_buf_size > sc->sc_tcm_ios)
+		return;
+	newidx = bus_space_read_4(sc->sc_tcm_iot, sc->sc_tcm_ioh,
+	    sc->sc_console_base_addr + BWFM_CONSOLE_WRITEIDX);
+	if (newidx >= sc->sc_console_buf_size)
+		return;
+
+	while (newidx != sc->sc_console_readidx) {
+		uint8_t ch = bus_space_read_1(sc->sc_tcm_iot, sc->sc_tcm_ioh,
+		    sc->sc_console_buf_addr + sc->sc_console_readidx);
+		sc->sc_console_readidx++;
+		if (sc->sc_console_readidx == sc->sc_console_buf_size)
+			sc->sc_console_readidx = 0;
+		if (ch == '\\r')
+			continue;
+		if (ch == '\\n' || n == sizeof(line) - 1) {
+			line[n] = '\\0';
+			if (n > 0)
+				dev_err(sc->sc_dip, CE_CONT, "?fw: %s\\n", line);
+			n = 0;
+			if (ch == '\\n')
+				continue;
+		}
+		line[n++] = (ch >= 0x20 && ch < 0x7f) ? ch : '.';
+	}
+	if (n > 0) {
+		line[n] = '\\0';
+		dev_err(sc->sc_dip, CE_CONT, "?fw: %s\\n", line);
+	}
+}""")
+e.rep("""#ifdef BWFM_DEBUG
+void
+bwfm_pci_debug_console(struct bwfm_pci_softc *sc)""", """void
+bwfm_pci_debug_console(struct bwfm_pci_softc *sc)""")
+e.rep("""		dev_err(sc->sc_dip, CE_CONT, "?fw: %s\\n", line);
+	}
+}
+#endif
+""", """		dev_err(sc->sc_dip, CE_CONT, "?fw: %s\\n", line);
+	}
+}
+""")
+
+e.func_replace("bwfm_pci_intr", """uint_t
+bwfm_pci_intr(caddr_t arg1, caddr_t arg2)
+{
+	struct bwfm_pci_softc *sc = (void *)arg1;
+	struct bwfm_softc *bwfm = (void *)sc;
+	struct mbuf_list ml = MBUF_LIST_INITIALIZER();
+	uint32_t status, mask;
+	int restart;
+
+	mutex_enter(&bwfm->sc_mtx);
+	if (!sc->sc_initialized || !sc->sc_rings_up) {
+		mutex_exit(&bwfm->sc_mtx);
+		return DDI_INTR_UNCLAIMED;
+	}
+
+	status = bwfm_pci_intr_status(sc);
+	/* FIXME: interrupt status seems to be zero? */
+	if (status == 0 && sc->sc_pcireg64)
+		status |= BWFM_PCI_64_PCIE2REG_MAILBOXMASK_INT_D2H_DB;
+	if (status == 0 || status == 0xffffffff) {
+		mutex_exit(&bwfm->sc_mtx);
+		return DDI_INTR_UNCLAIMED;
+	}
+
+	bwfm_pci_intr_disable(sc);
+	bwfm_pci_intr_ack(sc, status);
+
+	if (!sc->sc_pcireg64 &&
+	    (status & (BWFM_PCI_PCIE2REG_MAILBOXMASK_INT_FN0_0 |
+	    BWFM_PCI_PCIE2REG_MAILBOXMASK_INT_FN0_1)))
+		bwfm_pci_handle_mb_data(sc);
+
+	mask = BWFM_PCI_PCIE2REG_MAILBOXMASK_INT_D2H_DB;
+	if (sc->sc_pcireg64)
+		mask = BWFM_PCI_64_PCIE2REG_MAILBOXMASK_INT_D2H_DB;
+
+	if (status & mask) {
+		bwfm_pci_ring_rx(sc, &sc->sc_ctrl_complete, &ml);
+		bwfm_pci_ring_rx(sc, &sc->sc_rx_complete, &ml);
+		bwfm_pci_ring_rx(sc, &sc->sc_tx_complete, &ml);
+	}
+
+	bwfm_pci_intr_enable(sc);
+	restart = sc->sc_tx_restart;
+	sc->sc_tx_restart = 0;
+	mutex_exit(&bwfm->sc_mtx);
+
+	/* illumos: up the stack without the ring lock */
+	if (!ml_empty(&ml))
+		bwfm_mac_rx(bwfm, &ml);
+	if (restart)
+		bwfm_tx_update(bwfm);
+	return DDI_INTR_CLAIMED;
+}""")
+
+e.func_replace("bwfm_pci_msgbuf_query_dcmd", """int
+bwfm_pci_msgbuf_query_dcmd(struct bwfm_softc *bwfm, int ifidx,
+    int cmd, char *buf, size_t *len)
+{
+	struct bwfm_pci_softc *sc = (void *)bwfm;
+	struct msgbuf_ioctl_req_hdr *req;
+	struct bwfm_pci_ioctl *ctl;
+	struct mbuf *m;
+	uint32_t pktid;
+	paddr_t paddr;
+	size_t buflen;
+	clock_t deadline;
+
+	buflen = min(*len, BWFM_DMA_H2D_IOCTL_BUF_LEN);
+	m = MCLGETL(NULL, M_WAITOK, buflen);
+	if (m == NULL)
+		return 1;
+	m->m_len = m->m_pkthdr.len = buflen;
+
+	if (buf)
+		memcpy(mtod(m, char *), buf, buflen);
+	else
+		memset(mtod(m, char *), 0, buflen);
+
+	/* illumos: allocated before the ring lock is taken */
+	ctl = malloc(sizeof(*ctl), M_TEMP, M_WAITOK|M_ZERO);
+
+	mutex_enter(&bwfm->sc_mtx);
+	if (!sc->sc_rings_up) {
+		mutex_exit(&bwfm->sc_mtx);
+		free(ctl, M_TEMP, sizeof(*ctl));
+		m_freem(m);
+		return 1;
+	}
+	req = bwfm_pci_ring_write_reserve(sc, &sc->sc_ctrl_submit);
+	if (req == NULL) {
+		mutex_exit(&bwfm->sc_mtx);
+		free(ctl, M_TEMP, sizeof(*ctl));
+		m_freem(m);
+		return 1;
+	}
+
+	if (bwfm_pci_pktid_new(sc, &sc->sc_ioctl_pkts, m, &pktid, &paddr)) {
+		bwfm_pci_ring_write_cancel(sc, &sc->sc_ctrl_submit, 1);
+		mutex_exit(&bwfm->sc_mtx);
+		free(ctl, M_TEMP, sizeof(*ctl));
+		m_freem(m);
+		return 1;
+	}
+
+	ctl->transid = sc->sc_ioctl_transid++;
+	TAILQ_INSERT_TAIL(&sc->sc_ioctlq, ctl, next);
+
+	req->msg.msgtype = MSGBUF_TYPE_IOCTLPTR_REQ;
+	req->msg.ifidx = 0;
+	req->msg.flags = 0;
+	req->msg.request_id = htole32(pktid);
+	req->cmd = htole32(cmd);
+	req->output_buf_len = htole16(*len);
+	req->trans_id = htole16(ctl->transid);
+
+	req->input_buf_len = htole16(m->m_len);
+	req->req_buf_addr.high_addr = htole32((uint64_t)paddr >> 32);
+	req->req_buf_addr.low_addr = htole32(paddr & 0xffffffff);
+
+	bwfm_pci_ring_write_commit(sc, &sc->sc_ctrl_submit);
+
+	/* illumos: tsleep_nsec(ctl, 5 s) */
+	deadline = ddi_get_lbolt() + drv_usectohz(5000000);
+	while (!ctl->done &&
+	    cv_timedwait(&bwfm->sc_ioctl_cv, &bwfm->sc_mtx, deadline) != -1)
+		;
+	TAILQ_REMOVE(&sc->sc_ioctlq, ctl, next);
+	mutex_exit(&bwfm->sc_mtx);
+
+	if (ctl->m == NULL) {
+		if (!ctl->done) {
+			printf("%s: ioctl 0x%x timed out\\n", DEVNAME(sc), cmd);
+			bwfm_pci_debug_console(sc);
+		}
+		free(ctl, M_TEMP, sizeof(*ctl));
+		return 1;
+	}
+
+	/*
+	 * illumos: not m->m_len -- the request mbuf belongs to the ioctl
+	 * packet id map and may already be freed by IOCTLPTR_REQ_ACK.
+	 */
+	*len = min(ctl->retlen, buflen);
+	*len = min(*len, ctl->m->m_len);
+	if (buf)
+		m_copydata(ctl->m, 0, *len, buf);
+	m_freem(ctl->m);
+
+	if (ctl->status < 0) {
+		free(ctl, M_TEMP, sizeof(*ctl));
+		return 1;
+	}
+
+	free(ctl, M_TEMP, sizeof(*ctl));
+	return 0;
+}""")
+e.rep("""		ctl->m = m;
+		ctl->retlen = letoh16(resp->resp_len);
+		ctl->status = letoh16(resp->compl_hdr.status);
+		wakeup(ctl);
+		return;""", """		ctl->m = m;
+		ctl->retlen = letoh16(resp->resp_len);
+		ctl->status = letoh16(resp->compl_hdr.status);
+		ctl->done = 1;
+		cv_broadcast(&sc->sc_sc.sc_ioctl_cv);
+		return;""")
+e.rep("""	m_freem(m);
+}
+
+int
+bwfm_pci_msgbuf_h2d_mb_write""", """	if (m != NULL)
+		m_freem(m);
+}
+
+int
+bwfm_pci_msgbuf_h2d_mb_write""")
+a, b = e.func_span("bwfm_pci_msgbuf_h2d_mb_write")
+body = e.s[a:b]
+body = body.replace("\tint s;\n\n\ts = splnet();\n", "\n\tmutex_enter(&sc->sc_sc.sc_mtx);\n")
+body = body.replace("\t\tsplx(s);\n", "\t\tmutex_exit(&sc->sc_sc.sc_mtx);\n")
+body = body.replace("\tsplx(s);\n", "\tmutex_exit(&sc->sc_sc.sc_mtx);\n")
+e.s = e.s[:a] + body + e.s[b:]
+
+# illumos: the lengths the dongle reports are bounded by the buffer
+e.rep("""		m->m_len = m->m_pkthdr.len = letoh16(event->event_data_len);""",
+      """		m->m_len = m->m_pkthdr.len = min(letoh16(event->event_data_len),
+		    bwfm_mbuf_avail(m));""")
+e.rep("""		m->m_len = m->m_pkthdr.len = letoh16(rx->data_len);""",
+      """		m->m_len = m->m_pkthdr.len = min(letoh16(rx->data_len),
+		    bwfm_mbuf_avail(m));""")
+
+e.s = re.sub(r"(?<![_a-zA-Z])delay\(", "DELAY(", e.s)
+e.save()
