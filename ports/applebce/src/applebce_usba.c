@@ -91,7 +91,12 @@ int applebce_debug = 0;
  * keeps the camera's LED on.  A port whose listed device was removed is
  * suspended too, and resumed before hubd resets it.  0: off.
  */
-int applebce_autosuspend = 1;
+/*
+ * Off by default: a suspended port did not turn the camera off on the
+ * 16,1, and the first sign of both wedges of the T2's USB host was a
+ * port command (PORT_SUSPEND) or a control request.
+ */
+int applebce_autosuspend = 0;
 int applebce_autosuspend_ms = 2000;
 
 /*

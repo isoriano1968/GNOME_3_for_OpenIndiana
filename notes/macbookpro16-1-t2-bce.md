@@ -390,3 +390,26 @@ the internal keyboard.
   then -tb-<appletb> (or -bce-<applebce>), never an existing name.
   Kit ~/t2-test7: only appletb 64195e46 (+ tools, agent, mac-input) on
   the d79d9dfc BE; appleaudio stays d5f4bf59.
+- 2026-12-03 08:20, BE ...-tb-64195e46: the T2's USB host (VHCI) stopped
+  answering during fullscreen VLC (no input): first sign the idle agent's
+  dim SET_REPORT to 8102 ep0 ("timeout in state 2" = setup posted, never
+  completed), then every command (0x42, 0x44) without reply; keyboard,
+  trackpad and Touch Bar dead, system and disk fine. The 01:40 login
+  hang began with "VHCI command 0x13 (PORT_SUSPEND): no reply" right after
+  appleaudio opened Speaker + Mic. Our request is what Linux
+  hid-appletb-bl sends (feature report 0xff12:0x21 with aux 0x20 = 1, on
+  1 / dim 3 / off 4, class SET_REPORT to the interface, length from the
+  descriptor) and the same request (on) worked at attach: the VHCI was
+  most likely wedged already. Both times the host was busy (login, video);
+  the T2 counts on the timestamp written every 125 ms, which ran from a
+  DDI_IPL_0 periodic (a kernel thread). Changes (applebce 591e2c34):
+  - the timestamp tick at DDI_IPL_1 (soft interrupt), lock-free;
+    bce_ts_late counts ticks more than 500 ms apart (shown in the wedge
+    message, to confirm or drop this theory);
+  - 3 commands in a row without reply: the VHCI counts as wedged and
+    commands fail at once until the T2 sends anything (no more seconds
+    of waiting in hubd, clients, the task queue);
+  - autosuspend off by default (no LED gain, and a port command was the
+    first failure at 01:40).
+  Recovery of a wedged VHCI without a reboot: none known; the reference
+  drivers have no reset path but the T2 itself (which takes the SSD).

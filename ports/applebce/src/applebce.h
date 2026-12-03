@@ -115,9 +115,10 @@ struct applebce {
 	uint64_t		ab_mb_reply;
 
 	/* timestamp */
-	kmutex_t		ab_ts_lock;
+	kmutex_t		ab_ts_lock;	/* unused (lock-free tick) */
 	ddi_periodic_t		ab_ts_periodic;
-	boolean_t		ab_ts_on;
+	volatile boolean_t	ab_ts_on;
+	hrtime_t		ab_ts_last;
 
 	/* queues */
 	kmutex_t		ab_q_lock;	/* ab_q[] and qid allocation */
@@ -138,6 +139,7 @@ extern applebce_t *applebce_hold(void);	/* for appleaudio */
 extern void applebce_rele(applebce_t *);
 
 /* applebce_bce.c */
+extern uint_t bce_ts_late;
 extern int bce_init(applebce_t *);
 extern void bce_fini(applebce_t *);
 extern void bce_quiesce(applebce_t *);

@@ -207,6 +207,15 @@ vh_evq_cb(bce_sq_t *sq, void *arg)
 
 		if (dn.bdn_status != BCE_CQE_SUCCESS)
 			continue;
+		if (vh->vh_dead) {
+			mutex_enter(&vh->vh_cmd_lock);
+			if (vh->vh_dead)
+				dev_err(vh->vh_ab->ab_dip, CE_NOTE, "!the T2's USB "
+				    "host answers again");
+			vh->vh_dead = B_FALSE;
+			vh->vh_noreply = 0;
+			mutex_exit(&vh->vh_cmd_lock);
+		}
 		if (m.bv_cmd & BCE_VMSG_REPLY) {
 			mutex_enter(&vh->vh_cmd_lock);
 			if (vh->vh_cmd_wait != 0 &&
@@ -272,6 +281,8 @@ vh_cmd(bce_vhci_t *vh, uint16_t cmd, uint32_t p1, uint64_t p2,
 	m.bv_param1 = p1;
 	m.bv_param2 = p2;
 
+	if (vh->vh_dead)
+		return (ETIMEDOUT);
 	mutex_enter(&vh->vh_cmd_serial);
 	mutex_enter(&vh->vh_cmd_lock);
 	vh->vh_cmd_wait = cmd;
@@ -318,6 +329,19 @@ vh_cmd(bce_vhci_t *vh, uint16_t cmd, uint32_t p1, uint64_t p2,
 	mutex_exit(&vh->vh_cmd_lock);
 	mutex_exit(&vh->vh_cmd_serial);
 
+	mutex_enter(&vh->vh_cmd_lock);
+	if (ret == ETIMEDOUT) {
+		if (++vh->vh_noreply >= VH_DEAD_AFTER && !vh->vh_dead) {
+			vh->vh_dead = B_TRUE;
+			dev_err(vh->vh_ab->ab_dip, CE_WARN, "the T2's USB host "
+			    "does not answer (%u commands); its devices stop "
+			    "until it does (late timestamp ticks: %u)",
+			    vh->vh_noreply, bce_ts_late);
+		}
+	} else {
+		vh->vh_noreply = 0;
+	}
+	mutex_exit(&vh->vh_cmd_lock);
 	if (ret == ETIMEDOUT) {
 		/* cancel it, so the T2 does not answer a later command */
 		bzero(&m, sizeof (m));

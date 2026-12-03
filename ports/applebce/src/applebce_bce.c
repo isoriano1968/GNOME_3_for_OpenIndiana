@@ -233,22 +233,32 @@ bce_intr_mbox(caddr_t arg1, caddr_t arg2)
  * Timestamp: the T2 keeps its clock in step with the host's monotonic
  * time, written every 125 ms (low word first, at +8, then high at +0).
  * gethrtime() is never slewed, as the T2 expects.
+ *
+ * The T2 counts on these writes: the T2's USB host stopped answering
+ * twice while the host was busy (a GNOME login, fullscreen video).  So
+ * the tick runs at soft interrupt level 1, where no busy thread holds it
+ * back (DDI_IPL_0 runs it from a kernel thread), and takes no lock:
+ * ab_ts_on is only cleared before ddi_periodic_delete(), which waits for
+ * a running tick.  bce_ts_late counts ticks more than 500 ms apart.
  */
+uint_t bce_ts_late;
+
 static void
 bce_ts_tick(void *arg)
 {
 	applebce_t *ab = arg;
 	hrtime_t now;
 
-	mutex_enter(&ab->ab_ts_lock);
-	if (ab->ab_ts_on) {
-		(void) mb_get32(ab, BCE_TS + 8);
-		membar_consumer();
-		now = gethrtime();
-		mb_put32(ab, BCE_TS + 8, (uint32_t)now);
-		mb_put32(ab, BCE_TS, (uint32_t)((uint64_t)now >> 32));
-	}
-	mutex_exit(&ab->ab_ts_lock);
+	if (!ab->ab_ts_on)
+		return;
+	(void) mb_get32(ab, BCE_TS + 8);
+	membar_consumer();
+	now = gethrtime();
+	if (ab->ab_ts_last != 0 && now - ab->ab_ts_last > 500000000LL)
+		bce_ts_late++;
+	ab->ab_ts_last = now;
+	mb_put32(ab, BCE_TS + 8, (uint32_t)now);
+	mb_put32(ab, BCE_TS, (uint32_t)((uint64_t)now >> 32));
 }
 
 static void
@@ -256,21 +266,20 @@ bce_ts_start(applebce_t *ab)
 {
 	(void) mb_get32(ab, BCE_TS);
 	membar_consumer();
-	mutex_enter(&ab->ab_ts_lock);
 	mb_put32(ab, BCE_TS + 8, BCE_TS_START_COLD);
 	mb_put32(ab, BCE_TS, (uint32_t)-1);
+	ab->ab_ts_last = 0;
+	membar_producer();
 	ab->ab_ts_on = B_TRUE;
-	mutex_exit(&ab->ab_ts_lock);
 	ab->ab_ts_periodic = ddi_periodic_add(bce_ts_tick, ab,
-	    BCE_TS_INTERVAL_NS, DDI_IPL_0);
+	    BCE_TS_INTERVAL_NS, DDI_IPL_1);
 }
 
 static void
 bce_ts_stop(applebce_t *ab)
 {
-	mutex_enter(&ab->ab_ts_lock);
 	ab->ab_ts_on = B_FALSE;
-	mutex_exit(&ab->ab_ts_lock);
+	membar_producer();
 	if (ab->ab_ts_periodic != NULL) {
 		ddi_periodic_delete(ab->ab_ts_periodic);
 		ab->ab_ts_periodic = NULL;

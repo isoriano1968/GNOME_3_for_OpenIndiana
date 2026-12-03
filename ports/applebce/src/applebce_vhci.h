@@ -26,6 +26,7 @@
 #define	VH_CMD_TIMEOUT_US	(2 * 1000000)
 #define	VH_CMD_TIMEOUT_LONG_US	(30 * 1000000)	/* controller, port pm */
 #define	VH_EV_RING		256
+#define	VH_DEAD_AFTER		3
 
 typedef enum {
 	VQ_CMD = 0,
@@ -84,6 +85,15 @@ typedef struct bce_vhci {
 	uint_t		vh_ev_lost;
 	ddi_taskq_t	*vh_tq;
 	boolean_t	vh_tq_queued;
+
+	/*
+	 * Commands without a reply in a row; from VH_DEAD_AFTER on, the
+	 * T2's USB host counts as wedged: commands fail at once instead of
+	 * holding every caller (hubd, clients, the task queue) for seconds,
+	 * until the T2 sends anything again.
+	 */
+	uint_t		vh_noreply;
+	boolean_t	vh_dead;
 
 	uint32_t	vh_port_mask;
 	uint_t		vh_nports;
