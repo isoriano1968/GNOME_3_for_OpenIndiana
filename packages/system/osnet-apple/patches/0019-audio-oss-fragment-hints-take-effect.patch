@@ -1,0 +1,87 @@
+From: isoriano1968 <81116077+isoriano1968@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 22:00:00 +0100
+Subject: [PATCH] NNNNN audio: SNDCTL_DSP_SETFRAGMENT and SNDCTL_DSP_POLICY have no effect
+
+The OSS personality stores the latency hints of SNDCTL_DSP_SETFRAGMENT and
+SNDCTL_DSP_POLICY with auclnt_set_latency(), but a stream's buffer is
+sized only in auimpl_format_setup(), which runs when the stream's engine
+or format is set up.  An OSS client asking for the default format (16-bit
+stereo at 48 kHz, as PulseAudio's module-oss does) never sets it up
+again, so every OSS stream keeps the whole 64 KB buffer: 340 ms with
+PulseAudio, whose sink latency is that buffer (pactl: buffer_size 65280,
+"Latency 385 ms" on a MacBook Pro 16,1 with appleaudio; game sounds came
+late).  Size the open streams' buffers from the hints at once
+(auclnt_apply_latency(); as for a format change, before any I/O).
+
+Also compute SETFRAGMENT's size from the fragment size field only: the
+second computation shifted by the whole argument (nfrags << 16 | fragsz),
+which is undefined and was right only because x86 masks the shift count.
+
+--- a/usr/src/uts/common/io/audio/impl/audio_client.c
++++ b/usr/src/uts/common/io/audio/impl/audio_client.c
+@@ -138,6 +138,23 @@
+ 	mutex_exit(&sp->s_lock);
+ }
+ 
++/*
++ * Set the open stream's buffer up again from its latency hints (above).
++ * The buffer is otherwise sized only when the stream's engine or format
++ * is set up: an OSS client that asks for the default format (16-bit
++ * stereo, 48 kHz) never sets it up again after SNDCTL_DSP_SETFRAGMENT, so
++ * its hint was never used and it kept the whole 64 KB (340 ms).  As for a
++ * format change, the stream's data and counters are reset: for use before
++ * any I/O (OSS asks for SETFRAGMENT right after the open).
++ */
++int
++auclnt_apply_latency(audio_stream_t *sp)
++{
++	if (sp->s_engine == NULL)
++		return (0);
++	return (auimpl_engine_setup(sp, 0, NULL, FORMAT_MSK_NONE));
++}
++
+ uint64_t
+ auclnt_get_head(audio_stream_t *sp)
+ {
+--- a/usr/src/uts/common/io/audio/impl/audio_client.h
++++ b/usr/src/uts/common/io/audio/impl/audio_client.h
+@@ -106,6 +106,7 @@
+ uint_t auclnt_get_tidx(audio_stream_t *);
+ 
+ void auclnt_set_latency(audio_stream_t *, uint_t, uint_t);
++int auclnt_apply_latency(audio_stream_t *);
+ 
+ audio_stream_t *auclnt_input_stream(audio_client_t *);
+ audio_stream_t *auclnt_output_stream(audio_client_t *);
+--- a/usr/src/uts/common/io/audio/impl/audio_oss.c
++++ b/usr/src/uts/common/io/audio/impl/audio_oss.c
+@@ -1057,16 +1057,18 @@
+ 	 * make sure we have a whole number of fragments >= 2, and
+ 	 * less than the maximum.
+ 	 */
+-	bufsz = ((*fragp) >> 16) * (1U << (*fragp));
+ 	if (bufsz >= 65536) {
+ 		return (0);
+ 	}
+ 
+ 	/*
+-	 * We set the latency hints in terms of bytes, not fragments.
++	 * We set the latency hints in terms of bytes, not fragments, and
++	 * size the open streams' buffers with them now.
+ 	 */
+ 	auclnt_set_latency(auclnt_output_stream(c), 0, bufsz);
+ 	auclnt_set_latency(auclnt_input_stream(c), 0, bufsz);
++	(void) auclnt_apply_latency(auclnt_output_stream(c));
++	(void) auclnt_apply_latency(auclnt_input_stream(c));
+ 
+ 	/*
+ 	 * According to the OSS API documentation, the values provided
+@@ -1084,6 +1086,8 @@
+ 	if ((hint >= 2) && (hint <= 10)) {
+ 		auclnt_set_latency(auclnt_input_stream(c), hint, 0);
+ 		auclnt_set_latency(auclnt_output_stream(c), hint, 0);
++		(void) auclnt_apply_latency(auclnt_input_stream(c));
++		(void) auclnt_apply_latency(auclnt_output_stream(c));
+ 	}
+ 	return (0);
+ }

@@ -30,6 +30,10 @@
 #                                                 libusbhid, SDL, VICE)
 #   system/header/header-usb           0018       <sys/usb/clients/hid/hid.h>
 #                                                 with HIDIOCGRDESC
+#   driver/audio                       0019       audio: OSS SETFRAGMENT and
+#                                                 POLICY size the stream's
+#                                                 buffer (PulseAudio's
+#                                                 module-oss latency)
 #   system/kernel/platform             0003       console on the GPU that owns
 #                                                 the UEFI framebuffer (unix,
 #                                                 consconfig_dacf, gfx_private)
@@ -109,8 +113,9 @@ OSNET_BRANCH=		2026.0.0.23512
 # .3: patch 0017 (usbkbm: LED report with its report id; was
 # ports/usbkbm-ledid as a hand-copied module);
 # .4: patch 0018 (hid: HIDIOCGRDESC report descriptor ioctl) and
-# system/header/header-usb, which delivers its header
-APPLE_REV=		4
+# system/header/header-usb, which delivers its header;
+# .5: patch 0019 (audio: OSS fragment hints take effect) and driver/audio
+APPLE_REV=		5
 COMPONENT_ARCHIVE_HASH=	\
 	sha256:882534774f359f847769a4ed1eb5a49ddbf2c0ea0a09aa622dd0281dacdb774e
 OI_USERLAND_REV=	f0453fcac9c78997b37c7213123490ac423f58d4
@@ -171,7 +176,7 @@ OI_COMPONENT=		components/openindiana/illumos-gate
 
 PACKAGES=	driver/usb system/kernel/platform system/boot/loader SUNWcs \
 		system/extended-system-utilities driver/network/bge \
-		driver/storage/nvme system/header/header-usb
+		driver/storage/nvme system/header/header-usb driver/audio
 
 ARCHIVE_DIR?=		$(HOME)/src/oi-userland/archives
 SRC_DIR=		$(BUILD_DIR)/$(COMPONENT_SRC)
