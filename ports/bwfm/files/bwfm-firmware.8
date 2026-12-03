@@ -1,0 +1,147 @@
+.\"
+.\" This file and its contents are supplied under the terms of the
+.\" Common Development and Distribution License ("CDDL"), version 1.0.
+.\" You may only use this file in accordance with the terms of version
+.\" 1.0 of the CDDL.
+.\"
+.\" A full copy of the text of the CDDL should have accompanied this
+.\" source.  A copy of the CDDL is also available via the Internet at
+.\" http://www.illumos.org/license/CDDL.
+.\"
+.\" Copyright 2026 isoriano1968
+.\"
+.Dd December 3, 2026
+.Dt BWFM-FIRMWARE 8
+.Os
+.Sh NAME
+.Nm bwfm-firmware
+.Nd install a Mac's own Broadcom Wi-Fi firmware for bwfm
+.Sh SYNOPSIS
+.Nm
+.Op Fl nv
+.Op Fl c Ar chip
+.Op Fl d Ar directory
+.Ar source
+.Sh DESCRIPTION
+The
+.Sy bwfm
+driver needs the firmware, NVRAM, CLM and TX cap files of the Broadcom
+Wi-Fi chip.
+On Apple computers these files are Apple's: they come with macOS and are
+not distributed with the operating system or the driver.
+.Nm
+copies the files of the computer's own macOS or Linux installation into
+.Pa /kernel/firmware/bwfm ,
+under the names
+.Sy bwfm
+and Linux's brcmfmac look for:
+.Bd -literal -offset indent
+brcmfmac<chip><rev>-pcie.apple,<board>[-<M>-<V>-<m>][-<sku>].<ext>
+.Ed
+.Pp
+where
+.Ar board
+is the ACPI module instance of the Wi-Fi device,
+.Ar M ,
+.Ar V
+and
+.Ar m
+are the module, vendor and version from the chip's OTP,
+.Ar sku
+is the antenna SKU, and
+.Ar ext
+is
+.Sy bin
+(firmware),
+.Sy txt
+(NVRAM),
+.Sy clm_blob
+or
+.Sy txcap_blob .
+.Pp
+.Ar source
+is a directory, one of:
+.Bl -tag -width Ds
+.It a copy of macOS's Pa /usr/share/firmware/wifi
+or of one of its
+.Pa C- Ns Ar chip Ns Pa __s- Ns Ar rev
+directories
+.Pq the MacBook Pro 16,1 has a BCM4364 B3: Pa C-4364__s-B3 .
+Apple's names are translated:
+.Pa *.trx
+is the firmware,
+.Pa *.clmb
+the CLM blob,
+.Pa *.txcb
+the TX cap blob and
+.Pa P- Ns Ar board Ns Oo Pa - Ns Ar sku Oc Ns Pa _M- Ns Ar M Ns Pa _V- Ns Ar V Ns Pa __m- Ns Ar m Ns Pa .txt
+the NVRAM, which is cleaned of stray white space.
+A file is installed under its full name and under every shorter name
+under which all of Apple's candidates are the same file, so that the
+driver finds it whether or not the machine reports an antenna SKU.
+.It a copy of Linux's Pa /lib/firmware/brcm
+as installed by the t2linux firmware script, with the names above;
+files compressed with
+.Xr zstd 1
+or
+.Xr xz 1
+are expanded.
+.El
+.Pp
+Files that are already installed with the same contents are left alone.
+The driver reads the files when it attaches; after installing them,
+reload it with
+.Xr rem_drv 8
+and
+.Xr add_drv 8
+or reboot.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl c Ar chip
+Install only the files of
+.Ar chip ,
+for example
+.Sy 4364b3 .
+The default is 4355c1, 4364b2, 4364b3 and 4377b3, the chips of the T2
+Macs.
+.It Fl d Ar directory
+Install into
+.Ar directory
+instead of
+.Pa /kernel/firmware/bwfm .
+.It Fl n
+Show what would be installed; change nothing.
+.It Fl v
+List every file installed or left unchanged.
+.El
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa /kernel/firmware/bwfm
+The firmware directory of
+.Sy bwfm .
+.It Pa /usr/share/firmware/wifi
+The firmware in a macOS installation.
+.It Pa /lib/firmware/brcm
+The firmware in a Linux installation.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh EXAMPLES
+On a MacBook Pro 16,1 with the macOS firmware copied to a USB stick:
+.Bd -literal -offset indent
+# bwfm-firmware -n /media/STICK/wifi
+# bwfm-firmware /media/STICK/wifi
+.Ed
+.Pp
+From the same Mac's Ubuntu installation, copied over the network:
+.Bd -literal -offset indent
+$ ssh ubuntu-host tar cf - -C /lib/firmware/brcm . > brcm.tar
+$ mkdir brcm && tar xf brcm.tar -C brcm
+# bwfm-firmware -c 4364b3 brcm
+.Ed
+.Sh SEE ALSO
+.Xr add_drv 8 ,
+.Xr rem_drv 8
+.Sh NOTES
+The firmware is licensed by Apple and Broadcom for the computer it came
+with; use the files of the computer the driver runs on.

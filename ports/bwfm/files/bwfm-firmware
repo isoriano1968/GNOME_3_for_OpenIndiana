@@ -1,0 +1,295 @@
+#!/bin/sh
+#
+# This file and its contents are supplied under the terms of the
+# Common Development and Distribution License ("CDDL"), version 1.0.
+# You may only use this file in accordance with the terms of version
+# 1.0 of the CDDL.
+#
+# A full copy of the text of the CDDL should have accompanied this
+# source.  A copy of the CDDL is also available via the Internet at
+# http://www.illumos.org/license/CDDL.
+#
+
+#
+# Copyright 2026 isoriano1968
+#
+
+#
+# bwfm-firmware: install the Broadcom Wi-Fi firmware of the user's own Mac
+# for bwfm(4D) under /kernel/firmware/bwfm, named as Linux's brcmfmac and
+# t2linux name it:
+#
+#     brcmfmac<chip><rev>-pcie.apple,<board>[-<M>-<V>-<m>][-<sku>].<ext>
+#
+# from either
+#   - a copy of macOS's /usr/share/firmware/wifi (or one of its
+#     C-<chip>__s-<rev> directories): *.trx -> .bin, *.clmb -> .clm_blob,
+#     *.txcb -> .txcap_blob, P-<board>[-<sku>]_M-.._V-..__m-...txt -> .txt;
+#     every less specific name under which all candidates are the same
+#     file is installed too (as the t2linux/Asahi firmware tools prune);
+#   - a copy of Linux's /lib/firmware/brcm (t2linux names; .zst and .xz
+#     compressed files are expanded).
+# Nothing is downloaded and no firmware is shipped with the driver.
+# See bwfm-firmware(8).
+#
+
+PATH=/usr/bin:/usr/sbin:/bin
+export PATH
+LC_ALL=C
+export LC_ALL
+
+prog=bwfm-firmware
+dest=/kernel/firmware/bwfm
+dryrun=0
+chips="4355c1 4364b2 4364b3 4377b3"
+verbose=0
+
+usage()
+{
+	cat >&2 <<EOF
+usage: $prog [-nv] [-c chip] [-d directory] source
+  source  a copy of macOS's /usr/share/firmware/wifi (or a C-<chip>__s-<rev>
+          directory of it), or of Linux's /lib/firmware/brcm
+  -c      only this chip, e.g. 4364b3 (default: $chips)
+  -d      install into directory (default: $dest)
+  -n      show what would be installed, change nothing
+  -v      list every file
+EOF
+	exit 2
+}
+
+die()
+{
+	echo "$prog: $*" >&2
+	exit 1
+}
+
+while getopts c:d:nv opt; do
+	case $opt in
+	c)	chips=$(echo "$OPTARG" | tr 'A-Z' 'a-z') ;;
+	d)	dest=$OPTARG ;;
+	n)	dryrun=1 ;;
+	v)	verbose=1 ;;
+	*)	usage ;;
+	esac
+done
+shift $((OPTIND - 1))
+[ $# -eq 1 ] || usage
+src=$1
+[ -d "$src" ] || die "$src: not a directory"
+
+want_chip()
+{
+	for c in $chips; do
+		[ "$c" = "$1" ] && return 0
+	done
+	return 1
+}
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/$prog.XXXXXX") || die "cannot make a work directory"
+trap 'rm -rf "$work"' EXIT INT TERM HUP
+mkdir "$work/stage"
+: > "$work/list"		# installed name <TAB> staged file
+
+#
+# macOS: one C-<chip>__s-<rev> directory
+#
+# Each file gets an identity: board (P), module (M), vendor (V), version
+# (m), antenna SKU (A), in this order; the full name uses all of them.
+#
+macos_dir()
+{
+	cdir=$1
+	base=$(basename "$cdir")
+	chip=$(echo "$base" | sed -n 's/^C-\([0-9a-fA-F]*\)__s-\([A-Za-z0-9]*\)$/\1/p')
+	rev=$(echo "$base" | sed -n 's/^C-\([0-9a-fA-F]*\)__s-\([A-Za-z0-9]*\)$/\2/p' |
+	    tr 'A-Z' 'a-z')
+	[ -n "$chip" ] && [ -n "$rev" ] || return 0
+	want_chip "$chip$rev" || return 0
+	n=0
+	for f in "$cdir"/*; do
+		[ -f "$f" ] || continue
+		name=$(basename "$f")
+		case $name in
+		*.trx)	ext=bin ;;
+		*.txt)	ext=txt ;;
+		*.clmb)	ext=clm_blob ;;
+		*.txcb)	ext=txcap_blob ;;
+		*)	continue ;;
+		esac
+		stem=${name%.*}
+		case $name in
+		*.txt)	;;
+		*)	stem="P-$stem" ;;
+		esac
+		# P-<board>[-<sku>] _M-.. _V-.. __m-.. -> board M V m sku
+		ident=$(echo "$stem" | awk -F_ '
+		{
+			for (i = 1; i <= NF; i++) {
+				if ($i == "")
+					continue
+				k = substr($i, 1, index($i, "-") - 1)
+				v = substr($i, index($i, "-") + 1)
+				if (k == "P") {
+					if (index(v, "-") > 0) {
+						a = substr(v, index(v, "-") + 1)
+						v = substr(v, 1, index(v, "-") - 1)
+						p["A"] = a
+					}
+				}
+				if (k !~ /^(P|M|V|m)$/) {
+					print "?" k
+					exit
+				}
+				p[k] = v
+			}
+			s = ""
+			n = split("P M V m A", d, " ")
+			for (i = 1; i <= n; i++)
+				if (d[i] in p)
+					s = s (s == "" ? "" : "-") p[d[i]]
+			print s
+		}')
+		case $ident in
+		""|\?*)	echo "$prog: $f: unknown name, skipped" >&2
+			continue ;;
+		esac
+		n=$((n + 1))
+		staged="$work/stage/$chip$rev.$n.$ext"
+		if [ "$ext" = txt ]; then
+			# NVRAM: key=value lines without spurious whitespace
+			awk 'index($0, "=") > 0 {
+				k = substr($0, 1, index($0, "=") - 1)
+				v = substr($0, index($0, "=") + 1)
+				gsub(/^[ \t\r]+|[ \t\r]+$/, "", k)
+				sub(/\r$/, "", v)
+				if (k != "")
+					print k "=" v
+			}' "$f" > "$staged" || die "$f: cannot read"
+		else
+			cp "$f" "$staged" || die "$f: cannot read"
+		fi
+		sum=$(digest -a sha256 "$staged")
+		printf '%s\t%s\t%s\t%s\t%s\n' "$chip$rev" "$ext" "$ident" \
+		    "$sum" "$staged" >> "$work/macos"
+	done
+}
+
+#
+# The names: the full one, and each shorter prefix of the identity under
+# which every file of that chip and kind is the same.
+#
+macos_names()
+{
+	[ -s "$work/macos" ] || return 0
+	awk -F'\t' '
+	{
+		rec[NR] = $0
+		cr[NR] = $1; ext[NR] = $2; id[NR] = $3; sum[NR] = $4
+		st[NR] = $5
+		n = split($3, part, "-")
+		pre = ""
+		for (i = 1; i <= n; i++) {
+			pre = pre (i > 1 ? "-" : "") part[i]
+			key = $1 SUBSEP $2 SUBSEP pre
+			if (!(key in first)) {
+				first[key] = $4
+				file[key] = $5
+			} else if (first[key] != $4) {
+				differs[key] = 1
+			}
+		}
+	}
+	END {
+		for (key in first) {
+			if (key in differs)
+				continue
+			split(key, k, SUBSEP)
+			printf "brcmfmac%s-pcie.apple,%s.%s\t%s\n", k[1], k[3],
+			    k[2], file[key]
+		}
+	}' "$work/macos" | sort >> "$work/list"
+}
+
+#
+# Linux: brcmfmac<chip>-pcie* files
+#
+linux_dir()
+{
+	for f in "$1"/brcmfmac*-pcie*; do
+		[ -f "$f" ] || continue
+		name=$(basename "$f")
+		chip=$(echo "$name" | sed -n 's/^brcmfmac\([0-9a-z]*\)-pcie.*/\1/p')
+		want_chip "$chip" || continue
+		case $name in
+		*.zst)	out=${name%.zst}; cmd="zstd -dcq" ;;
+		*.xz)	out=${name%.xz}; cmd="xz -dc" ;;
+		*)	out=$name; cmd=cat ;;
+		esac
+		case $out in
+		*.bin|*.txt|*.clm_blob|*.txcap_blob)	;;
+		*)	continue ;;
+		esac
+		staged="$work/stage/$out"
+		$cmd "$f" > "$staged" 2>/dev/null ||
+		    die "$f: cannot expand (is $(echo "$cmd" | cut -d' ' -f1) installed?)"
+		printf '%s\t%s\n' "$out" "$staged" >> "$work/list"
+	done
+}
+
+found=0
+if ls "$src"/brcmfmac*-pcie* >/dev/null 2>&1; then
+	linux_dir "$src"
+	found=1
+fi
+case $(basename "$src") in
+C-*__s-*)
+	macos_dir "$src"
+	found=1
+	;;
+esac
+for d in "$src"/C-*__s-*; do
+	[ -d "$d" ] || continue
+	macos_dir "$d"
+	found=1
+done
+macos_names
+
+[ $found -eq 1 ] || die "$src: neither macOS firmware (C-<chip>__s-<rev>) nor brcmfmac files"
+[ -s "$work/list" ] || die "$src: no firmware for $chips"
+
+if [ $dryrun -eq 0 ]; then
+	if [ ! -d "$dest" ]; then
+		mkdir -p "$dest" || die "cannot create $dest"
+		chmod 755 "$dest"
+	fi
+	[ -w "$dest" ] || die "$dest: not writable (run as root)"
+fi
+
+installed=0
+unchanged=0
+while IFS='	' read -r name staged; do
+	if [ -f "$dest/$name" ] &&
+	    [ "$(digest -a sha256 "$dest/$name")" = "$(digest -a sha256 "$staged")" ]; then
+		unchanged=$((unchanged + 1))
+		[ $verbose -eq 1 ] && echo "unchanged $dest/$name"
+		continue
+	fi
+	if [ $dryrun -eq 1 ]; then
+		echo "would install $dest/$name"
+	else
+		cp "$staged" "$dest/$name.new" &&
+		    chmod 644 "$dest/$name.new" &&
+		    mv "$dest/$name.new" "$dest/$name" ||
+		    die "cannot install $dest/$name"
+		[ $verbose -eq 1 ] && echo "installed $dest/$name"
+	fi
+	installed=$((installed + 1))
+done < "$work/list"
+
+if [ $dryrun -eq 1 ]; then
+	echo "$prog: $installed file(s) to install, $unchanged unchanged"
+else
+	echo "$prog: $installed file(s) installed in $dest, $unchanged unchanged"
+fi
+exit 0
