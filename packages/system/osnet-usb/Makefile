@@ -21,6 +21,7 @@
 #   0002 xhci byte order on big-endian hosts               (since .5.2)
 #   0003 xhci DMA attributes fail on IOMMUs with pages larger than 4k
 #   0004 build xhci for SPARC
+#   0005 hid stops polling after one interrupt transfer error (since .5.3)
 #
 #   driver/usb   kernel/drv/sparcv9/hid, hid.4d replaced;
 #                kernel/drv/sparcv9/xhci, xhci.conf, xhci.4d and the xhci
@@ -54,7 +55,9 @@ OSNET_BRANCH=		2026.0.0.$(OSNET)
 OSNET_VERSION=		0.5.11,5.11-$(OSNET_BRANCH)
 # .1: hid report descriptor ioctl (osnet-hid)
 # .2: + xhci (USB 3 host controller) for SPARC
-REV=			2
+# .3: + hid polls with the endpoint packet size and again after transfer
+#     errors (joystick input stopped after the first report)
+REV=			3
 PKG_VERSION=		$(OSNET_VERSION).$(REV)
 
 GATE?=			$(HOME)/build/illumos-gate-xhci
@@ -163,7 +166,7 @@ define republish
 	r=`ls -d $(RAW_DIR)/$(subst /,%2F,$(1))/*` && \
 	/usr/bin/perl republish-manifest.pl --version "$(PKG_VERSION)" \
 	    --human "`$(GIT) -C $(GATE) rev-parse --short=10 HEAD`" \
-	    --what "the hid report descriptor ioctl (HIDIOCGRDESC) and the xhci USB 3 host controller driver" \
+	    --what "the hid report descriptor ioctl (HIDIOCGRDESC), hid input polling fixes and the xhci USB 3 host controller driver" \
 	    --replace "$(REPLACE_$(1))" \
 	    $(foreach f,$(APPEND_$(1)),--append $(f)) < $$r/manifest \
 	    > $(BUILD_DIR)/$(subst /,%2F,$(1)).p5m

@@ -1,0 +1,97 @@
+From d60e5083fb78b80d6d9541586f673d745985a0b3 Mon Sep 17 00:00:00 2001
+From: isoriano1968 <81116077+isoriano1968@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 23:23:09 +0100
+Subject: [PATCH] NNNNN hid stops polling after one interrupt transfer error
+
+hid(4D) asks for interrupt IN transfers of exactly the largest input report
+the hidparser computes.  A device that sends a longer packet (up to the
+endpoint wMaxPacketSize) overruns the request, and any transfer error ends
+the polling: hid_interrupt_pipe_exception_callback restarts only after a
+pipe reset or a lack of resources, so input stops for good after one bad
+packet (seen with a USB joystick: report size 9, wMaxPacketSize 64).
+Request max(report size, the endpoint service-interval payload), as
+Linux usbhid sizes its buffer, and poll again after transient transfer
+errors while the device is online and a stream is open.
+---
+ usr/src/uts/common/io/usb/clients/hid/hid.c | 44 ++++++++++++++++++++-
+ 1 file changed, 43 insertions(+), 1 deletion(-)
+
+diff --git a/usr/src/uts/common/io/usb/clients/hid/hid.c b/usr/src/uts/common/io/usb/clients/hid/hid.c
+index e26c4f4a90..e5d906e96e 100644
+--- a/usr/src/uts/common/io/usb/clients/hid/hid.c
++++ b/usr/src/uts/common/io/usb/clients/hid/hid.c
+@@ -100,6 +100,7 @@ static void hid_set_protocol(hid_state_t *, int);
+ static void hid_detach_cleanup(dev_info_t *, hid_state_t *);
+ 
+ static int hid_start_intr_polling(hid_state_t *);
++static size_t hid_intr_xfer_len(hid_state_t *);
+ static void hid_close_intr_pipe(hid_state_t *);
+ static int hid_mctl_execute_cmd(queue_t *, int, hid_req_t *,
+ 		mblk_t *);
+@@ -1724,6 +1725,24 @@ hid_interrupt_pipe_exception_callback(usb_pipe_handle_t pipe,
+ 	default:
+ 
+ 		break;
++	case USB_CR_CRC:
++	case USB_CR_BITSTUFFING:
++	case USB_CR_DATA_TOGGLE_MM:
++	case USB_CR_PID_CHECKFAILURE:
++	case USB_CR_UNEXP_PID:
++	case USB_CR_DATA_OVERRUN:
++	case USB_CR_DATA_UNDERRUN:
++	case USB_CR_BUFFER_OVERRUN:
++	case USB_CR_BUFFER_UNDERRUN:
++		/*
++		 * A transfer error ends the polling.  These are transient
++		 * (a damaged or too long packet), so poll again while the
++		 * device is online and a stream is open, as for a reset
++		 * pipe below; otherwise no input arrives after one bad
++		 * packet.  Disconnects and closes come with the reasons
++		 * handled above.
++		 */
++		/* FALLTHROUGH */
+ 	case USB_CR_PIPE_RESET:
+ 	case USB_CR_NO_RESOURCES:
+ 		if ((hidp->hid_dev_state == USB_DEV_ONLINE) &&
+@@ -2462,7 +2481,7 @@ hid_start_intr_polling(hid_state_t *hidp)
+ 		req->intr_client_private = (usb_opaque_t)hidp;
+ 		req->intr_attributes = USB_ATTRS_SHORT_XFER_OK |
+ 		    USB_ATTRS_AUTOCLEARING;
+-		req->intr_len = hidp->hid_packet_size;
++		req->intr_len = hid_intr_xfer_len(hidp);
+ 		req->intr_cb = hid_interrupt_pipe_callback;
+ 		req->intr_exc_cb = hid_interrupt_pipe_exception_callback;
+ 
+@@ -2489,6 +2508,29 @@ hid_start_intr_polling(hid_state_t *hidp)
+ }
+ 
+ 
++/*
++ * hid_intr_xfer_len:
++ *	Length of an interrupt IN request: the largest input report, but
++ *	never less than what the endpoint may send in one service interval.
++ *	A device that sends a longer packet than the report descriptor
++ *	describes (padding, or a report the parser sized wrong) would
++ *	otherwise overrun the request, and the host controller ends the
++ *	polling with USB_CR_DATA_OVERRUN.  Short transfers are allowed, so
++ *	each message upstream is still exactly what the device sent.
++ */
++static size_t
++hid_intr_xfer_len(hid_state_t *hidp)
++{
++	uint16_t	mps = hidp->hid_ep_intr_xdescr.uex_ep.wMaxPacketSize;
++	size_t		len;
++
++	/* bits 10..0 packet size, 12..11 extra transactions (high speed) */
++	len = (size_t)(mps & 0x7ff) * (((mps >> 11) & 0x3) + 1);
++
++	return (len > hidp->hid_packet_size ? len : hidp->hid_packet_size);
++}
++
++
+ /*
+  * hid_close_intr_pipe:
+  *	close the interrupt pipe after draining all callbacks
+-- 
+2.56.1
+
