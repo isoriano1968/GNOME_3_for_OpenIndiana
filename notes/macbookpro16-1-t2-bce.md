@@ -661,3 +661,48 @@ Test: P52 `sh t2-watch-aud.sh >> t2-watch-tb3.log` after login; Mac
 media keys; hold Fn -> F1-F12, release -> media; volume keys; 60 s dim,
 15 s later off, touch -> on; video with sound; `beadm activate` only if
 clean.
+
+## 2026-12-03 night: FaceTime HD camera (usbvc 23512.3, patch 0014)
+
+- Descriptors (prtconf -v of usb5ac,8514, read-only): device class ef/2/1
+  (IAD), config 1 with VC interface 0 (UVC **1.50**, no interrupt
+  endpoint, camera terminal, processing unit, an extension unit) and VS
+  interface 1 with **one alternate setting** and one endpoint: **0x81
+  bulk, wMaxPacketSize 512**. Formats: NV12 (default) and YUY2, each
+  1280x720 and 640x480, frame intervals 333333 (30 fps) down to 1 fps;
+  dwMaxVideoFrameBufferSize 1382400 / 460800 (NV12), 1843200 / 614400
+  (YUY2). No MJPEG.
+- So there is no isochronous endpoint: the camera streams over bulk, as
+  Linux uvcvideo does it (`stream->intf->num_altsetting == 1` ->
+  uvc_init_video_bulk / uvc_video_decode_bulk). t2linux apple-bce has no
+  isochronous code at all either (VHC1*IsochronousEvents queues exist,
+  nothing uses them); bulk endpoints get 4 active requests
+  (BCE_VHCI_BULK_MAX_ACTIVE_URBS) at ENDPOINT_CREATE, as applebce declares
+  (BCE_VBULK_ACTIVE_POW2), and 4 URBs in flight. uvcvideo has quirk
+  UVC_QUIRK_PROBE_DEF for 05ac:8514 (no GET_DEF on the probe control;
+  usbvc never sends GET_DEF for it).
+- What was missing: not applebce (bulk IN works: one request at a time per
+  endpoint, the rest queued), but usbvc: isochronous only ("Bulk transfer
+  is not supported"): usbvc_set_alt() found no alternate setting whose
+  packet size covers dwMaxPayloadTransferSize, and S_FMT's bandwidth check
+  failed the same way. Also: usbvc sent 34-byte probe/commit to a UVC 1.5
+  device (Linux 48), and kept the camera's dwMaxVideoFrameSize for
+  uncompressed formats (Linux takes the frame descriptor's buffer size).
+- Patch 0014 (ports/usbvc-v4l2), usbvc 0.5.11-2026.0.0.23512.3 in
+  oi-local: bulk streaming as uvcvideo (4 requests of min(payload rounded
+  to 512, 32 x 512) bytes, header per payload, payload end = short
+  request or dwMaxPayloadTransferSize, EOF/FID/error handling as for
+  isoc, resync after a lost request), stop = pipe reset +
+  CLEAR_FEATURE(ENDPOINT_HALT) on 0x81 (uvc_video_stop_streaming), commit
+  at every start, probe 48 bytes for UVC 1.5, fixups, S_PARM GET_CUR.
+  Host test: `gmake bulktest` (13/13). sha256 of the module
+  31f9b865... (oi-x7 ~/src/ports-mbp16-cam/usbvc-v4l2).
+- Userland on the Mac (pkg list): gst-plugins-good 1.28.9 (oi-local,
+  -D_REENTRANT) with libgstvideo4linux2.so (v4l2src: NV12 and YUY2),
+  Cheese 44.1, Chromium 150 (V4L2 capture via usbvc, as on the 14,3). No
+  Firefox, no PipeWire, no Snapshot, no v4l-utils packaged; v4l2test /
+  v4l2ctl from ports/usbvc-v4l2 do the same job.
+- Open risk: throughput. applebce serves one bulk request at a time per
+  endpoint (Linux 4); NV12 720p30 is 41 MB/s = ~2500 requests of 16 KB
+  per second. If the frame rate is low, the next step is several IN
+  requests in flight in applebce (as the reference, 4 for bulk).
