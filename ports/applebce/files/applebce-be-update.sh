@@ -18,7 +18,7 @@
 # environment, active for the next boot only.  The running driver holds the
 # internal keyboard (console input), so it cannot be swapped live.
 #
-#   sudo sh applebce-be-update.sh [base [debug]]
+#   sudo sh applebce-be-update.sh [base [debug] [nousbvc]]
 #                                          make the BE (a clone of base,
 #                                          default the running BE), active
 #                                          for the next boot only;
@@ -52,6 +52,18 @@ want=$(cat "$mod.sha256")
 have=$(digest -a sha256 "$mod")
 [ "$want" = "$have" ] || { echo "$mod: sha256 $have, expected $want"; exit 1; }
 
+# options after the base BE: debug (bring-up logging), nousbvc (the test
+# BE excludes usbvc, to see whether the camera's LED is its doing)
+debug=
+nousbvc=
+for o in "$2" "$3"; do
+	case "$o" in
+	debug)	debug=1 ;;
+	nousbvc) nousbvc=1 ;;
+	"")	;;
+	*)	echo "unknown option $o"; exit 1 ;;
+	esac
+done
 cur=${1:-$(beadm list -H | awk -F';' '$3 ~ /N/ {print $1}')}
 beadm list -H | awk -F';' '{print $1}' | grep -qx "$cur" || {
 	echo "no BE $cur"; exit 1; }
@@ -133,7 +145,7 @@ if [ -f "$tp/appleaudio" ]; then
 	fi
 	grep -q '^appleaudio ' "$mnt/etc/name_to_major" ||
 	    add_drv -b "$mnt" -n -i '"pciex106b,1803"' appleaudio
-	[ "$2" = debug ] && echo "set appleaudio:appleaudio_debug = 1" > \
+	[ -n "$debug" ] && echo "set appleaudio:appleaudio_debug = 1" > \
 	    "$mnt/etc/system.d/appleaudio-debug"
 fi
 # the Touch Bar (ports/appletb) and its settings app, if there
@@ -175,9 +187,12 @@ if [ -f "$tp/appletb" ]; then
 	[ -f "$tp/mac-input" ] && cp "$tp/mac-input" "$mnt/usr/bin/mac-input" &&
 	    chmod 555 "$mnt/usr/bin/mac-input"
 fi
+# camera test: usbvc excluded in this BE only
+rm -f "$mnt/etc/system.d/usbvc-off"
+[ -n "$nousbvc" ] && echo "exclude: drv/usbvc" > "$mnt/etc/system.d/usbvc-off"
 # bring-up logging for the test boot (remove the file to quiet it)
 rm -f "$mnt/etc/system.d/applebce-debug"
-if [ "$2" = debug ]; then
+if [ -n "$debug" ]; then
 	echo "set applebce:applebce_debug = 1" > \
 	    "$mnt/etc/system.d/applebce-debug"
 fi

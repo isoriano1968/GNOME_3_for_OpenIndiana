@@ -448,3 +448,12 @@ the internal keyboard.
   (appleaudio_softvol), so PulseAudio uses its software volume as on
   Linux; samples are full scale (S24 to float /2^23, L/R over the 6
   speaker channels). Linux aaudio sets no T2-side gain property.
+- 2026-12-03, camera LED on Ubuntu (user watching): runtime-suspended:
+  off; forced awake with uvcvideo bound, no stream: off; streaming: on.
+  So the LED follows streaming only. On OI it is on from enumeration
+  on, with 0012 (no commit) and with the port suspended. uvcvideo selects
+  alternate setting 0 on the streaming interface at probe, before any
+  video request; usbvc never did at attach (only at close). usbvc-v4l2
+  patch 0013: SET_INTERFACE alt 0 at attach before the probe (usbvc
+  71c5676a with 0001-0013). The BE script's "nousbvc" option excludes
+  usbvc in the test BE, to see whether the LED is usbvc's doing at all.
