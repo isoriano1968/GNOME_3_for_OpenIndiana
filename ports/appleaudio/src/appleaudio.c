@@ -185,6 +185,7 @@ typedef struct aa_dev {
 	/* position from the T2's timestamps (aa_lock) */
 	boolean_t	ad_running;
 	hrtime_t	ad_t0;		/* START_IO done */
+	hrtime_t	ad_tstop;	/* STOP_IO answered (or failed) */
 	hrtime_t	ad_ts_first, ad_ts_last;
 	uint64_t	ad_ts_n;
 	uint64_t	ad_period;	/* frames between timestamps, 0 = ? */
@@ -259,6 +260,14 @@ int appleaudio_debug = 0;
 int appleaudio_trace = 1;
 static uint_t aa_ts_count;
 int appleaudio_softvol = 0;	/* 1: a framework soft volume control */
+/*
+ * Capture engine (Digital Mic): 0 off.  START_IO for the mic alone, after
+ * a stop of both devices, killed the T2 (2026-12-03).  With 1 the mic
+ * starts only while the speaker runs.
+ */
+int appleaudio_record = 0;
+/* Minimum time from a device's STOP_IO reply to its next START_IO. */
+int appleaudio_restart_ms = 500;
 static void *aa_statep;
 
 static ddi_device_acc_attr_t aa_reg_attr = {
@@ -278,9 +287,14 @@ static ddi_device_acc_attr_t aa_bs_attr = {
 static ddi_device_acc_attr_t aa_mem_attr = {
 	DDI_DEVICE_ATTR_V0, DDI_NEVERSWAP_ACC, DDI_STRICTORDER_ACC
 };
+/*
+ * Input rings below 4 GB: the reference leaves the audio function at the
+ * default 32-bit DMA mask, so the T2 has never been handed a higher
+ * address for them (this machine has 64 GB).
+ */
 static ddi_dma_attr_t aa_dma_attr = {
-	DMA_ATTR_V0, 0, (1ULL << 37) - 1, 0xffffffffULL, 0x1000, 0xfff, 1,
-	0xffffffffULL, (1ULL << 37) - 1, 1, 1, 0
+	DMA_ATTR_V0, 0, 0xffffffffULL, 0xffffffffULL, 0x1000, 0xfff, 1,
+	0xffffffffULL, 0xffffffffULL, 1, 1, 0
 };
 
 /*
@@ -887,7 +901,26 @@ aa_eng_start(void *arg)
 	aa_port_t *p = arg;
 	aa_t *aa = p->ap_aa;
 	aa_dev_t *d = p->ap_dev;
+	hrtime_t wait;
 	int ret;
+
+	/*
+	 * The mic never alone: its START_IO after both devices stopped got
+	 * no reply and took the T2 down.
+	 */
+	if (!p->ap_play && !aa->aa_play.ap_started) {
+		dev_err(aa->aa_dip, CE_NOTE, "!%s: not started without the "
+		    "speaker", d->ad_uid);
+		return (EIO);
+	}
+	/* Let the T2 settle after this device's last STOP_IO. */
+	wait = d->ad_tstop + MSEC2NSEC(appleaudio_restart_ms) - gethrtime();
+	if (d->ad_tstop != 0 && wait > 0) {
+		if (appleaudio_trace)
+			dev_err(aa->aa_dip, CE_NOTE, "!%s: START_IO in %lld ms",
+			    d->ad_uid, (longlong_t)(wait / MICROSEC));
+		delay(drv_usectohz(wait / 1000 + 1));
+	}
 
 	/*
 	 * START_IO clears the output ring (the reference keeps what an
@@ -923,6 +956,7 @@ aa_eng_stop(void *arg)
 	p->ap_started = B_FALSE;
 	mutex_exit(&aa->aa_lock);
 	(void) aa_cmd_simple(aa, d->ad_id, AA_M_STOP_IO);
+	d->ad_tstop = gethrtime();
 }
 
 static uint64_t
@@ -1516,8 +1550,8 @@ aa_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
 	audio_dev_set_version(aa->aa_adev, "T2");
 	if (aa_add_engine(aa, &aa->aa_play, B_TRUE) != 0)
 		goto fail;
-	if (aa->aa_mic != NULL && aa_add_engine(aa, &aa->aa_rec, B_FALSE) !=
-	    0)
+	if (aa->aa_mic != NULL && appleaudio_record &&
+	    aa_add_engine(aa, &aa->aa_rec, B_FALSE) != 0)
 		goto fail;
 	/*
 	 * No volume control of our own by default: with the framework's

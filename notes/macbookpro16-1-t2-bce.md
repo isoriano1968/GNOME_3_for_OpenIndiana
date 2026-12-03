@@ -528,3 +528,23 @@ the internal keyboard.
   Kit ~/t2-aud: applebce 11faf069 + applebce.conf (no-autodetach),
   appleaudio d6ed0cc3 + .conf + PulseAudio snippet; the script lifts the
   base's appleaudio exclusion in the test BE (name -aud-<hash>).
+
+## 2026-12-03 audio crash: mic START_IO alone (appleaudio c1cd5a7e)
+
+Captured with aud-d6ed0cc3 at 14:34: STOP_IO Speaker (39) and STOP_IO
+Digital Mic (21) both answered, then START_IO for the mic alone at about
+14:34:52 got no reply, and the T2 was gone.  Every earlier cycle started the
+speaker first and then the mic, and worked.  The user's trigger was a
+switch between two browser videos (stop, then start within about 1 s).
+
+Fixes in c1cd5a7e:
+- `appleaudio_record=0` (default): no capture engine, so the mic is never
+  started.  With 1, the mic is refused unless the speaker runs.
+- `appleaudio_restart_ms=500`: at least 500 ms from a device's STOP_IO
+  reply to its next START_IO.
+- The input rings are now below 4 GB (32-bit DMA attributes, as the
+  reference uses the default DMA mask).  This machine has 64 GB.
+- The trace stays on (`appleaudio_trace=1`); no soft volume.
+
+Reproducer: files/t2-aud-restart-test.sh (audioplay, then paplay, with gaps
+of 1/0.5/0.2/0 s), run with t2-watch.sh, only after the reboot into the kit.
