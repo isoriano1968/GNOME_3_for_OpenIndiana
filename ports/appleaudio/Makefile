@@ -42,8 +42,12 @@ ARCHIVE_DIR?=		$(HOME)/src/oi-userland/archives
 # (23512.1 was never published); 23512.2: appleaudio c1cd5a7e (input
 # rings for every input stream and below 4 GB, never auto-detached, BAR 0
 # uncached, no soft volume, no capture by default, settle after STOP_IO,
-# message trace on)
-PKG_VERSION=		$(OSNET_VERSION).2
+# message trace on); 23512.3: the position as aaudio's pointer (ring start
+# of the last timestamp + host clock, no stall on a late timestamp, the
+# period measured once), play-ahead 30 ms (appleaudio_playahead_ms),
+# message trace off; PulseAudio asks for 3 fragments of 2048 bytes
+# (30 ms with osnet-apple 23512.5's audio framework, patch 0019)
+PKG_VERSION=		$(OSNET_VERSION).3
 REPO?=			$(HOME)/oi-local-repo
 GATE?=			$(HOME)/src/oi-userland/tools/oi-manifest-gate
 

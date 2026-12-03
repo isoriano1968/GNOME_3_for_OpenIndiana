@@ -44,9 +44,11 @@
  *    in the struct and tells the T2 with SET_INPUT_STREAM_ADDRESS_RANGES.
  *    SET_REMOTE_ACCESS (on) then enables it all.
  *  - START_IO / STOP_IO per device run its ring buffer.  While running,
- *    the T2 sends UPDATE_TIMESTAMP commands; the position in the ring is
- *    estimated from them and the host clock (there is no position
- *    register).  START_IO clears the output buffer.
+ *    the T2 sends an UPDATE_TIMESTAMP command each time it begins its ring
+ *    (the first one at the start, then one per ring: 16640 frames, 347 ms
+ *    on the MacBook Pro 16,1).  There is no position register: as aaudio's
+ *    pointer, the position is the ring start of the last timestamp plus
+ *    the host clock since it arrived.  START_IO clears the output buffer.
  *
  * illumos side: one play engine (stereo, 24-bit) that goes to the
  * speakers, or to the headphones when the jack is plugged (chosen when
@@ -186,9 +188,12 @@ typedef struct aa_dev {
 	boolean_t	ad_running;
 	hrtime_t	ad_t0;		/* START_IO done */
 	hrtime_t	ad_tstop;	/* STOP_IO answered (or failed) */
-	hrtime_t	ad_ts_first, ad_ts_last;
-	uint64_t	ad_ts_n;
-	uint64_t	ad_period;	/* frames between timestamps, 0 = ? */
+	uint64_t	ad_ts_n;	/* timestamps since the start */
+	hrtime_t	ad_ts_first;	/* the first one arrived */
+	hrtime_t	ad_anchor_t;	/* the last one arrived */
+	uint64_t	ad_anchor_pos;	/* the frame it marks (a ring start) */
+	uint64_t	ad_period;	/* frames between timestamps */
+	boolean_t	ad_measured;	/* ad_period measured (4th timestamp) */
 } aa_dev_t;
 
 typedef struct aa_pending {
@@ -257,7 +262,13 @@ int appleaudio_debug = 0;
  * Every message to and from the T2 (but only each 64th timestamp and its
  * answer) to the system log with its time, for the watcher: 1 on.
  */
-int appleaudio_trace = 1;
+int appleaudio_trace = 0;
+/*
+ * How far the framework stays ahead of the T2's estimated read position
+ * (its play-ahead), in ms, on top of the T2's own output latency.  At
+ * least the framework's 1.5 fragments (15 ms) are always kept.
+ */
+int appleaudio_playahead_ms = 30;
 static uint_t aa_ts_count;
 int appleaudio_softvol = 0;	/* 1: a framework soft volume control */
 /*
@@ -670,40 +681,42 @@ aa_rx_task(void *arg)
  */
 
 /*
- * Frames of the device's ring the T2 has gone through, at time now.
- * Without timestamps (none yet, or the T2 stopped sending them) the host
- * clock goes on counting, so the framework's position never stands still
- * and a drain or close always ends.
+ * Frames of the device's ring the T2 has gone through, at time now: the
+ * ring start of the last timestamp plus the host clock since it arrived,
+ * as aaudio's pointer (t2linux apple-bce audio/pcm.c).  The clock is not
+ * held at the next ring start while a timestamp is late (it goes on as in
+ * aaudio), so a late timestamp never stalls the framework.  Before the
+ * first timestamp (or if the T2 sends none) the host clock since START_IO
+ * counts, so a drain or close always ends.  The caller keeps the count
+ * monotonic (aa_eng_count), as aaudio's frame_min.
  */
 static uint64_t
 aa_dev_pos(aa_dev_t *d, uint32_t rate, hrtime_t now)
 {
 	hrtime_t dt;
-	uint64_t pos;
 
-	if (d->ad_ts_n < 2 || d->ad_period == 0) {
+	if (d->ad_ts_n == 0) {
 		dt = now - d->ad_t0;
 		return (dt > 0 ? (uint64_t)dt * rate / NANOSEC : 0);
 	}
-	/* the first timestamp by the clock, then whole periods */
-	pos = (uint64_t)(d->ad_ts_first - d->ad_t0) * rate / NANOSEC +
-	    (d->ad_ts_n - 1) * d->ad_period;
-	dt = now - d->ad_ts_last;
-	if (dt > 0) {
-		uint64_t more = (uint64_t)dt * rate / NANOSEC;
-
-		/* the next timestamp is late by more than a period: clock */
-		if (more <= 2 * d->ad_period)
-			more = MIN(more, d->ad_period);
-		pos += more;
-	}
-	return (pos);
+	dt = now - d->ad_anchor_t;
+	return (d->ad_anchor_pos +
+	    (dt > 0 ? (uint64_t)dt * rate / NANOSEC : 0));
 }
 
 /*
- * UPDATE_TIMESTAMP from the T2 (task queue).  The period between them is
- * measured and set to a whole fraction of the ring, so the position
- * follows the T2's clock and not the host's.
+ * UPDATE_TIMESTAMP from the T2 (task queue): the T2 begins its ring.  The
+ * first one is frame 0 (aaudio: waiting_for_first_ts).  Each later one is
+ * the ring start nearest to the clock's estimate, so a timestamp that
+ * arrives late or one that is lost does not shift the position by whole
+ * rings.  Its time: aaudio takes the arrival, so the position lags by
+ * however late the message was handled (interrupt, task queue: tens of ms
+ * under load).  Here a timestamp earlier than the clock expects moves the
+ * anchor to it (the T2's clock is ahead), a later one only by an eighth of
+ * the difference: the delays of single messages hardly count, while a
+ * slower T2 clock is followed within a few periods.  The period between
+ * them is measured once, over the first three, and set to a whole fraction
+ * of the ring, so the position follows the T2's clock and not the host's.
  */
 static void
 aa_timestamp(aa_t *aa, uint64_t devid)
@@ -711,6 +724,9 @@ aa_timestamp(aa_t *aa, uint64_t devid)
 	hrtime_t now = gethrtime();
 	aa_dev_t *d = NULL;
 	aa_stream_t *s;
+	uint64_t period, est, k;
+	uint32_t rate;
+	hrtime_t pred;
 	uint_t i;
 
 	for (i = 0; i < aa->aa_ndev; i++) {
@@ -724,12 +740,27 @@ aa_timestamp(aa_t *aa, uint64_t devid)
 		mutex_exit(&aa->aa_lock);
 		return;
 	}
-	if (d->ad_ts_n == 0)
-		d->ad_ts_first = now;
-	d->ad_ts_last = now;
-	d->ad_ts_n++;
 	s = d->ad_out.as_valid ? &d->ad_out : &d->ad_in;
-	if (d->ad_ts_n == 4 && s->as_frames > 0) {
+	rate = s->as_fmt.af_rate;
+	period = d->ad_period != 0 ? d->ad_period : s->as_frames;
+	if (d->ad_ts_n == 0 || period == 0 || rate == 0) {
+		d->ad_ts_first = now;
+		d->ad_anchor_pos = 0;
+		d->ad_anchor_t = now;
+	} else {
+		est = aa_dev_pos(d, rate, now);
+		k = (est + period / 2) / period;
+		if (k * period < d->ad_anchor_pos)
+			k = d->ad_anchor_pos / period;
+		/* when the clock says that ring start was */
+		pred = d->ad_anchor_t + (hrtime_t)((k * period -
+		    d->ad_anchor_pos) * NANOSEC / rate);
+		d->ad_anchor_t = now <= pred ? now : pred + (now - pred) / 8;
+		d->ad_anchor_pos = k * period;
+	}
+	d->ad_ts_n++;
+
+	if (d->ad_ts_n == 4 && !d->ad_measured && s->as_frames > 0) {
 		uint64_t p, n;
 
 		/* frames per period from the first three periods */
@@ -741,12 +772,17 @@ aa_timestamp(aa_t *aa, uint64_t devid)
 			d->ad_period = s->as_frames / n;
 		else
 			d->ad_period = p;
-		dev_err(aa->aa_dip, CE_CONT, "?%s: timestamp every %llu "
-		    "frames (ring %u)\n", d->ad_uid,
-		    (u_longlong_t)d->ad_period, s->as_frames);
-		/* from here on whole periods count */
-		d->ad_ts_n = 1;
-		d->ad_ts_first = now;
+		d->ad_measured = B_TRUE;
+		if (d->ad_period != 0 && d->ad_period != period) {
+			/* not one per ring: count from here in periods */
+			d->ad_anchor_pos = 3 * d->ad_period;
+			d->ad_anchor_t = now;
+		}
+		if (appleaudio_trace || d->ad_period != s->as_frames) {
+			dev_err(aa->aa_dip, CE_CONT, "?%s: timestamp every "
+			    "%llu frames (ring %u)\n", d->ad_uid,
+			    (u_longlong_t)d->ad_period, s->as_frames);
+		}
 	}
 	mutex_exit(&aa->aa_lock);
 }
@@ -936,6 +972,7 @@ aa_eng_start(void *arg)
 	d->ad_t0 = gethrtime();
 	d->ad_ts_n = 0;
 	d->ad_period = 0;
+	d->ad_measured = B_FALSE;
 	d->ad_running = B_TRUE;
 	p->ap_started = B_TRUE;
 	mutex_exit(&aa->aa_lock);
@@ -1032,7 +1069,7 @@ aa_eng_playahead(void *arg)
 {
 	aa_port_t *p = arg;
 	aa_dev_t *d = p->ap_dev;
-	uint_t pa = p->ap_aa->aa_rate / 25;	/* 40 ms */
+	uint_t pa = p->ap_aa->aa_rate * MAX(appleaudio_playahead_ms, 0) / 1000;
 
 	if (d != NULL && p->ap_play)
 		pa += d->ad_out.as_latency;

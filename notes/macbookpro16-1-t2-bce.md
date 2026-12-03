@@ -576,3 +576,45 @@ Clone of openindiana-mbp16-23512 (osnet 23512 + userland-incorporation
   Config: appletb-off, /etc/appletb/settings (mode=media), /etc/appletp/
   settings (speed=8 palm=0 dwt=1), 90-keyboard-layout.conf; resolv.conf,
   wifi-join, dconf, gdm (enabled) already equal.
+
+## 2026-12-03 night: audio latency/crackle, dwt like libinput (23512.3 / osnet-apple 23512.5)
+
+User report on openindiana-mbp16-23512-2: game sounds late (pactl: module-oss
+Latency 385 ms, configured 340 ms, buffer_size 65280, fragment_size 1920),
+crackles with video + YouTube + game playing together (CPU idle, no
+underruns in the engine kstats); trackpad turning in Quake lagged until
+dwt=0.
+
+Latency, cause: the audio framework, not the driver.  The OSS stream buffer
+is sized only in auimpl_format_setup() (engine or format set up); OSS
+open sets 16-bit/48 kHz/stereo first and its hints after, and module-oss
+asks for exactly that format, so SNDCTL_DSP_SETFRAGMENT is never applied
+and every OSS stream keeps the whole 64 KB = 34 x 10 ms fragments.  PA's
+sink latency is that buffer.  Fix: osnet-apple patch 0019 (audio:
+auclnt_apply_latency() after SETFRAGMENT/POLICY; SETFRAGMENT's shift by the
+whole argument fixed), driver/audio in osnet-apple 23512.5; appleaudio.pa
+asks fragments=3 fragment_size=2048 (3 x 10 ms).  The T2 side cannot give
+smaller periods: it sends one UPDATE_TIMESTAMP per ring (16640 frames,
+347 ms) and aaudio also has only that (period = one packet, pointer =
+host clock since the last timestamp modulo the buffer).
+
+Crackle, likely cause (simulated with the driver's own functions): the old
+position re-measured the period every 3 timestamps and re-anchored to the
+host clock since START_IO, so a host/T2 clock difference accumulated: at
+100 ppm and 20 ms message jitter the count fell 72 ms behind the T2 (past
+the 40 ms play-ahead: the T2 reads unwritten frames), at -300 ppm 196 ms
+ahead.  New (appleaudio 23512.3): aaudio's pointer (ring start of the last
+timestamp + host clock, ring start nearest the clock estimate, no stall on
+a late timestamp), late timestamps move the anchor by 1/8 only; simulated
+error stays within -9 ms (20 ms jitter, +-300 ppm, 10 min).  Play-ahead
+30 ms (appleaudio_playahead_ms), trace off (appleaudio_trace).
+
+dwt (appletp 23512.3 + applebce 23512.3): libinput's tp_keyboard_event /
+tp_palm_detect_dwt.  applebce turns keyboard reports into press edges
+(ring of 16, with modifiers and the oldest key still held;
+applebce_keypress_get()).  appletp: typewriter keys only (no Esc, Tab, Caps,
+F-keys, arrows, keypad), not with Ctrl/Alt/Cmd at the first key, not while
+another key has been held >= 200 ms (W held + Space/D); 200 ms after a
+single key, 500 ms (dwt-ms) during typing; only touches that begin while
+typing are ignored, a finger already on the pad keeps moving.  Userland
+harness of the real functions: 12/12 cases.

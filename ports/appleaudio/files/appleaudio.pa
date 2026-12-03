@@ -3,7 +3,11 @@
 # the T2's OSS node is stable by name, /dev/dsp<N> numbers are not.
 # /etc/pulse/default.pa includes this directory at its end (in .nofail
 # mode, so a user default.pa that loads the same module again still starts).
+# module-oss's sink latency is the OSS buffer: 3 fragments of 2048 bytes
+# (SNDCTL_DSP_SETFRAGMENT) give 3 of the framework's 10 ms fragments,
+# 30 ms, plus the driver's 30 ms play-ahead (the framework of osnet-apple
+# 23512.5 or later; older ones keep 64 KB, 340 ms, whatever is asked).
 .nofail
-load-module module-oss device=/dev/sound/appleaudio:0dsp sink_name=macbook_speakers source_name=macbook_mic rate=48000 channels=2
+load-module module-oss device=/dev/sound/appleaudio:0dsp sink_name=macbook_speakers source_name=macbook_mic rate=48000 channels=2 fragments=3 fragment_size=2048
 set-default-sink macbook_speakers
 set-default-source macbook_mic
