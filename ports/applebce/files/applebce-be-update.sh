@@ -69,9 +69,11 @@ beadm list -H | awk -F';' '{print $1}' | grep -qx "$cur" || {
 	echo "no BE $cur"; exit 1; }
 # the new BE's name: the base without our earlier suffixes, then -tb-<appletb>
 # when the kit has appletb, else -bce-<applebce>; never an existing name
-stem=$(echo "$cur" | sed -E 's/(-(bce|tb)-[0-9a-f]{8})+(-[0-9]+)?$//')
+stem=$(echo "$cur" | sed -E 's/(-(bce|tb|kbm)-[0-9a-f]{8})+(-[0-9]+)?$//')
 if [ -f "$dir/applebce-test/appletb.sha256" ]; then
 	be=$stem-tb-$(cut -c1-8 "$dir/applebce-test/appletb.sha256")
+elif [ -f "$dir/applebce-test/usbkbm.sha256" ]; then
+	be=$stem-kbm-$(cut -c1-8 "$dir/applebce-test/usbkbm.sha256")
 else
 	be=$stem-bce-$(echo "$have" | cut -c1-8)
 fi
@@ -134,6 +136,17 @@ if [ -f "$tp/usbvc" ]; then
 	chmod 755 "$mnt/kernel/drv/amd64/usbvc"
 fi
 rm -f "$mnt/etc/system.d/appleaudio-debug"
+# a patched usbkbm (ports/usbkbm-ledid: LED report with its report id)
+if [ -f "$tp/usbkbm" ]; then
+	if [ "$(cat "$tp/usbkbm.sha256")" != "$(digest -a sha256 "$tp/usbkbm")" ]
+	then
+		echo "usbkbm: wrong sha256"
+		beadm umount "$be"; beadm destroy -F "$be"; exit 1
+	fi
+	echo "usbkbm $(cat "$tp/usbkbm.sha256")"
+	cp "$tp/usbkbm" "$mnt/kernel/strmod/amd64/usbkbm"
+	chmod 755 "$mnt/kernel/strmod/amd64/usbkbm"
+fi
 # applebce.conf: attach at boot (before appleaudio)
 [ -f "$tp/applebce.conf" ] && cp "$tp/applebce.conf" "$mnt/kernel/drv/"
 # the T2's audio (ports/appleaudio), if there is one

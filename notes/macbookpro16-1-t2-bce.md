@@ -485,3 +485,12 @@ the internal keyboard.
   published to oi-local (the depot needs a refresh: svcadm refresh
   svc:/application/pkg/server:oi-local, as root). Kit ~/t2-tp2:
   applebce 11faf069, appletp 0a039701 + appletpctl, mac-input.
+- 2026-12-03, Caps Lock LED without appletb: the bug is usbkbm's
+  (illumos): usbkbm_streams_setled() sends SET_REPORT(output, keyid)
+  with the single LED byte also when the keyboard uses report ids; HID
+  1.11 7.2.2 (and Linux usbhid) send { id, leds }. The T2 keyboard
+  stalls the single byte. New port ports/usbkbm-ledid, patch 0001: with a
+  report id, { id, leds } (2 bytes); without, the byte as before (usbkbm
+  36cdf4d7 for 23395; replaces /kernel/strmod/amd64/usbkbm of
+  driver/usb, so a package needs the same overlay method as usbvc).
+  The BE script installs it (name suffix -kbm-<hash>).
