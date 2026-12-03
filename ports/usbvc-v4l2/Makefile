@@ -54,11 +54,19 @@
 
 COMPONENT_NAME=		usbvc-v4l2
 # OSNET_LINE: the osnet build the package is made for, as in
-# packages/system/osnet-apple.  23464 is the default; 23395 is the build of
-# the OI-Mac r1 set (MacBook Pro 14,3 and 16,1):
+# packages/system/osnet-apple.  23512 is the default (hipster of
+# 2026-12-01); 23464 is the Mac Pro's build; 23395 is the build of the
+# OI-Mac r1 set (MacBook Pro 14,3 and 16,1):
 #   gmake OSNET_LINE=23395 clean publish
-OSNET_LINE?=		23464
-ifeq ($(OSNET_LINE),23464)
+OSNET_LINE?=		23512
+ifeq ($(OSNET_LINE),23512)
+GATE_COMMIT=		478432bc6ffb6e53c6cf827fefe887e539197106
+COMPONENT_ARCHIVE_HASH=	\
+	sha256:882534774f359f847769a4ed1eb5a49ddbf2c0ea0a09aa622dd0281dacdb774e
+OSNET_VERSION=		0.5.11-2026.0.0.23512
+# .1: 0001-0012
+USBVC_REV=		1
+else ifeq ($(OSNET_LINE),23464)
 GATE_COMMIT=		e01c3f9b46a15b85e34bcc4c9d7fb31fb1f350ca
 COMPONENT_ARCHIVE_HASH=	\
 	sha256:5e9cbe14e35bd81195bbefcaf68c5584927701f8f94c265444c22020178edde4
@@ -73,7 +81,7 @@ OSNET_VERSION=		0.5.11-2026.0.0.23395
 # .1-.7 see below; .8: 0001-0012 with the gate headers only
 USBVC_REV=		8
 else
-$(error OSNET_LINE must be 23464 or 23395)
+$(error OSNET_LINE must be 23512, 23464 or 23395)
 endif
 COMPONENT_SRC=		illumos-gate-$(GATE_COMMIT)
 COMPONENT_ARCHIVE=	$(COMPONENT_SRC).tar.gz

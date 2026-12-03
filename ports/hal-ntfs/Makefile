@@ -43,21 +43,24 @@
 # service/hal), the archive hash, then gmake clean publish.
 
 COMPONENT_NAME=		hal-ntfs
-OSNET_VERSION=		0.5.11,5.11-2026.0.0.23395
-GATE_COMMIT=		586678ac1bcbd77644a6ec4dac7f79d676cfb4ec
+OSNET_VERSION=		0.5.11,5.11-2026.0.0.23512
+GATE_COMMIT=		478432bc6ffb6e53c6cf827fefe887e539197106
 COMPONENT_SRC=		illumos-gate-$(GATE_COMMIT)
 COMPONENT_ARCHIVE=	$(COMPONENT_SRC).tar.gz
 COMPONENT_ARCHIVE_HASH=	\
-	sha256:ad278ac9dcb58e92e0a441a5a302c25692ca4c1ee435d7464b79858c04e40acf
+	sha256:882534774f359f847769a4ed1eb5a49ddbf2c0ea0a09aa622dd0281dacdb774e
 COMPONENT_ARCHIVE_URL=	\
 	https://github.com/illumos/illumos-gate/archive/$(GATE_COMMIT).tar.gz
 # The publication installed on that build (pkg list -v service/hal).
-PKG_TIMESTAMP=		20261110T223555Z
+PKG_TIMESTAMP=		20261201T223602Z
 OI_REPO=		https://pkg.openindiana.org/hipster/
 # .1: patches 0001-0004; .2: + 0005 (EFI system partitions ignored);
 # .3: + 0006 (ZFS pool members ignored); .4: no build host paths (linked
 # in $(OUT) with a relative -o, prefix maps), the publish gate
-PKG_VERSION=		$(OSNET_VERSION).4
+# 23395.1-.4 on 586678ac; 23464.1: 0001-0006 on e01c3f9b46 (cmd/hal
+# unchanged), OI's service/hal 23464 of the 11-28 rebuild
+# 23512.1: 0001-0006 on 478432bc6f, OI's service/hal 23512
+PKG_VERSION=		$(OSNET_VERSION).1
 GATE_SHORT=		$(shell echo $(GATE_COMMIT) | cut -c1-10)
 
 ARCHIVE_DIR?=		$(HOME)/src/oi-userland/archives

@@ -40,13 +40,13 @@
 COMPONENT_NAME=		atopcase
 # the illumos-gate commit of hipster's osnet build OSNET_VERSION
 # (osnet-incorporation's illumos-gate.info.git-rev)
-GATE_COMMIT=		e01c3f9b46a15b85e34bcc4c9d7fb31fb1f350ca
-GATE_SHORT=		e01c3f9b46
-OSNET_VERSION=		0.5.11-2026.0.0.23464
+GATE_COMMIT=		478432bc6ffb6e53c6cf827fefe887e539197106
+GATE_SHORT=		478432bc6f
+OSNET_VERSION=		0.5.11-2026.0.0.23512
 COMPONENT_SRC=		illumos-gate-$(GATE_COMMIT)
 COMPONENT_ARCHIVE=	$(COMPONENT_SRC).tar.gz
 COMPONENT_ARCHIVE_HASH=	\
-	sha256:5e9cbe14e35bd81195bbefcaf68c5584927701f8f94c265444c22020178edde4
+	sha256:882534774f359f847769a4ed1eb5a49ddbf2c0ea0a09aa622dd0281dacdb774e
 COMPONENT_ARCHIVE_URL=	\
 	https://github.com/illumos/illumos-gate/archive/$(GATE_COMMIT).tar.gz
 COMPONENT_LICENSE=	BSD-2-Clause AND CDDL-1.0
@@ -60,7 +60,8 @@ SRC=			$(CURDIR)/src
 # As ports/applesmc: 0.5.11 like the osnet drivers, branch part = year,
 # our revision; built against (and incorporated with) osnet OSNET_VERSION.
 # 23395.1-.13 on 586678ac; 23464.1: the same driver on e01c3f9b46, built
-# with the gate's own kernel headers only (-nostdinc, as uts' CCYFLAG)
+# with the gate's own kernel headers only (-nostdinc, as uts' CCYFLAG);
+# 23512.1: the same driver on 478432bc6f (hipster osnet of 2026-12-01)
 PKG_VERSION=		$(OSNET_VERSION).1
 REPO?=			$(HOME)/oi-local-repo
 # the publish gate (tools/oi-manifest-gate.sh): new version, no

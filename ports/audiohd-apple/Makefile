@@ -39,11 +39,11 @@
 #   gmake / gmake check / gmake clean     (GNU make, on OpenIndiana)
 
 COMPONENT_NAME=		audiohd-apple
-GATE_COMMIT=		e01c3f9b46a15b85e34bcc4c9d7fb31fb1f350ca
+GATE_COMMIT=		478432bc6ffb6e53c6cf827fefe887e539197106
 COMPONENT_SRC=		illumos-gate-$(GATE_COMMIT)
 COMPONENT_ARCHIVE=	$(COMPONENT_SRC).tar.gz
 COMPONENT_ARCHIVE_HASH=	\
-	sha256:5e9cbe14e35bd81195bbefcaf68c5584927701f8f94c265444c22020178edde4
+	sha256:882534774f359f847769a4ed1eb5a49ddbf2c0ea0a09aa622dd0281dacdb774e
 COMPONENT_ARCHIVE_URL=	\
 	https://github.com/illumos/illumos-gate/archive/$(GATE_COMMIT).tar.gz
 COMPONENT_LICENSE=	CDDL-1.0
@@ -156,7 +156,7 @@ check: $(BUILD_DIR)/$(MODULE)
 # (pkg contents -m driver/audio/audiohd: illumos-gate.info.git-rev) must be
 # GATE_COMMIT.  For a new OS build: set both, the archive hash, gmake
 # clean publish, then pkg install the new version (notes, section 6).
-OSNET_VERSION=	0.5.11-2026.0.0.23464
+OSNET_VERSION=	0.5.11-2026.0.0.23512
 # .1 GPIO fix; .2 + HDMI/DP pins (0002); .3 + HDMI setup with a bring-up pin log;
 # .4 HDMI setup on ATI/AMD codecs (0003) without the log; .5 HDMI/DP output
 # only on GPU controllers without streams in GCAP (0004: O_RDWR was silent);
@@ -169,7 +169,8 @@ OSNET_VERSION=	0.5.11-2026.0.0.23464
 # headphones, 44.1 kHz/24 bit (0009; speakers play on the machine, final6)
 # .10 speakers at -6 dB by default (0010; -24 dB was too quiet); .11 last
 # on 23395 (586678ac)
-# 23464.1: 0001-0010 on e01c3f9b46, gate headers only
+# 23464.1: 0001-0010 on e01c3f9b46, gate headers only; 23512.1: 0001-0010
+# on 478432bc6f (hipster osnet of 2026-12-01)
 PKG_VERSION=	$(OSNET_VERSION).1
 GATE_SHORT=	$(shell echo $(GATE_COMMIT) | cut -c1-10)
 REPO?=		$(HOME)/oi-local-repo

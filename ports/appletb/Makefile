@@ -40,18 +40,20 @@ COMPONENT_LICENSE_FILE=	$(COMPONENT_NAME).license
 # against the build host's system/header 23395.
 # GATE_COMMIT: the illumos-gate commit of hipster's osnet build
 # OSNET_VERSION (osnet-incorporation's illumos-gate.info.git-rev)
-GATE_COMMIT=		e01c3f9b46a15b85e34bcc4c9d7fb31fb1f350ca
-OSNET_VERSION=		0.5.11-2026.0.0.23464
+GATE_COMMIT=		478432bc6ffb6e53c6cf827fefe887e539197106
+OSNET_VERSION=		0.5.11-2026.0.0.23512
 COMPONENT_SRC=		illumos-gate-$(GATE_COMMIT)
 COMPONENT_ARCHIVE=	$(COMPONENT_SRC).tar.gz
 COMPONENT_ARCHIVE_HASH=	\
-	sha256:5e9cbe14e35bd81195bbefcaf68c5584927701f8f94c265444c22020178edde4
+	sha256:882534774f359f847769a4ed1eb5a49ddbf2c0ea0a09aa622dd0281dacdb774e
 COMPONENT_ARCHIVE_URL=	\
 	https://github.com/illumos/illumos-gate/archive/$(GATE_COMMIT).tar.gz
 ARCHIVE_DIR?=		$(HOME)/src/oi-userland/archives
 GTAR=			/usr/bin/gtar
-# 23464.1: the same driver on e01c3f9b46, gate headers only
-PKG_VERSION=		$(OSNET_VERSION).1
+# 23464.1: the same driver on e01c3f9b46, gate headers only; 23512.1:
+# that driver on 478432bc6f (hipster osnet of 2026-12-01); 23512.2: the
+# Touch Bar driver (keys, mode, backlight, /dev/appletb/ctl, appletbctl)
+PKG_VERSION=		$(OSNET_VERSION).2
 REPO?=			$(HOME)/oi-local-repo
 # the publish gate (tools/oi-manifest-gate.sh): new version, no
 # build-host paths or names
@@ -130,15 +132,19 @@ $(BUILD_DIR)/appletb: $(OBJS:%=$(BUILD_DIR)/%)
 	mv $@.tmp $@
 	/usr/bin/digest -a sha256 $@
 
+# relative -o: ld names its output in a FILE symbol (no build path)
 $(BUILD_DIR)/appletb_link.so: files/appletb_link.c
 	mkdir -p $(BUILD_DIR)
-	$(CC) -m32 -O2 -std=gnu17 -Wall -Wextra -Werror -fPIC -shared \
-	    -Wl,-happletb_link.so -o $@ $< -ldevinfo -lc
+	cd $(@D) && $(CC) -m32 -O2 -std=gnu17 -Wall -Wextra -Werror -fPIC \
+	    -shared -ffile-prefix-map=$(CURDIR)=/usr/src/ports/appletb \
+	    -Wl,-happletb_link.so -o $(@F) $(CURDIR)/files/appletb_link.c \
+	    -ldevinfo -lc
 
 $(BUILD_DIR)/appletbctl: files/appletbctl.c $(SRC)/appletb_io.h
 	mkdir -p $(BUILD_DIR)
-	$(CC) -m64 -O2 -std=gnu99 -Wall -Wextra -Werror -I$(SRC) -o $@ \
-	    files/appletbctl.c
+	cd $(@D) && $(CC) -m64 -O2 -std=gnu99 -Wall -Wextra -Werror \
+	    -ffile-prefix-map=$(CURDIR)=/usr/src/ports/appletb -I$(SRC) \
+	    -o $(@F) $(CURDIR)/files/appletbctl.c
 
 # The descriptor lookup, cut out of src/appletb.c, and its unit test.
 $(BUILD_DIR)/appletb_hid_lookup.h: $(SRC)/appletb.c

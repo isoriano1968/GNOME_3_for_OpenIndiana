@@ -21,7 +21,7 @@
 #
 # Engine bring-up, the VHCI queues and commands, and a USBA host
 # controller (root hub, devices, control/bulk/interrupt transfers).  For
-# osnet 23395 (OpenIndiana 2026.10, the OI-Mac r1 kernel).
+# osnet 23512 (hipster of 2026-12-01; 23395.1 was for the OI-Mac r1 kernel).
 #
 # Run on OpenIndiana with GNU make:
 #   gmake            build ./build/applebce
@@ -32,8 +32,9 @@
 COMPONENT_NAME=		applebce
 COMPONENT_LICENSE=	CDDL-1.0
 COMPONENT_LICENSE_FILE=	$(COMPONENT_NAME).license
-OSNET_VERSION=		0.5.11-2026.0.0.23395
-# .1: first package (VHCI host, selective suspend, quiet by default)
+OSNET_VERSION=		0.5.11-2026.0.0.23512
+# 23395.1: first package (VHCI host, selective suspend, quiet by default);
+# 23512.1: the same driver on 478432bc6f (hipster osnet of 2026-12-01)
 PKG_VERSION=		$(OSNET_VERSION).1
 REPO?=			$(HOME)/oi-local-repo
 GATE?=			$(HOME)/src/oi-userland/tools/oi-manifest-gate
@@ -52,12 +53,12 @@ HDRS=		$(SRC)/applebce.h $(SRC)/applebce_reg.h $(SRC)/applebce_vhci.h
 
 # The USBA headers are not installed (system/header has no sys/usb): they
 # come from the pristine illumos-gate snapshot of the kernel the module is
-# built for (as ports/applegmux's ACPI headers): 586678ac1b = osnet 23395.
-GATE_COMMIT=		586678ac1bcbd77644a6ec4dac7f79d676cfb4ec
+# built for (as ports/applegmux's ACPI headers): 478432bc6f = osnet 23512.
+GATE_COMMIT=		478432bc6ffb6e53c6cf827fefe887e539197106
 COMPONENT_SRC=		illumos-gate-$(GATE_COMMIT)
 COMPONENT_ARCHIVE=	$(COMPONENT_SRC).tar.gz
 COMPONENT_ARCHIVE_HASH=	\
-	sha256:ad278ac9dcb58e92e0a441a5a302c25692ca4c1ee435d7464b79858c04e40acf
+	sha256:882534774f359f847769a4ed1eb5a49ddbf2c0ea0a09aa622dd0281dacdb774e
 COMPONENT_ARCHIVE_URL=	\
 	https://github.com/illumos/illumos-gate/archive/$(GATE_COMMIT).tar.gz
 ARCHIVE_DIR?=		$(HOME)/src/oi-userland/archives
