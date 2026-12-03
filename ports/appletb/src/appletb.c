@@ -45,12 +45,13 @@
  * restrict wIndex or the recipient of a control request, so an interface
  * driver can address its sibling interface on the shared default pipe.
  *
- * Tunables (/etc/system "set appletb:appletb_mode = 2"):
- *   appletb_mode  0-3 as above, default 1 (F1-F12; Esc stays on the left).
- *   appletb_disp  1 on (default), 2 dim, 4 off.
- * Switching with the Fn key (special keys while Fn is held, or the other
- * way round) needs the internal keyboard's Fn state from atopcase(4D) and
- * comes later.
+ * Tunables (/etc/system "set appletb:appletb_mode = 1"):
+ *   appletb_mode     0-3 as above, default 2 (special keys, as Linux
+ *                    appletb-kbd).
+ *   appletb_fntoggle 1 (default): on the T2 Macs Fn held shows the other
+ *                    of F-keys and special keys (the Fn state comes from
+ *                    applebce, which sees the internal keyboard's reports;
+ *                    hid keeps that keyboard).
  */
 
 #define	USBDRV_MAJOR_VER	2
@@ -83,7 +84,7 @@
  * boot from /etc/system ("set appletb:appletb_mode = 2"), changed at run
  * time through /dev/appletb/ctl.
  */
-int appletb_mode = APPLETB_MODE_FN;
+int appletb_mode = APPLETB_MODE_SPCL;	/* Linux appletb-kbd's default */
 int appletb_bright = APPLETB_BRIGHT_ON;
 
 /* HID class */
@@ -425,6 +426,11 @@ appletb_find_touchbar(appletb_t *atb)
 	}
 }
 
+/*
+ * One class or vendor SET_REPORT on the default pipe.  One try, as
+ * usbhid sends it: no retry after a stall (a stalled endpoint 0 needs an
+ * ENDPOINT_RESET that the T2 refuses; each retry added T2 commands).
+ */
 static int
 appletb_xfer_out(appletb_t *atb, uchar_t bmRequestType, uint16_t wValue,
     int ifno, const uint8_t *data, uint16_t len)
@@ -433,29 +439,26 @@ appletb_xfer_out(appletb_t *atb, uchar_t bmRequestType, uint16_t wValue,
 	usb_cr_t cr;
 	usb_cb_flags_t cbf;
 	mblk_t *mp;
-	int tries, rv = USB_FAILURE;
+	int rv;
 
-	for (tries = 0; tries < 5; tries++) {
-		if ((mp = allocb(len, BPRI_HI)) == NULL)
-			return (ENOMEM);
-		bcopy(data, mp->b_wptr, len);
-		mp->b_wptr += len;
-		bzero(&setup, sizeof (setup));
-		setup.bmRequestType = bmRequestType;
-		setup.bRequest = HID_REQ_SET_REPORT;
-		setup.wValue = wValue;
-		setup.wIndex = (uint16_t)ifno;
-		setup.wLength = len;
-		rv = usb_pipe_ctrl_xfer_wait(atb->atb_dev_data->dev_default_ph,
-		    &setup, &mp, &cr, &cbf, 0);
-		if (mp != NULL)
-			freemsg(mp);
-		if (rv == USB_SUCCESS)
-			return (0);
-		if (cr != USB_CR_STALL)
-			break;
-		delay(drv_usectohz(1000 << tries));	/* stalled: retry */
-	}
+	if ((mp = allocb(len, BPRI_HI)) == NULL)
+		return (ENOMEM);
+	bcopy(data, mp->b_wptr, len);
+	mp->b_wptr += len;
+	bzero(&setup, sizeof (setup));
+	setup.bmRequestType = bmRequestType;
+	setup.bRequest = HID_REQ_SET_REPORT;
+	setup.wValue = wValue;
+	setup.wIndex = (uint16_t)ifno;
+	setup.wLength = len;
+	rv = usb_pipe_ctrl_xfer_wait(atb->atb_dev_data->dev_default_ph,
+	    &setup, &mp, &cr, &cbf, 0);
+	if (mp != NULL)
+		freemsg(mp);
+	if (rv == USB_SUCCESS)
+		return (0);
+	dev_err(atb->atb_dip, CE_CONT, "?SET_REPORT 0x%x to interface %d: "
+	    "cr %d\n", wValue, ifno, cr);
 	return (EIO);
 }
 
@@ -544,10 +547,72 @@ appletb_send_field(appletb_t *atb, int ifno, const appletb_report_t *ar,
 /*
  * The mode in force: the setting, or while Fn is held on the internal
  * keyboard the other of function keys and special keys (macOS, Linux
- * hid-appletb-kbd fntoggle).
+ * hid-appletb-kbd fntoggle).  The Fn state comes from applebce, which
+ * sees the internal keyboard's reports (hid keeps that keyboard).
  */
 volatile boolean_t appletb_fn_held;
 int appletb_fntoggle = 1;
+
+/* applebce's Fn function (from its task queue, applebce's lock held) */
+static void
+appletb_fn_changed(boolean_t fn)
+{
+	if (fn == appletb_fn_held)
+		return;
+	appletb_fn_held = fn;
+	if (appletb_fntoggle && (appletb_mode == APPLETB_MODE_FN ||
+	    appletb_mode == APPLETB_MODE_SPCL))
+		appletb_apply_async();
+}
+
+/*
+ * applebce_fn_register() of drv/applebce, looked up when a T2 Touch Bar
+ * attaches (applebce is its host controller, so it is loaded then); T1
+ * Macs have no applebce, so appletb does not link against it.
+ */
+static ddi_modhandle_t appletb_bce_mod;
+typedef void (*appletb_fn_reg_t)(void (*)(boolean_t));
+static appletb_fn_reg_t appletb_fn_reg;
+
+static void
+appletb_fn_attach(appletb_t *atb)
+{
+	int err;
+
+	if (appletb_fn_reg == NULL) {
+		if ((appletb_bce_mod = ddi_modopen("drv/applebce",
+		    KRTLD_MODE_FIRST, &err)) == NULL) {
+			dev_err(atb->atb_dip, CE_CONT, "?no applebce: Fn "
+			    "does not switch the touch bar\n");
+			return;
+		}
+		appletb_fn_reg = (appletb_fn_reg_t)ddi_modsym(appletb_bce_mod,
+		    "applebce_fn_register", &err);
+		if (appletb_fn_reg == NULL) {
+			dev_err(atb->atb_dip, CE_CONT, "?applebce without "
+			    "applebce_fn_register: Fn does not switch the "
+			    "touch bar\n");
+			(void) ddi_modclose(appletb_bce_mod);
+			appletb_bce_mod = NULL;
+			return;
+		}
+	}
+	appletb_fn_reg(appletb_fn_changed);
+	atb->atb_fn_reg = B_TRUE;
+}
+
+static void
+appletb_fn_detach(appletb_t *atb)
+{
+	if (!atb->atb_fn_reg)
+		return;
+	atb->atb_fn_reg = B_FALSE;
+	appletb_fn_reg(NULL);	/* no call after this returns */
+	appletb_fn_reg = NULL;
+	(void) ddi_modclose(appletb_bce_mod);
+	appletb_bce_mod = NULL;
+	appletb_fn_held = B_FALSE;
+}
 
 int
 appletb_effective_mode(void)
@@ -563,9 +628,14 @@ appletb_effective_mode(void)
 	return (m);
 }
 
-/* Set the display and the mode, as the settings say. */
+/*
+ * Set the display and the mode as the settings say; only what differs
+ * from what was last sent (force: both, after attach, resume, reconnect).
+ * An Fn press or release thus sends one request, the mode, as Linux
+ * appletb-kbd does; the display goes only when the brightness changes.
+ */
 static void
-appletb_apply(appletb_t *atb)
+appletb_apply(appletb_t *atb, boolean_t force)
 {
 	uint8_t disp[APPLETB_DISP_REPORT_LEN];
 	uint8_t mode = (uint8_t)appletb_effective_mode();
@@ -585,7 +655,7 @@ appletb_apply(appletb_t *atb)
 	}
 
 	mutex_enter(&atb->atb_lock);
-	if (atb->atb_disp_if >= 0) {
+	if (atb->atb_disp_if >= 0 && (force || atb->atb_sent_state != state)) {
 		if (atb->atb_t2) {
 			ret = appletb_send_field(atb, atb->atb_disp_if,
 			    &atb->atb_disp_rep, state);
@@ -600,13 +670,14 @@ appletb_apply(appletb_t *atb)
 			    (atb->atb_disp.af_type << 8) | atb->atb_disp.af_rid,
 			    atb->atb_disp_if, disp, sizeof (disp));
 		}
+		atb->atb_sent_state = ret == 0 ? state : -1;
 		if (ret != 0)
 			dev_err(atb->atb_dip, CE_WARN, "!cannot set the touch "
 			    "bar display to %u (%d)", state, ret);
 	}
-	if (atb->atb_tb_if >= 0) {
+	if (atb->atb_tb_if >= 0 && (force || atb->atb_sent_mode != mode)) {
 		if (atb->atb_t2) {
-			/* the T2: a class SET_REPORT of the mode report */
+			/* the T2: the mode output report, as usbhid sends it */
 			ret = appletb_send_field(atb, atb->atb_tb_if,
 			    &atb->atb_mode_rep, mode);
 		} else {
@@ -616,9 +687,10 @@ appletb_apply(appletb_t *atb)
 			    (atb->atb_mode.af_type << 8) | atb->atb_mode.af_rid,
 			    atb->atb_tb_if, &mode, 1);
 		}
+		atb->atb_sent_mode = ret == 0 ? mode : -1;
 		if (ret != 0)
 			dev_err(atb->atb_dip, CE_WARN, "!cannot set the touch "
-			    "bar mode to %d (%d)", appletb_mode, ret);
+			    "bar mode to %d (%d)", mode, ret);
 	}
 	mutex_exit(&atb->atb_lock);
 }
@@ -639,7 +711,7 @@ appletb_apply_all(void)
 	}
 	/* detach waits for appletb_glock: the instances stay meanwhile */
 	for (i = 0; i < n; i++)
-		appletb_apply(list[i]);
+		appletb_apply(list[i], B_FALSE);
 	mutex_exit(&appletb_glock);
 }
 
@@ -650,47 +722,6 @@ appletb_apply_task(void *arg)
 	appletb_apply_queued = B_FALSE;
 	mutex_exit(&appletb_glock);
 	appletb_apply_all();
-}
-
-/*
- * The T2 Mac's internal keyboard (05ac:0340, its boot keyboard
- * interface): appletb is its keyboard, as for the Touch Bar keys, for the
- * Fn key (which switches the Touch Bar while held) and the Caps Lock LED.
- * Its reports carry a report id, so the LED report needs it too (usbkbm
- * sends the boot-protocol single byte, which the T2 stalls).
- */
-#define	USAGE_LED_NUM		0x00080001
-
-int
-appletb_kbd_setup_internal(appletb_t *atb)
-{
-	appletb_kbd_t *kb = &atb->atb_kbd;
-	appletb_field_t kf, lf;
-	uint_t sz;
-	mblk_t *mp;
-
-	kb->ak_internal = B_TRUE;
-	kb->ak_led_pos = -1;
-	if (appletb_get_rdesc(atb, atb->atb_own_if, &mp) == 0) {
-		if (appletb_find_usage(mp->b_rptr, MBLKL(mp),
-		    USAGE_GD_KEYBOARD, USAGE_KBD_LCTRL, &kf) &&
-		    kf.af_type == REPORT_INPUT)
-			kb->ak_rid = kf.af_rid;
-		if (appletb_find_usage(mp->b_rptr, MBLKL(mp),
-		    USAGE_GD_KEYBOARD, USAGE_LED_NUM, &lf) &&
-		    lf.af_type == REPORT_OUTPUT) {
-			kb->ak_led_rid = lf.af_rid;
-			kb->ak_led_bits = appletb_report_layout(mp->b_rptr,
-			    MBLKL(mp), REPORT_OUTPUT, lf.af_rid, USAGE_LED_NUM,
-			    &kb->ak_led_pos, &sz);
-		}
-		freemsg(mp);
-	}
-	dev_err(atb->atb_dip, CE_CONT, "?internal keyboard on interface %d: "
-	    "key report %u, LED report %u (%u bits, Num Lock at %d)\n",
-	    atb->atb_own_if, kb->ak_rid, kb->ak_led_rid, kb->ak_led_bits,
-	    kb->ak_led_pos);
-	return (appletb_kbd_setup(atb));
 }
 
 /*
@@ -787,7 +818,7 @@ appletb_reconnect(dev_info_t *dip)
 	    ddi_get_instance(dip));
 
 	if (atb != NULL)
-		appletb_apply(atb);
+		appletb_apply(atb, B_TRUE);
 	return (USB_SUCCESS);
 }
 
@@ -809,7 +840,6 @@ appletb_disconnect(dev_info_t *dip)
 #define	APPLETB_PID_RECOVERY	0x1281
 #define	APPLETB_PID_T2_KBD	0x8302	/* T2: Touch Bar display + keys */
 #define	APPLETB_PID_T2_BL	0x8102	/* T2: Touch Bar backlight */
-#define	APPLETB_PID_T2_INTKBD	0x0340	/* T2: internal keyboard/trackpad */
 
 static boolean_t
 appletb_t1_recovery(usb_client_dev_data_t *dd)
@@ -844,7 +874,7 @@ appletb_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
 		if ((atb = ddi_get_soft_state(appletb_statep, instance)) ==
 		    NULL)
 			return (DDI_FAILURE);
-		appletb_apply(atb);
+		appletb_apply(atb, B_TRUE);
 		return (DDI_SUCCESS);
 	default:
 		return (DDI_FAILURE);
@@ -857,6 +887,8 @@ appletb_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
 	atb->atb_inst = instance;
 	atb->atb_tb_if = -1;
 	atb->atb_disp_if = -1;
+	atb->atb_sent_mode = -1;
+	atb->atb_sent_state = -1;
 
 	if (usb_client_attach(dip, USBDRV_VERSION, 0) != USB_SUCCESS) {
 		ddi_soft_state_free(appletb_statep, instance);
@@ -906,19 +938,8 @@ appletb_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
 		    "on the interrupt OUT endpoint" : "by SET_REPORT");
 	}
 
-	if (atb->atb_dev_data->dev_descr != NULL &&
-	    atb->atb_dev_data->dev_descr->idVendor == APPLETB_VID &&
-	    atb->atb_dev_data->dev_descr->idProduct == APPLETB_PID_T2_INTKBD) {
-		/* the Mac's own keyboard: Fn for the Touch Bar, Caps Lock LED */
-		if (appletb_kbd_setup_internal(atb) != 0)
-			dev_err(dip, CE_WARN, "!internal keyboard: no node");
-		atb->atb_tb_if = atb->atb_disp_if = -1;
-	} else {
-		appletb_find_touchbar(atb);
-	}
-	if (atb->atb_kbd.ak_internal) {
-		/* nothing of the Touch Bar here */
-	} else if (atb->atb_tb_if < 0 && atb->atb_disp_if < 0) {
+	appletb_find_touchbar(atb);
+	if (atb->atb_tb_if < 0 && atb->atb_disp_if < 0) {
 		dev_err(dip, CE_WARN, "no touch bar interface found");
 	} else {
 		if (!atb->atb_t2 && atb->atb_tb_if == atb->atb_own_if)
@@ -936,7 +957,7 @@ appletb_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
 		    atb->atb_disp.af_rid, atb->atb_disp_rep.ar_bits,
 		    atb->atb_disp_rep.ar_pos, atb->atb_disp_rep.ar_size,
 		    atb->atb_disp_rep.ar_aux);
-		appletb_apply(atb);
+		appletb_apply(atb, B_TRUE);
 	}
 	(void) ddi_create_minor_node(dip, "ctl", S_IFCHR,
 	    APPLETB_MINOR_CTL(instance), DDI_PSEUDO, 0);
@@ -949,6 +970,9 @@ appletb_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
 	    atb->atb_tb_if == atb->atb_own_if &&
 	    appletb_kbd_setup(atb) != 0)
 		dev_err(dip, CE_WARN, "!touch bar keys: no keyboard node");
+	/* the T2 Touch Bar's mode: Fn of the internal keyboard switches it */
+	if (atb->atb_t2 && atb->atb_tb_if >= 0)
+		appletb_fn_attach(atb);
 	mutex_enter(&appletb_glock);
 	for (i = 0; i < APPLETB_MAXINST; i++) {
 		if (appletb_inst[i] == NULL) {
@@ -994,6 +1018,7 @@ appletb_detach(dev_info_t *dip, ddi_detach_cmd_t cmd)
 			appletb_inst[i] = NULL;
 	}
 	mutex_exit(&appletb_glock);
+	appletb_fn_detach(atb);
 	ddi_remove_minor_node(dip, NULL);
 	if (!atb->atb_kbd.ak_present)
 		appletb_drain_stop(atb);

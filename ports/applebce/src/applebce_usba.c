@@ -199,6 +199,8 @@ struct vhu_ep {
 	boolean_t		ve_kbd;		/* a boot keyboard's IN ep */
 	uint8_t			ve_kbd_keys[6];	/* keys down in its last report */
 	hrtime_t		ve_kbd_down[6];	/* when each went down */
+	boolean_t		ve_fnkbd;	/* the internal keyboard's */
+	boolean_t		ve_fn;		/* its Fn key is down */
 	usb_cr_t		ve_abort_cr;
 	timeout_id_t		ve_tid;
 	vhu_req_t		*ve_qhead, *ve_qtail;
@@ -663,6 +665,25 @@ vhu_is_kbd_ep(usba_device_t *ud, uint8_t ea)
 /* a key usage of the boot report's key array: not "none" or an error */
 #define	VHU_KEY(u)	((u) > 3 && ((u) < 0xe0 || (u) > 0xe7))
 
+/* appletb's Fn function (applebce_fn_register()), under applebce_kp_lock */
+static applebce_fn_cb_t applebce_fn_cb;
+
+void
+applebce_fn_register(applebce_fn_cb_t cb)
+{
+	mutex_enter(&applebce_kp_lock);
+	applebce_fn_cb = cb;
+	mutex_exit(&applebce_kp_lock);
+}
+
+/* a device of the Mac's internal keyboard (Linux appletb-kbd's test) */
+static boolean_t
+vhu_is_internal_kbd(usba_device_t *ud)
+{
+	return (ud != NULL && ud->usb_product_str != NULL &&
+	    strstr(ud->usb_product_str, "Internal Keyboard") != NULL);
+}
+
 uint_t
 applebce_keypress_get(uint64_t after, applebce_keypress_t *kp, uint_t max)
 {
@@ -702,6 +723,15 @@ vhu_kbd_report(vhu_ep_t *ep, const uint8_t *r, size_t len)
 	else
 		return;
 	mods = r[first - 2];
+	/* the internal keyboard's Fn: the byte after the six keys */
+	if (ep->ve_fnkbd && len >= first + 7 &&
+	    (r[first + 6] != 0) != ep->ve_fn) {
+		ep->ve_fn = r[first + 6] != 0;
+		mutex_enter(&applebce_kp_lock);
+		if (applebce_fn_cb != NULL)
+			applebce_fn_cb(ep->ve_fn);
+		mutex_exit(&applebce_kp_lock);
+	}
 	for (i = 0; i < 6; i++) {
 		keys[i] = first + i < len ? r[first + i] : 0;
 		down[i] = 0;
@@ -765,6 +795,7 @@ vhu_ep_create(vhu_dev_t *vd, const usb_ep_descr_t *ed)
 	ep->ve_kbd = type == USB_EP_ATTR_INTR &&
 	    (ed->bEndpointAddress & USB_EP_DIR_IN) &&
 	    vhu_is_kbd_ep(vd->vd_ud, ed->bEndpointAddress);
+	ep->ve_fnkbd = ep->ve_kbd && vhu_is_internal_kbd(vd->vd_ud);
 	mutex_init(&ep->ve_lock, NULL, MUTEX_DRIVER, NULL);
 	ep->ve_h_in.h_ep = ep->ve_h_out.h_ep = ep->ve_h_tmo.h_ep = ep;
 	ep->ve_h_abt.h_ep = ep->ve_h_rst.h_ep = ep;

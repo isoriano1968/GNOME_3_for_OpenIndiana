@@ -151,6 +151,16 @@ typedef struct applebce_keypress {
 extern uint_t applebce_keypress_get(uint64_t, applebce_keypress_t *, uint_t);
 extern kmutex_t applebce_kp_lock;
 
+/*
+ * The Fn key of the Mac's internal keyboard (a device whose product
+ * string holds "Internal Keyboard", as Linux appletb-kbd matches it): the
+ * byte after the key array of its boot keyboard report.  appletb
+ * registers a function called on every change (from the task queue, no
+ * locks of the caller's held); NULL unregisters.  hid keeps the keyboard.
+ */
+typedef void (*applebce_fn_cb_t)(boolean_t);
+extern void applebce_fn_register(applebce_fn_cb_t);
+
 /* applebce.c */
 extern applebce_t *applebce_from_dip(dev_info_t *);
 extern applebce_t *applebce_hold(void);	/* for appleaudio */

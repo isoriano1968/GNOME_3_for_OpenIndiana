@@ -40,8 +40,10 @@ OSNET_VERSION=		0.5.11-2026.0.0.23512
 # while typing) and applebce.conf (attach at boot, never auto-detached);
 # 23512.3: key presses as edges (keys held or sent again are no presses)
 # with their modifiers and held keys, applebce_keypress_get() for
-# appletp's libinput-style disable while typing
-PKG_VERSION=		$(OSNET_VERSION).3
+# appletp's libinput-style disable while typing;
+# 23512.4: the internal keyboard's Fn key for appletb
+# (applebce_fn_register()), so appletb no longer takes the keyboard
+PKG_VERSION=		$(OSNET_VERSION).4
 REPO?=			$(HOME)/oi-local-repo
 GATE?=			$(HOME)/src/oi-userland/tools/oi-manifest-gate
 PROTO=			$(BUILD_DIR)/proto

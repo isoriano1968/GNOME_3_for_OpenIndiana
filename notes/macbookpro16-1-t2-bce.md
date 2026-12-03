@@ -618,3 +618,46 @@ another key has been held >= 200 ms (W held + Space/D); 200 ms after a
 single key, 500 ms (dwt-ms) during typing; only touches that begin while
 typing are ignored, a finger already on the pad keeps moving.  Userland
 harness of the real functions: 12/12 cases.
+
+## 2026-12-03 late: appletb 23512.3 + applebce 23512.4 (BE openindiana-mbp16-23512-3-tb3, not activated)
+
+Root cause review of the "appletb crashes" (watch logs t2-watch-tb.log,
+t2-watch-591.log, /var/adm/messages):
+- 12:40 (BE -bce-591e2c34, appletb 64195e46): at 12:40:41 the Touch Bar sent
+  F12/F11 (01 00 00 45 / 44: volume keys in media mode); from 12:41:27 on
+  the only stuck thread is appleaudio's aa_send <- aa_eng_start <-
+  auimpl_output_callback (START_IO without reply, 11 samples), applebce and
+  appletb idle, kernel alive (watcher kept running).  The volume key's
+  feedback sound started the speaker (+ mic, PulseAudio module-oss opens
+  duplex) = the mic START_IO wedge found at 14:34 and fixed in appleaudio
+  c1cd5a7e.  appletb was the trigger, not the faulting request.
+- 01:40 began with PORT_SUSPEND without reply right after appleaudio opened
+  Speaker + Mic; 13:21 failed without appletb at all.  08:20: the watcher's
+  msgbuf shows no appletb/applebce error up to 08:19:27 (the dim SET_REPORT
+  timeout was seen only later, on a VHCI that no longer answered).
+- What appletb did differently from Linux (fixed): it took the internal
+  keyboard (0340 if 1) away from hid; every Fn edge sent two control
+  transfers (display to 8102 + mode to 8302) to every instance (Linux:
+  the mode only); every settings change re-sent both; a stalled SET_REPORT
+  was retried 5 times, each stall costing an ENDPOINT_RESET the T2 refuses
+  (0x44 status 2); default mode F-keys (Linux: special keys).
+Changes:
+- appletb 23512.3: aliases 8302 if 0 and 8102 if 0 (+ T1) only; Fn state
+  from applebce through applebce_fn_register() (ddi_modopen drv/applebce
+  on T2 attach, so T1 Macs need no applebce); per instance the last sent
+  mode/display, only differences go out (Fn edge = one mode request);
+  SET_REPORT once, no stall retries; appletb_mode default 2 (media).
+- applebce 23512.4: Fn = the byte after the six keys of the boot keyboard
+  report of a device whose product string holds "Internal Keyboard"
+  (Linux appletb-kbd's match); the registered function runs on change.
+- The internal keyboard's Caps Lock LED stays with usbkbm (osnet-apple
+  0017); the old Fn+arrows layer of appletb 1e785a9e is gone with the
+  keyboard binding.
+BE openindiana-mbp16-23512-3-tb3 = 23512-3 + these two packages, without
+/etc/system.d/appletb-off (23512-3 and -2 keep it).  appletb e4c0480f...,
+applebce 9ebb748e... (sha256 of the package files = oi-x7 build).
+Test: P52 `sh t2-watch-aud.sh >> t2-watch-tb3.log` after login; Mac
+`sudo beadm activate -t openindiana-mbp16-23512-3-tb3`, reboot; bar shows
+media keys; hold Fn -> F1-F12, release -> media; volume keys; 60 s dim,
+15 s later off, touch -> on; video with sound; `beadm activate` only if
+clean.

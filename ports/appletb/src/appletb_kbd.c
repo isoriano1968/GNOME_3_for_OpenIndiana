@@ -48,7 +48,6 @@
 #include <sys/ddi.h>
 #include <sys/sunddi.h>
 #include <sys/file.h>
-#include <sys/taskq.h>
 #include "appletb.h"
 
 extern struct keyboard *kbtrans_usbkb_maptab_init(void);
@@ -60,20 +59,7 @@ static uint_t appletb_keyindex_refs;
 static kmutex_t appletb_keyindex_lock;
 static int appletb_ctl_marker;
 
-#define	REPORT_OUTPUT	2
 #define	U_ERRORROLLOVER	0x01
-#define	U_RETURN	0x28
-#define	U_BACKSPACE	0x2a
-#define	U_INSERT	0x49
-#define	U_HOME		0x4a
-#define	U_PGUP		0x4b
-#define	U_DELETE	0x4c
-#define	U_END		0x4d
-#define	U_PGDN		0x4e
-#define	U_RIGHT		0x4f
-#define	U_LEFT		0x50
-#define	U_DOWN		0x51
-#define	U_UP		0x52
 #define	U_F1		0x3a
 #define	U_F10		0x43
 #define	U_F11		0x44
@@ -103,23 +89,6 @@ appletb_spcl_map(uint8_t u)
 	}
 }
 
-/* the internal keyboard's Fn layer (as atopcase's, the usual Apple keys) */
-int appletb_fn_layer = 1;
-
-static uint8_t
-appletb_fn_map(uint8_t u)
-{
-	switch (u) {
-	case U_BACKSPACE:	return (U_DELETE);
-	case U_RETURN:		return (U_INSERT);
-	case U_LEFT:		return (U_HOME);
-	case U_RIGHT:		return (U_END);
-	case U_UP:		return (U_PGUP);
-	case U_DOWN:		return (U_PGDN);
-	default:		return (u);
-	}
-}
-
 static void
 appletb_key(appletb_kbd_t *kb, int key, enum keystate state)
 {
@@ -129,15 +98,15 @@ appletb_key(appletb_kbd_t *kb, int key, enum keystate state)
 }
 
 /*
- * a report: modifiers by bit, keys against the previous report; the
- * internal keyboard's Fn state follows the six keys (byte 8)
+ * a report of the Touch Bar's keys: modifiers by bit, keys against the
+ * previous report; in the special-keys mode F10-F12 become the volume
+ * keys (Linux appletb-kbd's keymap; F1-F9's brightness and media keys
+ * have no keyboard-page usage)
  */
 static void
 appletb_unpack(appletb_kbd_t *kb, const uint8_t *rep, size_t len)
 {
 	uint8_t mods = rep[0];
-	boolean_t fn = kb->ak_internal && len > 2 + APPLETB_KBD_NKEYS &&
-	    rep[2 + APPLETB_KBD_NKEYS] != 0;
 	const uint8_t *keys = rep + 2;
 	uint8_t emit[APPLETB_KBD_NKEYS];
 	int i, j, m;
@@ -147,12 +116,6 @@ appletb_unpack(appletb_kbd_t *kb, const uint8_t *rep, size_t len)
 			break;
 	if (i == APPLETB_KBD_NKEYS)
 		return;
-	if (kb->ak_internal && fn != kb->ak_fn) {
-		/* the Touch Bar switches while Fn is held (from a task) */
-		kb->ak_fn = fn;
-		appletb_fn_held = fn;
-		appletb_apply_async();
-	}
 	for (m = 0; m < sizeof (appletb_mods) / sizeof (appletb_mods[0]);
 	    m++) {
 		uint8_t bit = appletb_mods[m].bit;
@@ -184,13 +147,8 @@ appletb_unpack(appletb_kbd_t *kb, const uint8_t *rep, size_t len)
 		}
 		if (keys[i] >= 224 && keys[i] <= 231)
 			continue;
-		if (kb->ak_internal)
-			emit[i] = fn && appletb_fn_layer ?
-			    appletb_fn_map(keys[i]) : keys[i];
-		else
-			emit[i] = appletb_effective_mode() ==
-			    APPLETB_MODE_SPCL ? appletb_spcl_map(keys[i]) :
-			    keys[i];
+		emit[i] = appletb_effective_mode() == APPLETB_MODE_SPCL ?
+		    appletb_spcl_map(keys[i]) : keys[i];
 		if (emit[i] != 0)
 			appletb_key(kb, emit[i], KEY_PRESSED);
 	}
@@ -354,50 +312,11 @@ appletb_drain_stop(appletb_t *atb)
 	appletb_kbd_stop(atb);
 }
 
-/* --- kbtrans callbacks: LEDs on the internal keyboard, no polled input --- */
-
-static void
-appletb_led_task(void *arg)
-{
-	appletb_t *atb = arg;
-	appletb_kbd_t *kb = &atb->atb_kbd;
-	uint8_t buf[16];
-	uint_t hdr = kb->ak_led_rid != 0 ? 1 : 0;
-	uint_t n = (kb->ak_led_bits + 7) / 8;
-	int leds = kb->ak_leds, bits = 0, i;
-
-	if (kb->ak_led_pos < 0 || n == 0 || hdr + n > sizeof (buf))
-		return;
-	if (leds & LED_NUM_LOCK)
-		bits |= 1;
-	if (leds & LED_CAPS_LOCK)
-		bits |= 2;
-	if (leds & LED_SCROLL_LOCK)
-		bits |= 4;
-	bzero(buf, sizeof (buf));
-	buf[0] = kb->ak_led_rid;
-	for (i = 0; i < 3; i++) {
-		uint_t bit = kb->ak_led_pos + i;
-
-		if ((bits & (1 << i)) && bit < n * 8)
-			buf[hdr + bit / 8] |= 1 << (bit % 8);
-	}
-	if (appletb_send_report(atb, atb->atb_own_if, REPORT_OUTPUT,
-	    kb->ak_led_rid, buf, hdr + n) != 0)
-		dev_err(atb->atb_dip, CE_CONT, "?keyboard LEDs not set\n");
-}
+/* --- kbtrans callbacks: the Touch Bar has no LEDs, no polled input --- */
 
 static void
 appletb_setled(struct kbtrans_hardware *hw, int leds)
 {
-	appletb_t *atb = (appletb_t *)hw;
-	appletb_kbd_t *kb = &atb->atb_kbd;
-
-	/* kbtrans may hold locks: the USB request goes from a task */
-	if (!kb->ak_internal || kb->ak_led_pos < 0)
-		return;
-	kb->ak_leds = leds;
-	(void) taskq_dispatch(system_taskq, appletb_led_task, atb, TQ_NOSLEEP);
 }
 
 static void

@@ -52,8 +52,13 @@ ARCHIVE_DIR?=		$(HOME)/src/oi-userland/archives
 GTAR=			/usr/bin/gtar
 # 23464.1: the same driver on e01c3f9b46, gate headers only; 23512.1:
 # that driver on 478432bc6f (hipster osnet of 2026-12-01); 23512.2: the
-# Touch Bar driver (keys, mode, backlight, /dev/appletb/ctl, appletbctl)
-PKG_VERSION=		$(OSNET_VERSION).2
+# Touch Bar driver (keys, mode, backlight, /dev/appletb/ctl, appletbctl);
+# 23512.3: only the Touch Bar's interfaces (8302 if 0, 8102 if 0), never
+# the internal keyboard (0340 stays with hid); Fn from applebce switches
+# the mode as Linux appletb-kbd (one mode request per edge); only changed
+# settings are sent, SET_REPORT once without stall retries; special keys
+# (media) by default
+PKG_VERSION=		$(OSNET_VERSION).3
 REPO?=			$(HOME)/oi-local-repo
 # the publish gate (tools/oi-manifest-gate.sh): new version, no
 # build-host paths or names
