@@ -61,7 +61,7 @@ file appletp-xorg.xml path=lib/svc/manifest/system/input/appletp-xorg.xml \
 
 license appletp.license license="$(COMPONENT_LICENSE)"
 
-depend type=require fmri=driver/usb/applebce
+depend type=require fmri=driver/usb/applebce@$(APPLEBCE_VERSION)
 depend type=require fmri=system/kernel
 depend type=incorporate \
     fmri=consolidation/osnet/osnet-incorporation@$(OSNET_VERSION)

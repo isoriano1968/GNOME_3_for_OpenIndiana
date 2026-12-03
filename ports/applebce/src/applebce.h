@@ -133,6 +133,24 @@ struct applebce {
 	struct bce_vhci		*ab_vhci;
 };
 
+/*
+ * Key presses on the keyboards behind the T2 (applebce_usba.c), for
+ * appletp's disable while typing: a key that went down in a report (a key
+ * held, or a report sent again, is no new press).
+ */
+typedef struct applebce_keypress {
+	uint64_t	akp_seq;	/* its number, from 1 */
+	hrtime_t	akp_time;	/* gethrtime() */
+	uint8_t		akp_usage;	/* its HID usage (page 7) */
+	uint8_t		akp_mods;	/* the modifier byte at it */
+	hrtime_t	akp_held;	/* the oldest other key down then: */
+					/* when it went down, 0 = none */
+} applebce_keypress_t;
+#define	APPLEBCE_KP_RING	16
+/* the presses numbered after "after", oldest first, at most max */
+extern uint_t applebce_keypress_get(uint64_t, applebce_keypress_t *, uint_t);
+extern kmutex_t applebce_kp_lock;
+
 /* applebce.c */
 extern applebce_t *applebce_from_dip(dev_info_t *);
 extern applebce_t *applebce_hold(void);	/* for appleaudio */

@@ -273,7 +273,9 @@ _init(void)
 	    1)) != 0)
 		return (ret);
 	mutex_init(&applebce_users_lock, NULL, MUTEX_DRIVER, NULL);
+	mutex_init(&applebce_kp_lock, NULL, MUTEX_DRIVER, NULL);
 	if ((ret = mod_install(&applebce_modlinkage)) != 0) {
+		mutex_destroy(&applebce_kp_lock);
 		mutex_destroy(&applebce_users_lock);
 		ddi_soft_state_fini(&applebce_state);
 	}
@@ -292,6 +294,7 @@ _fini(void)
 	int ret;
 
 	if ((ret = mod_remove(&applebce_modlinkage)) == 0) {
+		mutex_destroy(&applebce_kp_lock);
 		mutex_destroy(&applebce_users_lock);
 		ddi_soft_state_fini(&applebce_state);
 	}

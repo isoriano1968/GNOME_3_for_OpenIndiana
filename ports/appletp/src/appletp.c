@@ -66,6 +66,7 @@
 #define	USBDRV_MINOR_VER	0
 #include <sys/usb/usba.h>
 #include "appletp_io.h"
+#include "applebce.h"
 
 /* minors: the mouse and the settings node, per instance */
 #define	TP_MINOR_MOUSE(i)	((minor_t)(i) << 1)
@@ -123,7 +124,11 @@ typedef struct appletp {
 	int32_t			tp_touch_dist;	/* furthest from the start */
 	int32_t			tp_touch_x0, tp_touch_y0;
 	boolean_t		tp_touch_clicked;
-	boolean_t		tp_touch_dwt;	/* began while typing */
+	boolean_t		tp_touch_dwt;	/* typing: no motion, scroll */
+	boolean_t		tp_touch_typed;	/* began while typing: no tap */
+	uint64_t		tp_kb_seq;	/* last key press looked at */
+	hrtime_t		tp_kb_until;	/* typing until then */
+	hrtime_t		tp_kb_last;	/* the last typing key press */
 	int32_t			tp_touch_major;	/* widest contact (log) */
 	boolean_t		tp_btn_down;	/* the pad is pressed */
 	ushort_t		tp_click_vuid;	/* MS_* of that press */
@@ -170,15 +175,73 @@ int appletp_tp_tap_up_ms = 30;		/* a tap's release, this much later */
 int appletp_tp_per = 40;		/* raw units x speed per pixel */
 int appletp_debug = 0;
 /*
- * Disable while typing (libinput's dwt): for this long after the last
- * key press on the internal keyboard (applebce sees its reports, whoever
- * drives it; modifier keys alone do not count, so Cmd+click works), and
- * for a touch that began in that time until all fingers are up, the
- * trackpad gives no pointer motion, scrolling or taps.  A click of the
- * pad itself always counts.  0 = off.
+ * Disable while typing, as libinput's dwt (evdev-mt-touchpad.c,
+ * tp_keyboard_event and tp_palm_detect_dwt).  The key presses come from
+ * applebce, which sees the internal keyboard's reports whoever drives it.
+ * Typing is a press of a typewriter key (letters, digits, punctuation,
+ * space, Enter, Backspace; not Esc, Tab, Caps Lock, F-keys, arrows, the
+ * keypad or modifiers).  The first one starts typing for
+ * appletp_tp_dwt_first_ms (200 ms), unless Ctrl, Alt or Cmd is down (a
+ * shortcut: Cmd+click, Ctrl+scroll work); each further one within that
+ * time keeps it on for appletp_tp_dwt_ms (500 ms, the dwt setting).  A
+ * key held down never counts (USB reports a key once when it goes down,
+ * no repeat), and neither does a press while another key has been down
+ * for appletp_tp_dwt_hold_ms (a game: W held, Space or D pressed).
+ * Only a touch that begins while typing is ignored (no motion, scrolling
+ * or tap): a finger already on the pad goes on moving the pointer whatever
+ * the keys do.  That touch moves again once typing ends if it began after
+ * the last key press (a finger put down to point), else (a palm resting
+ * while typing) only after it is lifted.  A click of the pad itself always
+ * counts.  appletp_tp_dwt_ms 0 = off.
  */
 int appletp_tp_dwt_ms = 500;
-extern volatile hrtime_t applebce_last_keypress;
+int appletp_tp_dwt_first_ms = 200;
+int appletp_tp_dwt_hold_ms = 200;
+
+/* HID keyboard usages (page 7) that are typing, as libinput's set */
+static boolean_t
+appletp_typing_key(uint8_t u)
+{
+	/* a-z, 1-0, Enter, Backspace, Space, - = [ ] \ # ; ' ` , . / */
+	return (u >= 0x04 && u <= 0x38 && u != 0x29 /* Esc */ &&
+	    u != 0x2b /* Tab */);
+}
+
+/* Ctrl, Alt and GUI (Cmd) of the modifier byte; Shift is typing */
+#define	TP_KB_SHORTCUT_MODS	0xdd
+
+/* the new key presses into the typing state; typing at now? */
+static boolean_t
+appletp_typing(appletp_t *sc, hrtime_t now)
+{
+	applebce_keypress_t kp[APPLEBCE_KP_RING];
+	uint_t n, i;
+
+	if (appletp_tp_dwt_ms <= 0)
+		return (B_FALSE);
+	n = applebce_keypress_get(sc->tp_kb_seq, kp, APPLEBCE_KP_RING);
+	for (i = 0; i < n; i++) {
+		hrtime_t t = kp[i].akp_time;
+
+		sc->tp_kb_seq = kp[i].akp_seq;
+		if (!appletp_typing_key(kp[i].akp_usage))
+			continue;
+		if (kp[i].akp_held != 0 &&
+		    t - kp[i].akp_held >= MSEC2NSEC(appletp_tp_dwt_hold_ms))
+			continue;
+		if (t >= sc->tp_kb_until) {
+			/* the first key: not with a shortcut modifier */
+			if (kp[i].akp_mods & TP_KB_SHORTCUT_MODS)
+				continue;
+			sc->tp_kb_until = t + MSEC2NSEC(MIN(
+			    appletp_tp_dwt_first_ms, appletp_tp_dwt_ms));
+		} else {
+			sc->tp_kb_until = t + MSEC2NSEC(appletp_tp_dwt_ms);
+		}
+		sc->tp_kb_last = t;
+	}
+	return (now < sc->tp_kb_until);
+}
 
 #define	MT_LE16(p)	((int32_t)(int16_t)((p)[0] | ((p)[1] << 8)))
 
@@ -373,7 +436,7 @@ appletp_mt_report(appletp_t *sc, const uint8_t *rep, size_t len)
 	int32_t x[TP_MAX], y[TP_MAX], dx[TP_MAX], dy[TP_MAX];
 	int32_t mx, my, best, d;
 	uint_t i, j, n = 0, nrec, pick;
-	boolean_t btn, matched;
+	boolean_t btn, matched, typing;
 	hrtime_t now = gethrtime();
 	mblk_t *chain = NULL;
 	int spd, sspd, per, steps;
@@ -447,13 +510,21 @@ appletp_mt_report(appletp_t *sc, const uint8_t *rep, size_t len)
 		goto save;
 	}
 
+	/* disable while typing: a touch that begins while typing */
+	typing = appletp_typing(sc, now);
+	if (n > 0 && sc->tp_nprev == 0) {
+		sc->tp_touch_dwt = typing;
+		sc->tp_touch_typed = typing;
+	} else if (n > 0 && sc->tp_touch_dwt && !typing &&
+	    sc->tp_touch_start > sc->tp_kb_last) {
+		sc->tp_touch_dwt = B_FALSE;	/* put down to point */
+		sc->tp_remx = sc->tp_remy = 0;
+		sc->tp_scrx = sc->tp_scry = 0;
+	}
+
 	/* touch start / end: taps */
 	if (n > 0 && sc->tp_nprev == 0) {
-		hrtime_t lk = applebce_last_keypress;
-
 		sc->tp_touch_major = 0;
-		sc->tp_touch_dwt = appletp_tp_dwt_ms > 0 && lk != 0 &&
-		    now - lk < MSEC2NSEC(appletp_tp_dwt_ms);
 		sc->tp_touch_start = now;
 		sc->tp_touch_maxf = n;
 		sc->tp_touch_dist = 0;
@@ -490,7 +561,7 @@ appletp_mt_report(appletp_t *sc, const uint8_t *rep, size_t len)
 			sc->tp_touch_dist = best;
 	}
 	if (n == 0 && sc->tp_nprev > 0 && appletp_tp_tap &&
-	    !sc->tp_touch_dwt &&
+	    !sc->tp_touch_typed &&
 	    !sc->tp_touch_clicked && !sc->tp_btn_down &&
 	    sc->tp_touch_dist < appletp_tp_tap_move &&
 	    now - sc->tp_touch_start < MSEC2NSEC(appletp_tp_tap_ms)) {
@@ -536,10 +607,8 @@ appletp_mt_report(appletp_t *sc, const uint8_t *rep, size_t len)
 
 	spd = MAX(1, MIN(10, appletp_tp_speed));
 	sspd = MAX(1, MIN(10, appletp_tp_scroll_speed));
-	/* typing: a touch that began meanwhile, or a key just now */
-	if (sc->tp_touch_dwt || (appletp_tp_dwt_ms > 0 &&
-	    applebce_last_keypress != 0 &&
-	    now - applebce_last_keypress < MSEC2NSEC(appletp_tp_dwt_ms))) {
+	/* a touch that began while typing */
+	if (sc->tp_touch_dwt) {
 		/* no motion or scrolling; buttons above still count */
 	} else if (n == 2 && !sc->tp_btn_down) {
 		/* scrolling: the mean movement of the two fingers */

@@ -114,9 +114,20 @@ uint32_t applebce_autosuspend_ids[8] = {
  * keys alone do not count), for appletp's "disable while typing": the
  * internal keyboard and the trackpad are interfaces of one device, and
  * whichever driver owns the keyboard (hid + usbkbm, or appletb), its
- * reports pass here.  gethrtime(), 0 = none yet.
+ * reports pass here.  gethrtime(), 0 = none yet.  Any report with a key
+ * down sets it (the old interface, kept for older appletp modules).
  */
 volatile hrtime_t applebce_last_keypress;
+
+/*
+ * The last key presses (applebce_keypress_get()): each key that goes down
+ * in a report, with the modifiers then down and when the oldest other key
+ * still down went down, so that appletp can tell typing from held keys
+ * and shortcuts as libinput does.  A ring under applebce_kp_lock.
+ */
+kmutex_t applebce_kp_lock;		/* mutex_init in _init */
+static applebce_keypress_t applebce_kp[APPLEBCE_KP_RING];
+static uint64_t applebce_kp_seq;	/* presses so far */
 
 typedef struct vhu_ep vhu_ep_t;
 typedef struct vhu_dev vhu_dev_t;
@@ -186,6 +197,8 @@ struct vhu_ep {
 	boolean_t		ve_halting;	/* abort or reset under way */
 	uint_t			ve_nin;		/* IN completions (debug) */
 	boolean_t		ve_kbd;		/* a boot keyboard's IN ep */
+	uint8_t			ve_kbd_keys[6];	/* keys down in its last report */
+	hrtime_t		ve_kbd_down[6];	/* when each went down */
 	usb_cr_t		ve_abort_cr;
 	timeout_id_t		ve_tid;
 	vhu_req_t		*ve_qhead, *ve_qtail;
@@ -647,11 +660,39 @@ vhu_is_kbd_ep(usba_device_t *ud, uint8_t ea)
 	return (B_FALSE);
 }
 
-/* a keyboard report: a key other than the modifiers is down */
-static void
-vhu_kbd_report(const uint8_t *r, size_t len)
+/* a key usage of the boot report's key array: not "none" or an error */
+#define	VHU_KEY(u)	((u) > 3 && ((u) < 0xe0 || (u) > 0xe7))
+
+uint_t
+applebce_keypress_get(uint64_t after, applebce_keypress_t *kp, uint_t max)
 {
-	uint_t first, i;
+	uint64_t s, first;
+	uint_t n = 0;
+
+	mutex_enter(&applebce_kp_lock);
+	first = applebce_kp_seq > APPLEBCE_KP_RING ?
+	    applebce_kp_seq - APPLEBCE_KP_RING + 1 : 1;
+	if (applebce_kp_seq > max && applebce_kp_seq - max + 1 > first)
+		first = applebce_kp_seq - max + 1;
+	for (s = MAX(after + 1, first); s <= applebce_kp_seq && n < max; s++)
+		kp[n++] = applebce_kp[s % APPLEBCE_KP_RING];
+	mutex_exit(&applebce_kp_lock);
+	return (n);
+}
+
+/*
+ * A keyboard report (ep->ve_lock held): the keys that went down since the
+ * endpoint's last report are presses; keys that stay down (held, or the
+ * keyboard sending the same report again) are not.
+ */
+static void
+vhu_kbd_report(vhu_ep_t *ep, const uint8_t *r, size_t len)
+{
+	uint8_t keys[6], mods;
+	hrtime_t down[6], now = gethrtime(), held;
+	applebce_keypress_t *kp;
+	uint_t first, i, j;
+	boolean_t any = B_FALSE;
 
 	/* boot report: mods, reserved, 6 keys; with a report id one more */
 	if (len == 8)
@@ -660,11 +701,44 @@ vhu_kbd_report(const uint8_t *r, size_t len)
 		first = 3;
 	else
 		return;
-	for (i = first; i < first + 6 && i < len; i++) {
-		if (r[i] > 1 && (r[i] < 0xe0 || r[i] > 0xe7)) {
-			applebce_last_keypress = gethrtime();
-			return;
+	mods = r[first - 2];
+	for (i = 0; i < 6; i++) {
+		keys[i] = first + i < len ? r[first + i] : 0;
+		down[i] = 0;
+		if (keys[i] > 1 && (keys[i] < 0xe0 || keys[i] > 0xe7))
+			any = B_TRUE;
+		if (!VHU_KEY(keys[i]))
+			continue;
+		for (j = 0; j < 6; j++) {
+			if (ep->ve_kbd_keys[j] == keys[i])
+				down[i] = ep->ve_kbd_down[j];
 		}
+	}
+	if (any)
+		applebce_last_keypress = now;
+	for (i = 0; i < 6; i++) {
+		if (!VHU_KEY(keys[i]) || down[i] != 0)
+			continue;
+		/* a press: the oldest other key down (not pressed now) */
+		held = 0;
+		for (j = 0; j < 6; j++) {
+			if (j != i && down[j] != 0 &&
+			    (held == 0 || down[j] < held))
+				held = down[j];
+		}
+		mutex_enter(&applebce_kp_lock);
+		kp = &applebce_kp[++applebce_kp_seq % APPLEBCE_KP_RING];
+		kp->akp_seq = applebce_kp_seq;
+		kp->akp_time = now;
+		kp->akp_usage = keys[i];
+		kp->akp_mods = mods;
+		kp->akp_held = held;
+		mutex_exit(&applebce_kp_lock);
+	}
+	for (i = 0; i < 6; i++) {
+		ep->ve_kbd_keys[i] = VHU_KEY(keys[i]) ? keys[i] : 0;
+		ep->ve_kbd_down[i] = VHU_KEY(keys[i]) ?
+		    (down[i] != 0 ? down[i] : now) : 0;
 	}
 }
 
@@ -969,7 +1043,7 @@ vhu_finish(vhu_ep_t *ep, usb_cr_t cr, size_t got)
 				    DDI_DMA_SYNC_FORKERNEL);
 				bcopy(ep->ve_buf.bd_va, mp->b_wptr, got);
 				if (ep->ve_kbd)
-					vhu_kbd_report(mp->b_wptr, got);
+					vhu_kbd_report(ep, mp->b_wptr, got);
 				mp->b_wptr += got;
 				mutex_enter(&ph->p_mutex);
 				ph->p_req_count++;

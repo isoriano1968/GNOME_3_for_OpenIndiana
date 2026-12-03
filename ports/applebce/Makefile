@@ -37,8 +37,11 @@ OSNET_VERSION=		0.5.11-2026.0.0.23512
 # 23512.1: the same driver on 478432bc6f (hipster osnet of 2026-12-01);
 # 23512.2: applebce 11faf069 (timestamp at soft interrupt level, wedged
 # VHCI fails fast, autosuspend off, last key press for appletp's disable
-# while typing) and applebce.conf (attach at boot, never auto-detached)
-PKG_VERSION=		$(OSNET_VERSION).2
+# while typing) and applebce.conf (attach at boot, never auto-detached);
+# 23512.3: key presses as edges (keys held or sent again are no presses)
+# with their modifiers and held keys, applebce_keypress_get() for
+# appletp's libinput-style disable while typing
+PKG_VERSION=		$(OSNET_VERSION).3
 REPO?=			$(HOME)/oi-local-repo
 GATE?=			$(HOME)/src/oi-userland/tools/oi-manifest-gate
 PROTO=			$(BUILD_DIR)/proto
