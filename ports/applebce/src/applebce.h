@@ -161,6 +161,17 @@ extern kmutex_t applebce_kp_lock;
 typedef void (*applebce_fn_cb_t)(boolean_t);
 extern void applebce_fn_register(applebce_fn_cb_t);
 
+/*
+ * More listeners of the same Fn state (appletbfb, the Touch Bar display's
+ * digitizer, for its drawing daemon's Fn layer), at most
+ * APPLEBCE_FN_LISTENERS besides appletb's: applebce_fn_add() returns 0 or
+ * ENOSPC; after applebce_fn_remove() returns the function is not called
+ * again.  The same calling context as applebce_fn_register()'s.
+ */
+#define	APPLEBCE_FN_LISTENERS	3
+extern int applebce_fn_add(applebce_fn_cb_t);
+extern void applebce_fn_remove(applebce_fn_cb_t);
+
 /* applebce.c */
 extern applebce_t *applebce_from_dip(dev_info_t *);
 extern applebce_t *applebce_hold(void);	/* for appleaudio */

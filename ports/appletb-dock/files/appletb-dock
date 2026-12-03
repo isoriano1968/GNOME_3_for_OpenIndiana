@@ -1,0 +1,1333 @@
+#!/usr/bin/python3.9
+#
+# This file and its contents are supplied under the terms of the
+# Common Development and Distribution License ("CDDL"), version 1.0.
+# You may only use this file in accordance with the terms of version
+# 1.0 of the CDDL.
+#
+# A full copy of the text of the CDDL should have accompanied this
+# source.  A copy of the CDDL is also available via the Internet at
+# http://www.illumos.org/license/CDDL.
+#
+
+#
+# Copyright 2026 isoriano1968
+#
+
+"""appletb-dock: draws the T2 Touch Bar from the GNOME session.
+
+The bar shows, from the left: the OpenIndiana logo (tap: the Activities
+overview, as the Super key), the apps of the GNOME dock (the favourites of
+org.gnome.shell favorite-apps, then the other running apps, as
+dash-to-dock orders them; tap: switch to the app's window, or start it)
+and on the right the media keys (brightness, play/pause, mute, volume).
+While Fn is held it shows Esc and F1-F12.
+
+It is the OpenIndiana counterpart of Linux's tiny-dfr: the display and the
+touches come from appletbfb(4D) (/dev/appletb/display, /dev/appletb/touch;
+appletb-display(8) puts the Touch Bar into that mode), the keys go to the X
+session through XTEST (where tiny-dfr writes to uinput), play/pause goes to
+the media players over MPRIS and brightness to gnome-settings-daemon when
+the keymap has no key for them.  Drawing follows tiny-dfr: a 2170x60
+landscape picture rotated into the 60x2170 framebuffer, rounded grey
+buttons, the touched one lighter; keys are pressed while touched, apps
+act when the finger leaves the button lifted.  A touch while appletb has
+dimmed or turned off the bar only wakes it (as tiny-dfr ignores touches
+while the backlight is off).
+
+Started with the session (/etc/xdg/autostart/appletb-dock.desktop).
+  appletb-dock              run
+  appletb-dock --png FILE   draw both layers into FILE (no Touch Bar needed)
+  appletb-dock --self-test  unit tests (HID parsing, rotation, layout)
+"""
+
+import ctypes
+import ctypes.util
+import errno
+import fcntl
+import math
+import os
+import struct
+import sys
+import time
+
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import GLib, Gio, Gdk, GdkPixbuf, Gtk  # noqa: E402
+import cairo  # noqa: E402
+try:                            # GLib 2.86 on: the Unix classes in GioUnix
+    gi.require_version("GioUnix", "2.0")
+    from gi.repository import GioUnix  # noqa: E402
+    DesktopAppInfo = GioUnix.DesktopAppInfo
+except (ValueError, ImportError):
+    DesktopAppInfo = Gio.DesktopAppInfo
+
+DISPLAY_DEV = "/dev/appletb/display"
+TOUCH_DEV = "/dev/appletb/touch"
+APPLETB_CTL = "/dev/appletb/ctl"
+LOGO_FILES = ("/boot/openindiana.png", "/usr/share/pixmaps/oiLogo.png")
+
+# appletbfb_io.h
+IOC = (ord("t") << 16) | (ord("f") << 8)
+IOC_INFO, IOC_FLUSH, IOC_CLEAR, IOC_RDESC = IOC | 1, IOC | 2, IOC | 3, IOC | 4
+INFO_FMT = "<10I"
+FLUSH_FMT = "<6IQ"
+RDESC_MAX = 2048
+EV_FMT = "<HHIQ"
+EV_DATA = 256
+EV_SIZE = struct.calcsize(EV_FMT) + EV_DATA
+EV_REPORT, EV_FN, EV_LOST = 1, 2, 3
+
+# appletb_io.h (the backlight state appletb-idle sets)
+ATB_IOC = (ord("a") << 16) | (ord("t") << 8)
+ATB_IOC_GET = ATB_IOC | 1
+ATB_FMT = "<Iiii4i"
+ATB_BRIGHT_ON = 2
+
+# landscape geometry and tiny-dfr's look
+BAR_W, BAR_H = 2170, 60
+SPACING = 16                    # tiny-dfr BUTTON_SPACING_PX
+RADIUS = 8.0
+GREY_INACTIVE, GREY_ACTIVE = 0.200, 0.400
+BOT, TOP = 0.15, 0.85           # button box, fraction of the height
+LOGO_W = 150
+APP_W = 64
+KEY_W = 80
+ICON = 40
+
+
+def log(*a):
+    sys.stderr.write("appletb-dock: " + " ".join(str(x) for x in a) + "\n")
+    sys.stderr.flush()
+
+
+# ---------------------------------------------------------------------------
+# HID report descriptor: input fields, as hid-multitouch reads the Touch
+# Bar's (MT_CLS_APPLE_TOUCHBAR: contact id = transducer index, tip state =
+# touch, the application is a touchpad but the device is direct)
+
+U_X, U_Y = 0x00010030, 0x00010031
+U_FINGER = 0x000d0022
+U_TIP, U_TOUCH = 0x000d0042, 0x000d0033
+U_CONTACT_ID, U_TRANSDUCER_IDX = 0x000d0051, 0x000d0038
+U_CONTACT_COUNT = 0x000d0054
+
+
+class Field:
+    def __init__(self, rid, pos, size, usage, lmin, lmax, finger):
+        self.rid, self.pos, self.size = rid, pos, size
+        self.usage, self.lmin, self.lmax = usage, lmin, lmax
+        self.finger = finger        # index of the finger collection or -1
+
+    def value(self, data):
+        v = 0
+        for b in range(self.size):
+            bit = self.pos + b
+            if bit // 8 < len(data) and data[bit // 8] >> (bit % 8) & 1:
+                v |= 1 << b
+        if self.lmin < 0 and self.size > 0 and v >> (self.size - 1) & 1:
+            v -= 1 << self.size
+        return v
+
+
+def _sval(v, size):
+    if size in (1, 2, 4) and v >> (8 * size - 1) & 1:
+        return v - (1 << (8 * size))
+    return v
+
+
+def parse_rdesc(d):
+    """The input fields of a report descriptor: {rid: [Field]}, and
+    whether the reports carry an id byte."""
+    page = 0
+    lmin = lmax = 0
+    rsize = rcount = 0
+    rid = 0
+    ids = False
+    usages, umin, umax = [], None, None
+    colls = []                  # usages of the open collections
+    finger_no = -1
+    in_finger = []              # finger index per open collection
+    bits = {}
+    out = {}
+    stack = []
+    off = 0
+    while off < len(d):
+        pfx = d[off]
+        off += 1
+        if pfx == 0xfe:
+            if off + 2 > len(d):
+                break
+            off += 2 + d[off]
+            continue
+        size = pfx & 3
+        size = 4 if size == 3 else size
+        typ, tag = (pfx >> 2) & 3, pfx >> 4
+        if off + size > len(d):
+            break
+        v = int.from_bytes(bytes(d[off:off + size]), "little")
+        off += size
+        if typ == 1:            # global
+            if tag == 0:
+                page = v
+            elif tag == 1:
+                lmin = _sval(v, size)
+            elif tag == 2:
+                lmax = _sval(v, size)
+            elif tag == 7:
+                rsize = v
+            elif tag == 8:
+                rid, ids = v & 0xff, True
+            elif tag == 9:
+                rcount = v
+            elif tag == 10:
+                stack.append((page, lmin, lmax, rsize, rcount, rid))
+            elif tag == 11 and stack:
+                page, lmin, lmax, rsize, rcount, rid = stack.pop()
+            continue
+        if typ == 2:            # local
+            full = v if size == 4 else (page << 16) | v
+            if tag == 0:
+                usages.append(full)
+            elif tag == 1:
+                umin = full
+            elif tag == 2:
+                umax = full
+            continue
+        if typ != 0:
+            continue
+        if tag == 0xa:          # collection
+            u = usages[0] if usages else 0
+            colls.append(u)
+            if u == U_FINGER:
+                finger_no += 1
+                in_finger.append(finger_no)
+            else:
+                in_finger.append(in_finger[-1] if in_finger else -1)
+        elif tag == 0xc:        # end collection
+            if colls:
+                colls.pop()
+                in_finger.pop()
+        elif tag == 0x8:        # input
+            pos = bits.get(rid, 0)
+            finger = in_finger[-1] if in_finger else -1
+            const = v & 1
+            var = v & 2
+            if not const:
+                for i in range(rcount):
+                    if usages:
+                        u = usages[min(i, len(usages) - 1)]
+                    elif umin is not None:
+                        u = umin + i if var else umin
+                    else:
+                        u = 0
+                    if not var and i > 0:
+                        break       # arrays: the first slot is enough
+                    out.setdefault(rid, []).append(Field(
+                        rid, pos + i * rsize, rsize, u, lmin, lmax, finger))
+            bits[rid] = pos + rsize * rcount
+        if tag in (0x8, 0x9, 0xb):
+            pass
+        usages, umin, umax = [], None, None
+    return out, ids
+
+
+class Digitizer:
+    """Contacts from the Touch Bar's input reports: {contact id: (x, y)}
+    in landscape pixels, x along the bar."""
+
+    def __init__(self, rdesc, width=BAR_W, height=BAR_H):
+        self.fields, self.ids = parse_rdesc(rdesc)
+        self.width, self.height = width, height
+
+    def contacts(self, report):
+        """(rid known, {id: (x, y)} of the fingers touching)."""
+        if self.ids:
+            if not report:
+                return False, {}
+            rid, data = report[0], report[1:]
+        else:
+            rid, data = 0, report
+        fields = self.fields.get(rid)
+        if not fields:
+            return False, {}
+        count = None
+        fingers = {}
+        for f in fields:
+            if f.usage == U_CONTACT_COUNT:
+                count = f.value(data)
+            elif f.finger >= 0:
+                fingers.setdefault(f.finger, {})[f.usage] = f
+        out = {}
+        for n in sorted(fingers):
+            if count is not None and n >= count:
+                break
+            fs = fingers[n]
+            tipf = fs.get(U_TOUCH) or fs.get(U_TIP)
+            idf = fs.get(U_TRANSDUCER_IDX) or fs.get(U_CONTACT_ID)
+            xf, yf = fs.get(U_X), fs.get(U_Y)
+            if tipf is None or xf is None:
+                continue
+            if not tipf.value(data):
+                continue
+            cid = idf.value(data) if idf is not None else n
+            x = self._scale(xf, data, self.width)
+            y = self._scale(yf, data, self.height) if yf else self.height / 2
+            out[cid] = (x, y)
+        return True, out
+
+    @staticmethod
+    def _scale(f, data, extent):
+        span = f.lmax - f.lmin
+        if span <= 0:
+            return 0.0
+        return (f.value(data) - f.lmin) * extent / span
+
+
+# ---------------------------------------------------------------------------
+# Buttons and layout (landscape coordinates)
+
+class Button:
+    def __init__(self, kind, x0, x1, **kw):
+        self.kind = kind            # logo, app, key
+        self.x0, self.x1 = x0, x1
+        self.active = False
+        self.dirty = True
+        self.__dict__.update(kw)
+
+    def hit(self, x, y, height=BAR_H):
+        # tiny-dfr: inside the button, and not in the top or bottom tenth
+        return self.x0 <= x <= self.x1 and 0.1 * height <= y <= 0.9 * height
+
+
+MEDIA_KEYS = [
+    # label, icon, keysym, fallback
+    ("brightness down", "display-brightness-symbolic", "XF86MonBrightnessDown",
+     "bright-down", "-"),
+    ("brightness up", "display-brightness-symbolic", "XF86MonBrightnessUp",
+     "bright-up", "+"),
+    ("play/pause", "media-playback-start-symbolic", "XF86AudioPlay",
+     "mpris-playpause", None),
+    ("mute", "audio-volume-muted-symbolic", "XF86AudioMute", None, None),
+    ("volume down", "audio-volume-low-symbolic", "XF86AudioLowerVolume",
+     None, None),
+    ("volume up", "audio-volume-high-symbolic", "XF86AudioRaiseVolume",
+     None, None),
+]
+
+FN_KEYS = ["Escape"] + ["F%d" % i for i in range(1, 13)]
+
+
+def layout_dock(apps, width=BAR_W):
+    """The main layer: logo, apps (as many as fit), media keys."""
+    btns = [Button("logo", 0, LOGO_W)]
+    right = width - len(MEDIA_KEYS) * KEY_W - (len(MEDIA_KEYS) - 1) * SPACING
+    x = LOGO_W + SPACING
+    room = right - SPACING - x
+    n = max(0, min(len(apps), (room + 8) // (APP_W + 8)))
+    for app in apps[:n]:
+        btns.append(Button("app", x, x + APP_W, app=app))
+        x += APP_W + 8
+    x = right
+    for label, icon, keysym, fallback, badge in MEDIA_KEYS:
+        btns.append(Button("key", x, x + KEY_W, label=label, icon=icon,
+                           keysym=keysym, fallback=fallback, badge=badge))
+        x += KEY_W + SPACING
+    return btns
+
+
+def layout_fn(width=BAR_W):
+    """The Fn layer: Esc and F1-F12 over the whole bar (tiny-dfr)."""
+    n = len(FN_KEYS)
+    w = (width - SPACING * (n - 1)) / n
+    btns = []
+    for i, k in enumerate(FN_KEYS):
+        x0 = math.floor(i * (w + SPACING))
+        btns.append(Button("key", x0, x0 + w, label="esc" if k == "Escape"
+                           else k, icon=None, keysym=k, fallback=None,
+                           badge=None))
+    return btns
+
+
+def find(btns, x, y):
+    for i, b in enumerate(btns):
+        if b.hit(x, y):
+            return i
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Drawing
+
+class Painter:
+    def __init__(self):
+        # the session's theme; without a display (--png) GTK's default one
+        self.theme = Gtk.IconTheme.get_default() \
+            if Gdk.Screen.get_default() is not None else Gtk.IconTheme.new()
+        self.cache = {}
+        self.logo = self._logo()
+
+    def _logo(self):
+        """The OpenIndiana logo: trimmed, grey parts lightened for the
+        black bar, the blue kept."""
+        for path in LOGO_FILES:
+            try:
+                pb = GdkPixbuf.Pixbuf.new_from_file(path)
+                break
+            except GLib.Error:
+                continue
+        else:
+            return None
+        if not pb.get_has_alpha():
+            pb = pb.add_alpha(True, 255, 255, 255)
+        w, h, n, rs = (pb.get_width(), pb.get_height(), pb.get_n_channels(),
+                       pb.get_rowstride())
+        px = bytearray(pb.get_pixels())
+        x0, y0, x1, y1 = w, h, -1, -1
+        for y in range(h):
+            for x in range(w):
+                o = y * rs + x * n
+                r, g, b, a = px[o], px[o + 1], px[o + 2], px[o + 3]
+                if a < 16:
+                    continue
+                x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x), max(y1, y)
+                if max(r, g, b) - min(r, g, b) < 40:    # grey: lighten
+                    lum = 0.85 * 255
+                    px[o:o + 3] = bytes([int(lum), int(lum), int(lum)])
+                else:                                   # blue: brighten
+                    px[o:o + 3] = bytes([min(255, int(c * 1.35 + 30))
+                                         for c in (r, g, b)])
+        if x1 < 0:
+            return None
+        full = GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(bytes(px)),
+                                               GdkPixbuf.Colorspace.RGB, True,
+                                               8, w, h, rs)
+        crop = full.new_subpixbuf(x0, y0, x1 - x0 + 1, y1 - y0 + 1)
+        tw = LOGO_W - 12
+        th = round(crop.get_height() * tw / crop.get_width())
+        if th > BAR_H * 0.66:
+            th = int(BAR_H * 0.66)
+            tw = round(crop.get_width() * th / crop.get_height())
+        return crop.scale_simple(tw, th, GdkPixbuf.InterpType.HYPER)
+
+    def icon(self, gicon_or_name, size, symbolic=False):
+        key = (str(gicon_or_name), size, symbolic)
+        if key in self.cache:
+            return self.cache[key]
+        pb = None
+        try:
+            if isinstance(gicon_or_name, str):
+                info = self.theme.lookup_icon(gicon_or_name, size,
+                                              Gtk.IconLookupFlags.FORCE_SIZE)
+            else:
+                info = self.theme.lookup_by_gicon(
+                    gicon_or_name, size, Gtk.IconLookupFlags.FORCE_SIZE)
+            if info is None:
+                info = self.theme.lookup_icon("application-x-executable",
+                                              size,
+                                              Gtk.IconLookupFlags.FORCE_SIZE)
+            if info is not None:
+                if symbolic:
+                    white = Gdk.RGBA()
+                    white.parse("#ffffff")
+                    pb, _ = info.load_symbolic(white, None, None, None)
+                else:
+                    pb = info.load_icon()
+        except GLib.Error as e:
+            log("icon", gicon_or_name, e.message)
+        self.cache[key] = pb
+        return pb
+
+    def draw(self, cr, btns, full):
+        """tiny-dfr's FunctionLayer::draw on a landscape context: black,
+        rounded grey boxes, contents in white.  Returns the landscape x
+        ranges drawn."""
+        drawn = []
+        if full:
+            cr.set_source_rgb(0, 0, 0)
+            cr.paint()
+        bot, top = BAR_H * BOT, BAR_H * TOP
+        for b in btns:
+            if not (full or b.dirty):
+                continue
+            b.dirty = False
+            w = b.x1 - b.x0
+            cr.set_source_rgb(0, 0, 0)
+            cr.rectangle(b.x0, 0, w, BAR_H)
+            cr.fill()
+            if b.kind != "logo" or b.active:
+                g = GREY_ACTIVE if b.active else GREY_INACTIVE
+                cr.set_source_rgb(g, g, g)
+                left, right = b.x0 + RADIUS, b.x0 + math.ceil(w) - RADIUS
+                cr.new_sub_path()
+                cr.arc(right, bot, RADIUS, math.radians(-90), 0)
+                cr.arc(right, top, RADIUS, 0, math.radians(90))
+                cr.arc(left, top, RADIUS, math.radians(90), math.radians(180))
+                cr.arc(left, bot, RADIUS, math.radians(180), math.radians(270))
+                cr.close_path()
+                cr.fill()
+            getattr(self, "_draw_" + b.kind)(cr, b)
+            drawn.append((int(math.floor(b.x0)), int(math.ceil(b.x1))))
+        return drawn
+
+    def _blit(self, cr, pb, cx, cy):
+        if pb is None:
+            return
+        Gdk.cairo_set_source_pixbuf(cr, pb, cx - pb.get_width() / 2,
+                                    cy - pb.get_height() / 2)
+        cr.paint()
+
+    def _draw_logo(self, cr, b):
+        if self.logo is not None:
+            self._blit(cr, self.logo, (b.x0 + b.x1) / 2, BAR_H / 2)
+        else:
+            self._text(cr, "OpenIndiana", (b.x0 + b.x1) / 2, 20)
+
+    def _draw_app(self, cr, b):
+        app = b.app
+        self._blit(cr, self.icon(app.gicon, ICON), (b.x0 + b.x1) / 2,
+                   BAR_H / 2 - 2)
+        if app.running:             # dash-to-dock's running dot
+            cr.set_source_rgb(1, 1, 1)
+            cr.arc((b.x0 + b.x1) / 2, BAR_H * TOP - 3, 2.2, 0, 2 * math.pi)
+            cr.fill()
+
+    def _draw_key(self, cr, b):
+        cx = (b.x0 + b.x1) / 2
+        if b.icon:
+            pb = self.icon(b.icon, 28, symbolic=True)
+            self._blit(cr, pb, cx - (6 if b.badge else 0), BAR_H / 2)
+            if b.badge:
+                self._text(cr, b.badge, cx + 16, 22)
+        else:
+            self._text(cr, b.label, cx, 32)
+
+    @staticmethod
+    def _text(cr, s, cx, size):
+        cr.set_source_rgb(1, 1, 1)
+        cr.select_font_face("sans", cairo.FONT_SLANT_NORMAL,
+                            cairo.FONT_WEIGHT_BOLD)
+        cr.set_font_size(size)
+        ext = cr.text_extents(s)
+        cr.move_to(cx - ext.width / 2 - ext.x_bearing,
+                   BAR_H / 2 - ext.height / 2 - ext.y_bearing)
+        cr.show_text(s)
+
+
+def rotate_into(portrait, landscape, x0=0, x1=BAR_W):
+    """Landscape columns x0..x1 into the portrait framebuffer (fb_w x
+    fb_h = 60 x 2170): landscape (X, Y) is framebuffer (fb_w - 1 - Y, X),
+    tiny-dfr's translate(height, 0) + rotate(90 degrees)."""
+    fb_w = portrait.get_width()
+    cr = cairo.Context(portrait)
+    cr.rectangle(0, x0, fb_w, x1 - x0)
+    cr.clip()
+    cr.translate(fb_w, 0)
+    cr.rotate(math.pi / 2)
+    cr.set_source_surface(landscape, 0, 0)
+    cr.get_source().set_filter(cairo.FILTER_NEAREST)
+    cr.paint()
+    portrait.flush()
+
+
+# ---------------------------------------------------------------------------
+# Apps: the dock's favourites and running apps
+
+def desktop_info(did):
+    """The installed app of a desktop id, or None (PyGObject raises for
+    the NULL of g_desktop_app_info_new())."""
+    try:
+        return DesktopAppInfo.new(did)
+    except TypeError:
+        return None
+
+
+class App:
+    def __init__(self, info, favourite):
+        self.info = info
+        self.id = info.get_id()
+        self.gicon = info.get_icon() or Gio.ThemedIcon.new(
+            "application-x-executable")
+        self.favourite = favourite
+        self.running = False
+        self.windows = []
+
+
+class Apps:
+    def __init__(self, xwin):
+        self.xwin = xwin
+        try:
+            self.settings = Gio.Settings.new("org.gnome.shell")
+        except Exception:       # no schema (not GNOME)
+            self.settings = None
+
+    def favourites(self):
+        if self.settings is None:
+            return []
+        return list(self.settings.get_strv("favorite-apps"))
+
+    def match(self, win):
+        """shell-window-tracker's order: GTK application id, startup WM
+        class, desktop id = WM class (case-insensitive)."""
+        gtkid, name, klass = win["gtkid"], win["name"], win["class"]
+        if gtkid:
+            info = desktop_info(gtkid + ".desktop")
+            if info:
+                return info
+        for info in self._all():
+            wmc = info.get_startup_wm_class()
+            if wmc and (wmc == klass or wmc == name):
+                return info
+        for cand in (klass, name):
+            if not cand:
+                continue
+            for did in (cand + ".desktop", cand.lower() + ".desktop"):
+                info = desktop_info(did)
+                if info:
+                    return info
+        return None
+
+    _all_cache = None
+
+    def _all(self):
+        if Apps._all_cache is None:
+            Apps._all_cache = [a for a in Gio.AppInfo.get_all()
+                               if isinstance(a, DesktopAppInfo)]
+        return Apps._all_cache
+
+    def list(self):
+        apps, by_id = [], {}
+        for did in self.favourites():
+            info = desktop_info(did)
+            if info is None:
+                continue
+            a = App(info, True)
+            apps.append(a)
+            by_id[a.id] = a
+        for win in (self.xwin.windows() if self.xwin else []):
+            info = self.match(win)
+            if info is None:
+                continue
+            a = by_id.get(info.get_id())
+            if a is None:
+                a = App(info, False)
+                apps.append(a)
+                by_id[a.id] = a
+            a.running = True
+            a.windows.append(win["id"])
+        return apps
+
+
+# ---------------------------------------------------------------------------
+# X: windows (EWMH), activation, XTEST keys
+
+class XClassHint(ctypes.Structure):
+    # raw pointers: Xlib allocates the strings, XFree() frees them
+    _fields_ = [("res_name", ctypes.c_void_p), ("res_class", ctypes.c_void_p)]
+
+
+class XClientMessageEvent(ctypes.Structure):
+    _fields_ = [("type", ctypes.c_int), ("serial", ctypes.c_ulong),
+                ("send_event", ctypes.c_int), ("display", ctypes.c_void_p),
+                ("window", ctypes.c_ulong), ("message_type", ctypes.c_ulong),
+                ("format", ctypes.c_int), ("data", ctypes.c_long * 5)]
+
+
+class XEvent(ctypes.Union):
+    _fields_ = [("type", ctypes.c_int), ("xclient", XClientMessageEvent),
+                ("pad", ctypes.c_long * 24)]
+
+
+class XPropertyEvent(ctypes.Structure):
+    _fields_ = [("type", ctypes.c_int), ("serial", ctypes.c_ulong),
+                ("send_event", ctypes.c_int), ("display", ctypes.c_void_p),
+                ("window", ctypes.c_ulong), ("atom", ctypes.c_ulong),
+                ("time", ctypes.c_ulong), ("state", ctypes.c_int)]
+
+
+PropertyNotify = 28
+PropertyChangeMask = 1 << 22
+SubstructureRedirectMask = 1 << 20
+SubstructureNotifyMask = 1 << 19
+ClientMessage = 33
+ScreenSaverReset = 0
+
+_XERRH = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+
+
+class XWin:
+    def __init__(self):
+        x11 = ctypes.CDLL(ctypes.util.find_library("X11") or "libX11.so.4")
+        self.x = x11
+        x11.XOpenDisplay.restype = ctypes.c_void_p
+        x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        x11.XDefaultRootWindow.restype = ctypes.c_ulong
+        x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+        x11.XInternAtom.restype = ctypes.c_ulong
+        x11.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p,
+                                    ctypes.c_int]
+        x11.XGetWindowProperty.argtypes = [
+            ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_long,
+            ctypes.c_long, ctypes.c_int, ctypes.c_ulong,
+            ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_ulong),
+            ctypes.POINTER(ctypes.c_void_p)]
+        x11.XGetClassHint.argtypes = [ctypes.c_void_p, ctypes.c_ulong,
+                                      ctypes.POINTER(XClassHint)]
+        x11.XFree.argtypes = [ctypes.c_void_p]
+        x11.XSendEvent.argtypes = [ctypes.c_void_p, ctypes.c_ulong,
+                                   ctypes.c_int, ctypes.c_long,
+                                   ctypes.POINTER(XEvent)]
+        x11.XSelectInput.argtypes = [ctypes.c_void_p, ctypes.c_ulong,
+                                     ctypes.c_long]
+        x11.XPending.argtypes = [ctypes.c_void_p]
+        x11.XNextEvent.argtypes = [ctypes.c_void_p, ctypes.POINTER(XEvent)]
+        x11.XConnectionNumber.argtypes = [ctypes.c_void_p]
+        x11.XFlush.argtypes = [ctypes.c_void_p]
+        x11.XStringToKeysym.restype = ctypes.c_ulong
+        x11.XStringToKeysym.argtypes = [ctypes.c_char_p]
+        x11.XKeysymToKeycode.restype = ctypes.c_ubyte
+        x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        x11.XForceScreenSaver.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        # a window that goes away under a request is no reason to exit
+        self._errh = _XERRH(lambda d, e: 0)
+        x11.XSetErrorHandler(self._errh)
+        self.dpy = x11.XOpenDisplay(None)
+        if not self.dpy:
+            raise OSError("no X display")
+        self.root = x11.XDefaultRootWindow(self.dpy)
+        self.atoms = {}
+        xtst = ctypes.CDLL(ctypes.util.find_library("Xtst") or
+                           "libXtst.so.1")
+        xtst.XTestFakeKeyEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint,
+                                           ctypes.c_int, ctypes.c_ulong]
+        self.xtst = xtst
+        x11.XSelectInput(self.dpy, self.root, PropertyChangeMask)
+        self.x.XFlush(self.dpy)
+
+    def atom(self, name):
+        if name not in self.atoms:
+            self.atoms[name] = self.x.XInternAtom(self.dpy, name.encode(), 0)
+        return self.atoms[name]
+
+    def fd(self):
+        return self.x.XConnectionNumber(self.dpy)
+
+    def pending_events(self):
+        """True when a property the dock depends on changed."""
+        ev = XEvent()
+        changed = False
+        watch = (self.atom("_NET_CLIENT_LIST"), self.atom("_NET_ACTIVE_WINDOW"))
+        while self.x.XPending(self.dpy):
+            self.x.XNextEvent(self.dpy, ctypes.byref(ev))
+            if ev.type == PropertyNotify:
+                pe = ctypes.cast(ctypes.byref(ev),
+                                 ctypes.POINTER(XPropertyEvent)).contents
+                if pe.atom in watch:
+                    changed = True
+        return changed
+
+    def _prop(self, win, name, typ):
+        at, af = ctypes.c_ulong(), ctypes.c_int()
+        n, after, data = ctypes.c_ulong(), ctypes.c_ulong(), ctypes.c_void_p()
+        if self.x.XGetWindowProperty(self.dpy, win, self.atom(name), 0, 4096,
+                                     0, typ, ctypes.byref(at),
+                                     ctypes.byref(af), ctypes.byref(n),
+                                     ctypes.byref(after),
+                                     ctypes.byref(data)) != 0 or \
+                not data.value:
+            return None
+        try:
+            if af.value == 32:
+                arr = ctypes.cast(data, ctypes.POINTER(ctypes.c_ulong))
+                return [arr[i] for i in range(n.value)]
+            if af.value == 8:
+                return ctypes.string_at(data, n.value)
+            return None
+        finally:
+            self.x.XFree(data)
+
+    def windows(self):
+        """The task bar's windows, oldest first."""
+        out = []
+        ids = self._prop(self.root, "_NET_CLIENT_LIST", 33) or []  # WINDOW
+        skip = self.atom("_NET_WM_STATE_SKIP_TASKBAR")
+        utf8 = self.atom("UTF8_STRING")
+        for w in ids:
+            state = self._prop(w, "_NET_WM_STATE", 4) or []        # ATOM
+            if skip in state:
+                continue
+            hint = XClassHint()
+            name = klass = ""
+            if self.x.XGetClassHint(self.dpy, w, ctypes.byref(hint)):
+                strs = []
+                for p in (hint.res_name, hint.res_class):
+                    strs.append(ctypes.string_at(p).decode(
+                        errors="replace") if p else "")
+                    if p:
+                        self.x.XFree(p)
+                name, klass = strs
+            gtkid = self._prop(w, "_GTK_APPLICATION_ID", utf8)
+            out.append({"id": w, "name": name, "class": klass,
+                        "gtkid": gtkid.decode(errors="replace")
+                        if gtkid else ""})
+        return out
+
+    def active(self):
+        a = self._prop(self.root, "_NET_ACTIVE_WINDOW", 33)
+        return a[0] if a else 0
+
+    def activate(self, win):
+        """EWMH _NET_ACTIVE_WINDOW from a pager (source 2): the window
+        manager raises and focuses it, also on another workspace."""
+        ev = XEvent()
+        ev.xclient.type = ClientMessage
+        ev.xclient.send_event = 1
+        ev.xclient.window = win
+        ev.xclient.message_type = self.atom("_NET_ACTIVE_WINDOW")
+        ev.xclient.format = 32
+        ev.xclient.data[0] = 2
+        ev.xclient.data[1] = 0
+        ev.xclient.data[2] = 0
+        self.x.XSendEvent(self.dpy, self.root, 0,
+                          SubstructureRedirectMask | SubstructureNotifyMask,
+                          ctypes.byref(ev))
+        self.x.XFlush(self.dpy)
+
+    def keycode(self, keysym_name):
+        ks = self.x.XStringToKeysym(keysym_name.encode())
+        if not ks:
+            return 0
+        return self.x.XKeysymToKeycode(self.dpy, ks)
+
+    def key(self, keycode, down):
+        self.xtst.XTestFakeKeyEvent(self.dpy, keycode, 1 if down else 0, 0)
+        self.x.XFlush(self.dpy)
+
+    def user_activity(self):
+        self.x.XForceScreenSaver(self.dpy, ScreenSaverReset)
+        self.x.XFlush(self.dpy)
+
+
+# ---------------------------------------------------------------------------
+# D-Bus fallbacks for keys the X keymap does not have
+
+def mpris_playpause():
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    names = bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus",
+                          "org.freedesktop.DBus", "ListNames", None,
+                          GLib.VariantType.new("(as)"),
+                          Gio.DBusCallFlags.NONE, -1, None).unpack()[0]
+    for n in names:
+        if n.startswith("org.mpris.MediaPlayer2."):
+            bus.call(n, "/org/mpris/MediaPlayer2",
+                     "org.mpris.MediaPlayer2.Player", "PlayPause", None,
+                     None, Gio.DBusCallFlags.NONE, -1, None, None)
+            return True
+    return False
+
+
+def gsd_brightness(up):
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    bus.call("org.gnome.SettingsDaemon.Power",
+             "/org/gnome/SettingsDaemon/Power",
+             "org.gnome.SettingsDaemon.Power.Screen",
+             "StepUp" if up else "StepDown", None, None,
+             Gio.DBusCallFlags.NONE, -1, None, None)
+
+
+# ---------------------------------------------------------------------------
+# The daemon
+
+class Dock:
+    def __init__(self):
+        self.xwin = XWin()
+        self.apps = Apps(self.xwin)
+        self.painter = Painter()
+        self.landscape = cairo.ImageSurface(cairo.FORMAT_RGB24, BAR_W, BAR_H)
+        self.portrait = None
+        self.dfd = self.tfd = None
+        self.dig = None
+        self.fn = False
+        self.layers = [[], layout_fn()]
+        self.touches = {}           # contact id -> (layer, button index)
+        self.swallow = set()        # contacts that only woke the bar
+        self.watches = []
+        self.full = True
+        self.redraw_id = 0
+        self.refresh_id = 0
+        self.app_list = []
+
+    # devices
+    def open_devices(self):
+        try:
+            dfd = os.open(DISPLAY_DEV, os.O_RDWR)
+        except OSError as e:
+            return e.errno
+        try:
+            tfd = os.open(TOUCH_DEV, os.O_RDONLY | os.O_NONBLOCK)
+        except OSError as e:
+            os.close(dfd)
+            return e.errno
+        info = struct.unpack(INFO_FMT, fcntl.ioctl(
+            dfd, IOC_INFO, bytes(struct.calcsize(INFO_FMT))))
+        fb_w, fb_h = info[1], info[2]
+        if (fb_w, fb_h) != (BAR_H, BAR_W):
+            log("framebuffer %dx%d, expected %dx%d" % (fb_w, fb_h, BAR_H,
+                                                       BAR_W))
+        buf = bytearray(8 + RDESC_MAX)
+        fcntl.ioctl(tfd, IOC_RDESC, buf)
+        n = struct.unpack_from("<I", buf)[0]
+        self.dig = Digitizer(bytes(buf[8:8 + n]))
+        self.portrait = cairo.ImageSurface(cairo.FORMAT_RGB24, fb_w, fb_h)
+        self.dfd, self.tfd = dfd, tfd
+        self.watches.append(GLib.io_add_watch(
+            tfd, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP |
+            GLib.IO_ERR, self.on_touch))
+        self.full = True
+        log("Touch Bar %dx%d, digitizer descriptor %d bytes" % (
+            fb_h, fb_w, n))
+        return 0
+
+    def close_devices(self):
+        for w in self.watches:
+            GLib.source_remove(w)
+        self.watches = []
+        for fd in (self.dfd, self.tfd):
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+        self.dfd = self.tfd = None
+        self.touches.clear()
+
+    def try_open(self):
+        if self.dfd is None:
+            err = self.open_devices()
+            if err == 0:
+                self.schedule_redraw(full=True)
+            elif err not in (errno.ENOENT, errno.ENXIO, errno.EBUSY):
+                log("open:", os.strerror(err))
+        return True                 # keep the timer
+
+    # contents
+    def refresh_apps(self, *a):
+        self.refresh_id = 0
+        self.app_list = self.apps.list()
+        self.layers[0] = layout_dock(self.app_list)
+        self.touches.clear()
+        self.schedule_redraw(full=True)
+        return False
+
+    def schedule_refresh(self):
+        if not self.refresh_id:
+            self.refresh_id = GLib.timeout_add(150, self.refresh_apps)
+
+    def schedule_redraw(self, full=False):
+        self.full = self.full or full
+        if not self.redraw_id:
+            self.redraw_id = GLib.idle_add(self.redraw)
+
+    def layer(self):
+        return self.layers[1 if self.fn else 0]
+
+    def redraw(self):
+        self.redraw_id = 0
+        if self.dfd is None:
+            return False
+        btns = self.layer()
+        if self.full:
+            for b in btns:
+                b.dirty = True
+        cr = cairo.Context(self.landscape)
+        spans = self.painter.draw(cr, btns, self.full)
+        if self.full:
+            spans = [(0, BAR_W)]
+        self.full = False
+        self.landscape.flush()
+        try:
+            for x0, x1 in spans:
+                self.flush(max(0, x0), min(BAR_W, x1))
+        except OSError as e:
+            log("flush:", e.strerror)
+            if e.errno in (errno.ENXIO, errno.EIO):
+                self.close_devices()
+        return False
+
+    def flush(self, x0, x1):
+        rotate_into(self.portrait, self.landscape, x0, x1)
+        data = self.portrait.get_data()
+        base = ctypes.addressof(ctypes.c_char.from_buffer(data))
+        stride = self.portrait.get_stride()
+        req = struct.pack(FLUSH_FMT, 0, x0, self.portrait.get_width(),
+                          x1 - x0, stride, 0, base + x0 * stride)
+        fcntl.ioctl(self.dfd, IOC_FLUSH, req)
+
+    # input
+    def on_touch(self, fd, cond):
+        if cond & (GLib.IO_HUP | GLib.IO_ERR):
+            log("Touch Bar gone")
+            self.close_devices()
+            return False
+        while True:
+            try:
+                buf = os.read(fd, EV_SIZE * 32)
+            except BlockingIOError:
+                break
+            except OSError as e:
+                log("touch:", e.strerror)
+                self.close_devices()
+                return False
+            if not buf:
+                break
+            for off in range(0, len(buf) - EV_SIZE + 1, EV_SIZE):
+                typ, ln, seq, ts = struct.unpack_from(EV_FMT, buf, off)
+                data = buf[off + 16:off + 16 + ln]
+                if typ == EV_FN:
+                    self.set_fn(bool(data and data[0]))
+                elif typ == EV_REPORT:
+                    known, contacts = self.dig.contacts(data)
+                    if known:
+                        self.on_contacts(contacts)
+                elif typ == EV_LOST:
+                    self.on_contacts({})
+        return True
+
+    def set_fn(self, held):
+        if held == self.fn:
+            return
+        self.release_all()
+        self.fn = held
+        self.schedule_redraw(full=True)
+
+    def bar_awake(self):
+        try:
+            fd = os.open(APPLETB_CTL, os.O_RDONLY)
+        except OSError:
+            return True
+        try:
+            st = struct.unpack(ATB_FMT, fcntl.ioctl(
+                fd, ATB_IOC_GET, bytes(struct.calcsize(ATB_FMT))))
+            return st[2] == ATB_BRIGHT_ON
+        except OSError:
+            return True
+        finally:
+            os.close(fd)
+
+    def on_contacts(self, contacts):
+        btns = self.layer()
+        lay = 1 if self.fn else 0
+        for cid in list(self.touches):
+            if cid not in contacts:
+                self.touch_up(cid)
+        for cid in list(self.swallow):
+            if cid not in contacts:
+                self.swallow.discard(cid)
+        for cid, (x, y) in contacts.items():
+            if cid in self.swallow:
+                continue
+            if cid not in self.touches:
+                awake = self.bar_awake()
+                self.xwin.user_activity()
+                if not awake:
+                    self.swallow.add(cid)       # this touch only wakes it
+                    continue
+                i = find(btns, x, y)
+                if i is None:
+                    continue
+                self.touches[cid] = (lay, i)
+                self.set_active(btns[i], True)
+            else:
+                tl, i = self.touches[cid]
+                if tl != lay:
+                    continue
+                b = btns[i]
+                inside = b.hit(x, y)
+                if inside != b.active:
+                    self.set_active(b, inside)
+
+    def touch_up(self, cid):
+        lay, i = self.touches.pop(cid)
+        if lay != (1 if self.fn else 0):
+            return
+        b = self.layer()[i]
+        was = b.active
+        self.set_active(b, False)
+        if was and b.kind in ("app", "logo"):
+            self.act(b)
+
+    def release_all(self):
+        for cid in list(self.touches):
+            lay, i = self.touches.pop(cid)
+            b = self.layers[lay][i]
+            if b.active:
+                self.set_active(b, False)
+
+    def set_active(self, b, on):
+        b.active = on
+        b.dirty = True
+        if b.kind == "key":
+            self.press_key(b, on)
+        self.schedule_redraw()
+
+    # actions
+    def press_key(self, b, down):
+        kc = self.xwin.keycode(b.keysym)
+        if kc:
+            self.xwin.key(kc, down)
+            return
+        if not down or not b.fallback:
+            return
+        try:
+            if b.fallback == "mpris-playpause":
+                mpris_playpause()
+            elif b.fallback in ("bright-up", "bright-down"):
+                gsd_brightness(b.fallback == "bright-up")
+        except GLib.Error as e:
+            log(b.label + ":", e.message)
+
+    def act(self, b):
+        if b.kind == "logo":
+            kc = self.xwin.keycode("Super_L")
+            if kc:
+                self.xwin.key(kc, True)
+                self.xwin.key(kc, False)
+            return
+        app = b.app
+        wins = [w for w in app.windows]
+        if wins:
+            act = self.xwin.active()
+            # the app's window after the active one, else its newest
+            if act in wins:
+                target = wins[(wins.index(act) + 1) % len(wins)]
+            else:
+                target = wins[-1]
+            self.xwin.activate(target)
+            return
+        try:
+            ctx = Gdk.Display.get_default().get_app_launch_context()
+            app.info.launch([], ctx)
+        except GLib.Error as e:
+            log("start", app.id + ":", e.message)
+
+    def on_x(self, fd, cond):
+        if self.xwin.pending_events():
+            self.schedule_refresh()
+        return True
+
+    def run(self):
+        self.refresh_apps()
+        if self.apps.settings is not None:
+            self.apps.settings.connect("changed::favorite-apps",
+                                       lambda *a: self.schedule_refresh())
+        mon = Gio.AppInfoMonitor.get()
+
+        def apps_changed(*a):
+            Apps._all_cache = None
+            self.schedule_refresh()
+        mon.connect("changed", apps_changed)
+        GLib.io_add_watch(self.xwin.fd(), GLib.PRIORITY_DEFAULT, GLib.IO_IN,
+                          self.on_x)
+        self.try_open()
+        GLib.timeout_add_seconds(5, self.try_open)
+        GLib.MainLoop().run()
+
+
+# ---------------------------------------------------------------------------
+# PNG of the layout, without a Touch Bar
+
+def render_png(path, app_ids=None):
+    painter = Painter()
+    if app_ids is None:
+        apps = Apps(None)
+        ids = apps.favourites()
+    else:
+        ids = app_ids
+    lst = []
+    for did in ids:
+        info = desktop_info(did)
+        if info is not None:
+            a = App(info, True)
+            lst.append(a)
+    if lst:
+        lst[0].running = True
+    if len(lst) > 3:
+        lst[3].running = True
+    gap, pad = 24, 24
+    out = cairo.ImageSurface(cairo.FORMAT_RGB24, BAR_W + 2 * pad,
+                             2 * BAR_H + gap + 2 * pad + 40)
+    cr = cairo.Context(out)
+    cr.set_source_rgb(0.12, 0.12, 0.13)
+    cr.paint()
+    land = cairo.ImageSurface(cairo.FORMAT_RGB24, BAR_W, BAR_H)
+    port = cairo.ImageSurface(cairo.FORMAT_RGB24, BAR_H, BAR_W)
+    back = cairo.ImageSurface(cairo.FORMAT_RGB24, BAR_W, BAR_H)
+    y = pad
+    for title, btns in (("Touch Bar: dock layer", layout_dock(lst)),
+                        ("Fn held: Esc, F1-F12", layout_fn())):
+        if title.startswith("Touch"):
+            btns[1].active = True       # one touched app, as it looks
+        painter.draw(cairo.Context(land), btns, True)
+        # through the framebuffer and back: what the bar shows
+        rotate_into(port, land)
+        unrotate_into(back, port)
+        cr.set_source_rgb(0.75, 0.75, 0.75)
+        cr.select_font_face("sans", cairo.FONT_SLANT_NORMAL,
+                            cairo.FONT_WEIGHT_NORMAL)
+        cr.set_font_size(14)
+        cr.move_to(pad, y + 12)
+        cr.show_text(title)
+        y += 20
+        cr.set_source_surface(back, pad, y)
+        cr.paint()
+        y += BAR_H + gap
+    out.write_to_png(path)
+    return len(lst)
+
+
+def unrotate_into(land, portrait):
+    """The inverse of rotate_into (for the PNG and the test)."""
+    fb_w = portrait.get_width()
+    cr = cairo.Context(land)
+    cr.rotate(-math.pi / 2)
+    cr.translate(-fb_w, 0)
+    cr.set_source_surface(portrait, 0, 0)
+    cr.get_source().set_filter(cairo.FILTER_NEAREST)
+    cr.paint()
+    land.flush()
+
+
+# ---------------------------------------------------------------------------
+# Unit tests
+
+# A descriptor shaped as hid-multitouch expects the Touch Bar's: a
+# touchpad application, report 1 with two finger collections (touch bit,
+# transducer index, 16-bit X 0..2170*16, 8-bit Y 0..255) and a contact count.
+TEST_RDESC = bytes([
+    0x05, 0x0d, 0x09, 0x05, 0xa1, 0x01,         # Digitizer, Touch Pad, app
+    0x85, 0x01,
+] + [
+    b for _ in range(2) for b in (
+        0x09, 0x22, 0xa1, 0x02,                 # Finger, logical
+        0x09, 0x33, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x01,
+        0x81, 0x02,                             # Touch, 1 bit
+        0x75, 0x07, 0x81, 0x03,                 # 7 bits padding
+        0x09, 0x38, 0x25, 0x0f, 0x75, 0x08, 0x81, 0x02,  # transducer idx
+        0x05, 0x01, 0x09, 0x30, 0x16, 0x00, 0x00, 0x27, 0xa0, 0x87, 0x00,
+        0x00, 0x75, 0x10, 0x81, 0x02,           # X 0..34720
+        0x09, 0x31, 0x26, 0xff, 0x00, 0x75, 0x08, 0x81, 0x02,  # Y 0..255
+        0x05, 0x0d, 0xc0)
+] + [
+    0x09, 0x54, 0x25, 0x0a, 0x75, 0x08, 0x95, 0x01, 0x81, 0x02,  # count
+    0xc0,
+])
+
+
+def self_test():
+    fails = []
+
+    def check(cond, what):
+        if not cond:
+            fails.append(what)
+
+    # struct sizes as appletbfb_io.h
+    check(struct.calcsize(INFO_FMT) == 40, "info size")
+    check(struct.calcsize(FLUSH_FMT) == 32, "flush size")
+    check(EV_SIZE == 272, "event size")
+    check(IOC_FLUSH == 0x746602, "ioctl number")
+
+    fields, ids = parse_rdesc(TEST_RDESC)
+    check(ids and 1 in fields, "report id 1")
+    dig = Digitizer(TEST_RDESC)
+
+    def report(fingers, count):
+        r = bytearray([1])
+        for touch, idx, x, y in fingers:
+            r += bytes([touch, idx]) + x.to_bytes(2, "little") + bytes([y])
+        return bytes(r) + bytes([count])
+    known, c = dig.contacts(report([(1, 3, 34720 // 2, 128),
+                                    (0, 0, 0, 0)], 1))
+    check(known and list(c) == [3], "one contact, id 3: %r" % (c,))
+    if c:
+        x, y = c[3]
+        check(abs(x - BAR_W / 2) < 1 and abs(y - 30.1) < 1,
+              "scaled position %r" % ((x, y),))
+    known, c = dig.contacts(report([(1, 3, 100, 128), (1, 4, 34720, 10)], 2))
+    check(sorted(c) == [3, 4] and abs(c[4][0] - BAR_W) < 1, "two contacts")
+    known, c = dig.contacts(report([(1, 3, 100, 128), (1, 4, 34720, 10)], 1))
+    check(list(c) == [3], "contact count limits")
+    known, c = dig.contacts(bytes([2, 0, 0]))
+    check(not known, "other report id")
+
+    # rotation: landscape (X, Y) -> framebuffer (59 - Y, X), and back
+    land = cairo.ImageSurface(cairo.FORMAT_RGB24, BAR_W, BAR_H)
+    port = cairo.ImageSurface(cairo.FORMAT_RGB24, BAR_H, BAR_W)
+    cr = cairo.Context(land)
+    cr.set_source_rgb(0, 0, 0)
+    cr.paint()
+    cr.set_source_rgb(1, 0, 0)
+    cr.rectangle(100, 5, 1, 1)                  # X 100, Y 5
+    cr.fill()
+    cr.set_source_rgb(0, 0, 1)
+    cr.rectangle(2169, 59, 1, 1)
+    cr.fill()
+    land.flush()
+    rotate_into(port, land)
+    d, st = port.get_data(), port.get_stride()
+
+    def px(x, y):
+        o = y * st + x * 4
+        return int.from_bytes(bytes(d[o:o + 4]), sys.byteorder) & 0xffffff
+    check(px(59 - 5, 100) == 0xff0000, "red at fb (54, 100): %06x" %
+          px(59 - 5, 100))
+    check(px(0, 2169) == 0x0000ff, "blue at fb (0, 2169): %06x" %
+          px(0, 2169))
+    back = cairo.ImageSurface(cairo.FORMAT_RGB24, BAR_W, BAR_H)
+    unrotate_into(back, port)
+    check(bytes(back.get_data()) == bytes(land.get_data()), "round trip")
+
+    # layouts: dock fits, nothing overlaps, hit tests
+    class FakeApp:
+        running = False
+        gicon = None
+    dock = layout_dock([FakeApp() for _ in range(30)])
+    xs = [(b.x0, b.x1) for b in dock]
+    check(all(a[1] <= b[0] for a, b in zip(xs, xs[1:])), "no overlap")
+    check(dock[-1].x1 <= BAR_W, "fits the bar")
+    napps = sum(1 for b in dock if b.kind == "app")
+    check(napps >= 15, "room for %d apps" % napps)
+    check(find(dock, 10, 30) == 0, "logo hit")
+    check(find(dock, BAR_W - 5, 30) == len(dock) - 1, "volume up hit")
+    check(find(dock, BAR_W - 5, 2) is None, "outside the box")
+    fn = layout_fn()
+    check(len(fn) == 13 and fn[-1].x1 <= BAR_W + 1, "Fn layer")
+
+    print("appletb-dock self-test: %d failures" % len(fails))
+    for f in fails:
+        print("FAIL:", f)
+    return 1 if fails else 0
+
+
+def main(argv):
+    if len(argv) > 1 and argv[1] == "--self-test":
+        return self_test()
+    if len(argv) > 2 and argv[1] == "--png":
+        ids = argv[3].split(",") if len(argv) > 3 else None
+        n = render_png(argv[2], ids)
+        print("%s: %d apps" % (argv[2], n))
+        return 0
+    Gtk.init(argv)
+    try:
+        dock = Dock()
+    except OSError as e:
+        log(e)
+        return 1
+    dock.run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -1,0 +1,40 @@
+#
+# This file and its contents are supplied under the terms of the
+# Common Development and Distribution License ("CDDL"), version 1.0.
+# You may only use this file in accordance with the terms of version
+# 1.0 of the CDDL.
+#
+# A full copy of the text of the CDDL should have accompanied this
+# source.  A copy of the CDDL is also available via the Internet at
+# http://www.illumos.org/license/CDDL.
+#
+
+#
+# Copyright 2026 isoriano1968
+#
+
+set name=pkg.fmri value=pkg:/desktop/appletb-dock@$(PKG_VERSION)
+set name=pkg.summary value="Touch Bar dock: the GNOME dock's apps on the T2 Touch Bar"
+set name=pkg.description \
+    value="Draws the Touch Bar of the 2018-2020 MacBook Pros from the GNOME session: the OpenIndiana logo (the Activities overview), the apps of the dock (favourites and running apps; a tap switches to the app or starts it) and the media keys (brightness, play/pause, mute, volume); while Fn is held, Esc and F1-F12. Needs the Touch Bar in its display mode (appletb-display custom, driver/input/appletb)"
+set name=pkg.human-version value=$(COMPONENT_VERSION)
+set name=info.classification \
+    value="org.opensolaris.category.2008:Applications/System Utilities"
+set name=org.opensolaris.consolidation value=userland
+set name=variant.arch value=i386
+dir path=etc group=sys mode=0755 owner=root
+dir path=etc/xdg group=sys mode=0755 owner=root
+dir path=etc/xdg/autostart group=sys mode=0755 owner=root
+file path=etc/xdg/autostart/appletb-dock.desktop group=sys mode=0444 \
+    owner=root
+dir path=usr group=sys mode=0755 owner=root
+dir path=usr/lib group=bin mode=0755 owner=root
+dir path=usr/lib/appletb group=bin mode=0755 owner=root
+file path=usr/lib/appletb/appletb-dock group=bin mode=0555 owner=root
+license appletb-dock.license license="$(COMPONENT_LICENSE)"
+depend type=require fmri=pkg:/driver/input/appletb@$(APPLETB_VERSION)
+depend type=require fmri=pkg:/runtime/python-39
+depend type=require fmri=pkg:/library/python/pygobject-39
+depend type=require fmri=pkg:/library/python/pycairo-39
+depend type=require fmri=pkg:/library/desktop/gtk3
+depend type=require fmri=pkg:/x11/library/libxtst

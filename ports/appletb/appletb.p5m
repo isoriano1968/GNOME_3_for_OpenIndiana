@@ -21,11 +21,15 @@
 # (05ac:8102); all aliases are more specific than hid's class alias.  The
 # Mac's internal keyboard (05ac:0340) stays with hid: the Fn state for the
 # Touch Bar comes from applebce (applebce_fn_register(), 23512.4 on).
+# appletbfb (23512.5 on): the 8302's second configuration (selected with
+# appletb-display(8)) has the keyboard interface (appletb), a digitizer
+# (interface 1) and the display (interface 2), which appletbfb serves as
+# /dev/appletb/touch and /dev/appletb/display for a drawing daemon.
 
 set name=pkg.fmri value=pkg:/driver/input/appletb@$(PKG_VERSION)
 set name=pkg.summary value="Apple Touch Bar driver (MacBook Pro 2016-2020, T1 and T2)"
 set name=pkg.description \
-    value="Turns on the Touch Bar of the MacBook Pros with a Touch Bar (2016-2017 Apple T1 iBridge, USB 05ac:8600; 2018-2020 Apple T2, USB 05ac:8302/8102 through driver/usb/applebce) and chooses what it shows: Esc and F1-F12, or the special keys whose volume keys are the keyboard's volume keys. appletbctl(8) and the Mac Input settings app change the mode and the dim and off timeouts; a session agent dims the bar when idle (OpenIndiana project)"
+    value="Turns on the Touch Bar of the MacBook Pros with a Touch Bar (2016-2017 Apple T1 iBridge, USB 05ac:8600; 2018-2020 Apple T2, USB 05ac:8302/8102 through driver/usb/applebce) and chooses what it shows: Esc and F1-F12, or the special keys whose volume keys are the keyboard's volume keys. appletbctl(8) and the Mac Input settings app change the mode and the dim and off timeouts; a session agent dims the bar when idle. On the T2 Macs appletbfb drives the Touch Bar as a display drawn by the host, with its digitizer, for desktop/appletb-dock (appletb-display(8) selects it) (OpenIndiana project)"
 set name=info.classification value="org.opensolaris.category.2008:Drivers/Other Peripherals"
 set name=variant.arch value=i386
 set name=variant.opensolaris.zone value=global value=nonglobal
@@ -36,6 +40,8 @@ dir path=kernel/drv/amd64 group=sys mode=0755 owner=root \
     variant.opensolaris.zone=global
 file appletb path=kernel/drv/amd64/appletb group=sys mode=0755 owner=root \
     reboot-needed=true variant.opensolaris.zone=global
+file appletbfb path=kernel/drv/amd64/appletbfb group=sys mode=0755 \
+    owner=root reboot-needed=true variant.opensolaris.zone=global
 
 # usb5ac,1281: Apple's recovery-mode device.  appletb does not attach to
 # it; for the T1 (CPID:8002) it says, when it probes the device, that the Touch Bar
@@ -43,7 +49,12 @@ file appletb path=kernel/drv/amd64/appletb group=sys mode=0755 owner=root \
 driver name=appletb perms="ctl 0666 root sys" perms="keyboard 0600 root sys" \
     alias=usbif5ac,8600.config1.$(ALS_IF) alias=usb5ac,1281 \
     alias=usbif5ac,8302.config1.0 alias=usbif5ac,8102.config1.0 \
-    variant.opensolaris.zone=global
+    alias=usbif5ac,8302.config2.0 variant.opensolaris.zone=global
+# The display and the digitizer: opened by the user's session daemon
+# (appletb-dock), as appletb's ctl node; one client at a time each.
+driver name=appletbfb perms="display 0666 root sys" \
+    perms="touch 0666 root sys" alias=usbif5ac,8302.config2.1 \
+    alias=usbif5ac,8302.config2.2 variant.opensolaris.zone=global
 
 file appletb_link.so path=usr/lib/devfsadm/linkmod/appletb_link.so \
     group=sys mode=0755 owner=root variant.opensolaris.zone=global
@@ -62,6 +73,8 @@ file appletb-idle path=usr/lib/appletb/appletb-idle group=bin mode=0555 \
     owner=root
 file appletb-idle.desktop path=etc/xdg/autostart/appletb-idle.desktop \
     group=sys mode=0444 owner=root
+file appletb-display path=usr/sbin/appletb-display group=bin mode=0555 \
+    owner=root variant.opensolaris.zone=global
 file appletb.exec_attr path=etc/security/exec_attr.d/appletb group=sys \
     mode=0444 owner=root variant.opensolaris.zone=global
 
@@ -69,9 +82,10 @@ license appletb.license license="$(COMPONENT_LICENSE)"
 
 depend type=require fmri=system/kernel
 depend type=require fmri=driver/usb
-# T2 Macs: Fn switches the Touch Bar only with applebce's Fn function
+# T2 Macs: Fn switches the Touch Bar only with applebce's Fn function;
+# appletbfb needs its Fn listeners and 512 KB bulk transfers (.7)
 depend type=optional \
-    fmri=driver/usb/applebce@$(OSNET_VERSION).6
+    fmri=driver/usb/applebce@$(OSNET_VERSION).7
 depend type=require fmri=runtime/python-39
 depend type=require fmri=x11/library/libxscrnsaver
 depend type=incorporate \

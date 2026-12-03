@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Touch Bar dock
+Comment=Draws the GNOME dock's apps and the media keys on the T2 Touch Bar
+Exec=/usr/lib/appletb/appletb-dock
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+X-GNOME-AutoRestart=true
+OnlyShowIn=GNOME;

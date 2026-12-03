@@ -23,6 +23,7 @@
 #include <sys/consdev.h>
 #include <sys/usb/usba.h>
 #include "appletb_io.h"
+#include "appletb_hid.h"
 
 #define	APPLETB_KBD_NKEYS	6
 
@@ -51,11 +52,6 @@ typedef struct appletb_kbd {
 	uint_t			ak_nlog;
 } appletb_kbd_t;
 
-typedef struct appletb_field {
-	boolean_t	af_found;
-	uint8_t		af_rid;
-	uint8_t		af_type;	/* REPORT_* */
-} appletb_field_t;
 
 typedef struct appletb_report {
 	uint8_t		ar_type;

@@ -15,7 +15,7 @@
 
 /*
  * Userland unit test of appletb_find_usage(): the Makefile cuts the block
- * between "appletb hid lookup: begin" and "end" out of src/appletb.c into
+ * between "appletb hid lookup: begin" and "end" out of src/appletb_hid.c into
  * build/appletb_hid_lookup.h.  The descriptor is built like the Touch Bar's
  * (the real one, 634 bytes, is to be read on the machine): a keyboard
  * application collection with an input report (id 1) and the mode output
@@ -102,6 +102,14 @@ main(void)
 		    3, 0xff120020, &pos, &sz);
 		CHECK(pos == -1);
 	}
+	/* any application (0): the mode usage is found as well */
+	CHECK(appletb_find_usage(tb, sizeof (tb), 0, 0x00ff0004, &f));
+	CHECK(f.af_rid == 2 && f.af_type == REPORT_OUTPUT);
+	/* longest reports with the id byte: input 1+6, feature 1+8+10 */
+	CHECK(appletb_report_max(tb, sizeof (tb), REPORT_INPUT) == 7);
+	CHECK(appletb_report_max(tb, sizeof (tb), REPORT_OUTPUT) == 2);
+	CHECK(appletb_report_max(tb, sizeof (tb), REPORT_FEATURE) == 19);
+	CHECK(appletb_report_max(tb, 0, REPORT_INPUT) == 0);
 	/* truncated descriptors: no overrun, not found */
 	CHECK(!appletb_find_usage(tb, 25, 0x00010006, 0x00ff0004, &f));
 	CHECK(!appletb_find_usage(tb, 0, 0x00010006, 0x00ff0004, &f));

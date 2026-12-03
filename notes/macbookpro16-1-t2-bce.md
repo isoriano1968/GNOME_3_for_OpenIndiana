@@ -686,3 +686,63 @@ resets run on a second task queue (vh_rtq), the event queue never blocks
 on a command; a timeout no longer resets endpoint 0.  appletb 23512.4:
 SET_REPORT with a 30 s limit, ddi-no-autodetach (no detach/re-attach
 traffic).  Open: why the T2 took > 5 s on that display request.
+
+## 2026-12-03 night: custom Touch Bar (appletbfb + appletb-dock)
+
+User design: OI logo left, then the GNOME dock's apps (favourites, then
+running apps; tap = switch to / start), media keys right (brightness -/+,
+play/pause, mute, volume -/+); Fn held = Esc, F1-F12.
+
+Linux study (linux 7.2 drivers/gpu/drm/tiny/appletbdrm.c,
+hid-multitouch MT_CLS_APPLE_TOUCHBAR, hid-appletb-kbd; tiny-dfr a79f2f4):
+- The 8302 has 2 configurations (prtconf usb-num-configs 2). Config 1 =
+  one HID interface (keys + mode report); config 2 = that interface, a HID
+  digitizer and a class 0x10 interface with bulk IN/OUT (the display).
+  tiny-dfr's udev rule writes bConfigurationValue 0 then 2; mainline has
+  no quirk for it.
+- appletbdrm: GINF (first answer may be REDY: read again), REDY, CLRD at
+  probe; frames = one bulk OUT (header 48 B, frames {x,y,w,h,size,RGB},
+  footer 80 B with the timestamp, padded to 16) + UDCL answer with the
+  same timestamp; framebuffer 60x2170, the bar's axes swapped (frame x =
+  fb y1, y = 60 - fb x2); XRGB8888 -> 3 bytes R,G,B; CLRD on disable and
+  shutdown (the picture persists across boots). Timeout 1 s.
+- hid-multitouch: probe requires TRANSDUCER_INDEX in a touchpad
+  application; contact id = transducer index, tip = Touch (0x33); sets
+  input mode 3, latency 0, surface/button switch 1 (mt_set_modes).
+- tiny-dfr: DRM dumb buffer + atomic commit, libinput seat-touchbar,
+  uinput keys, sysfs backlight: none of it exists on illumos, and it knows
+  no dock, so an OI equivalent instead of a port.
+
+Route: a USBA character driver, not DRM: the T2 devices are USBA clients
+behind applebce and illumos-drm's linuxkpi has no USB device model; a KMS
+card for a 2170x60 strip would also be one more device for Xorg/mutter to
+probe. appletbfb (in driver/input/appletb 23512.5) binds
+usbif5ac,8302.config2.2 (display: /dev/appletb/display, INFO/FLUSH/CLEAR
+ioctls, one opener, clear on close/detach) and config2.1 (digitizer:
+/dev/appletb/touch, raw input reports + Fn as read(2)/poll(2) records,
+RDESC ioctl; polled from attach as usbhid; mt_set_modes at attach).
+appletb also binds config2.0 (keys/mode, as hid-appletb-kbd). Protocol
+encoding in src/appletbfb_proto.c, unit test 37/37; HID lookups shared in
+src/appletb_hid.c (19/19). applebce 23512.7 = .6 + applebce_fn_add/remove
+(more Fn listeners) + VHU_BULK_MAX 512 KB (a frame is 390752 bytes in one
+bulk transfer; it was 64 KB).
+Configuration: appletb-display custom|keys|status = cfgadm -x usb_config
+-o config=1|0 (saved in /etc/usb/config_map.conf by cfgadm, read by hubd
+when the device is enumerated); with the keys linked under conskbd the
+reset is refused and it takes effect at the next boot.
+Userland: desktop/appletb-dock 1.0-2026.0.0.1 (python 3.9, GTK/GIO,
+cairo, Xlib/XTEST by ctypes), XDG autostart (no per-user SMF on OI):
+favourites from org.gnome.shell favorite-apps, running apps from EWMH
+_NET_CLIENT_LIST matched as shell-window-tracker (GTK app id,
+StartupWMClass, WM_CLASS = desktop id), activation by _NET_ACTIVE_WINDOW,
+start by GAppInfo launch; keys by XTEST (tiny-dfr: uinput), play/pause
+MPRIS and brightness gsd-power when the keymap lacks the keysym; a touch
+while appletb has dimmed/turned off the bar only wakes it (X idle reset
+for appletb-idle). --self-test (HID parsing, rotation round trip, layout)
+and --png (mockup) run on oi-x7.
+Open: the real digitizer descriptor and the display's answers are
+unverified (first boot logs: "display 2170x60", "digitizer: N byte
+descriptor", first touch reports); whether the T2 still sends key reports
+on if 0 in config 2 (Linux behaves the same); X orientation of the
+digitizer; Mac Input switch for appletb-display; logindevperm instead of
+0666 on display/touch.

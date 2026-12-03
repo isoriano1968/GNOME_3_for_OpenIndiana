@@ -53,6 +53,7 @@
  */
 
 #include <sys/types.h>
+#include <sys/errno.h>
 #include <sys/ddi.h>
 #include <sys/sunddi.h>
 #include <sys/cmn_err.h>
@@ -68,7 +69,15 @@
 
 #define	VHU_EP_QLEN		16	/* entries of an endpoint's queues */
 #define	VHU_CTRL_TIMEOUT	5	/* seconds, when the request has none */
-#define	VHU_BULK_MAX		(64 * 1024)
+/*
+ * The largest bulk transfer: the endpoint's DMA buffer grows to it on
+ * demand.  The reference drivers have no limit (a URB's own buffer); the
+ * largest client is appletbfb, which sends a whole Touch Bar frame in one
+ * transfer as Linux appletbdrm does (60 x 2170 x 3 bytes and the request
+ * header and footer, about 382 KB).  Interrupt IN polls stay at the
+ * length their client asks for.
+ */
+#define	VHU_BULK_MAX		(512 * 1024)
 #define	VHU_SETUP_LEN		8	/* a control setup packet */
 #define	VHU_EP_IDX(a)		(((a) & USB_EP_NUM_MASK) + \
 				(((a) & USB_EP_DIR_IN) && \
@@ -665,14 +674,49 @@ vhu_is_kbd_ep(usba_device_t *ud, uint8_t ea)
 /* a key usage of the boot report's key array: not "none" or an error */
 #define	VHU_KEY(u)	((u) > 3 && ((u) < 0xe0 || (u) > 0xe7))
 
-/* appletb's Fn function (applebce_fn_register()), under applebce_kp_lock */
+/*
+ * appletb's Fn function (applebce_fn_register()) and the other listeners
+ * (applebce_fn_add()), under applebce_kp_lock
+ */
 static applebce_fn_cb_t applebce_fn_cb;
+static applebce_fn_cb_t applebce_fn_more[APPLEBCE_FN_LISTENERS];
 
 void
 applebce_fn_register(applebce_fn_cb_t cb)
 {
 	mutex_enter(&applebce_kp_lock);
 	applebce_fn_cb = cb;
+	mutex_exit(&applebce_kp_lock);
+}
+
+int
+applebce_fn_add(applebce_fn_cb_t cb)
+{
+	uint_t i;
+	int rv = ENOSPC;
+
+	mutex_enter(&applebce_kp_lock);
+	for (i = 0; i < APPLEBCE_FN_LISTENERS; i++) {
+		if (applebce_fn_more[i] == NULL) {
+			applebce_fn_more[i] = cb;
+			rv = 0;
+			break;
+		}
+	}
+	mutex_exit(&applebce_kp_lock);
+	return (rv);
+}
+
+void
+applebce_fn_remove(applebce_fn_cb_t cb)
+{
+	uint_t i;
+
+	mutex_enter(&applebce_kp_lock);
+	for (i = 0; i < APPLEBCE_FN_LISTENERS; i++) {
+		if (applebce_fn_more[i] == cb)
+			applebce_fn_more[i] = NULL;
+	}
 	mutex_exit(&applebce_kp_lock);
 }
 
@@ -726,10 +770,16 @@ vhu_kbd_report(vhu_ep_t *ep, const uint8_t *r, size_t len)
 	/* the internal keyboard's Fn: the byte after the six keys */
 	if (ep->ve_fnkbd && len >= first + 7 &&
 	    (r[first + 6] != 0) != ep->ve_fn) {
+		uint_t l;
+
 		ep->ve_fn = r[first + 6] != 0;
 		mutex_enter(&applebce_kp_lock);
 		if (applebce_fn_cb != NULL)
 			applebce_fn_cb(ep->ve_fn);
+		for (l = 0; l < APPLEBCE_FN_LISTENERS; l++) {
+			if (applebce_fn_more[l] != NULL)
+				applebce_fn_more[l](ep->ve_fn);
+		}
 		mutex_exit(&applebce_kp_lock);
 	}
 	for (i = 0; i < 6; i++) {

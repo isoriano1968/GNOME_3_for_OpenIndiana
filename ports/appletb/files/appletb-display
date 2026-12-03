@@ -1,0 +1,77 @@
+#!/bin/sh
+#
+# This file and its contents are supplied under the terms of the
+# Common Development and Distribution License ("CDDL"), version 1.0.
+# You may only use this file in accordance with the terms of version
+# 1.0 of the CDDL.
+#
+# A full copy of the text of the CDDL should have accompanied this
+# source.  A copy of the CDDL is also available via the Internet at
+# http://www.illumos.org/license/CDDL.
+#
+# Copyright 2026 isoriano1968
+#
+# appletb-display [status | custom | keys]
+#
+# What the T2 Touch Bar (USB 05ac:8302, behind applebce) shows:
+#   keys    the T2 draws Esc/F-keys or the media keys itself (the device's
+#           first configuration; appletb's mode and Fn switch them)
+#   custom  the host draws it: the second configuration, with the display
+#           and digitizer interfaces (appletbfb(4D)) for appletb-dock(8)
+# Linux selects the second configuration the same way, from tiny-dfr's
+# udev rule (bConfigurationValue 2).  Here it is cfgadm's usb_config
+# (configuration index 1 or 0), which saves the choice in
+# /etc/usb/config_map.conf, read when the device is found at boot, and
+# resets the device.  While the Touch Bar's keys are linked under the
+# console keyboard the reset may be refused: the choice then takes effect
+# at the next boot.  Root (Mac Input Settings profile).
+
+PATH=/usr/sbin:/usr/bin
+export PATH
+
+usage() {
+	echo "usage: appletb-display [status | custom | keys]" >&2
+	exit 2
+}
+
+# the attachment point of the Touch Bar display device
+ap=`cfgadm -l -a -s "cols=ap_id:info,noheadings" 2>/dev/null | \
+    awk '/Product: Touch Bar Display/ { print $1; exit }'`
+if [ -z "$ap" ]; then
+	echo "appletb-display: no Touch Bar display device (T2 Macs only)" >&2
+	exit 1
+fi
+info=`cfgadm -l -s "cols=info,noheadings" "$ap" 2>/dev/null`
+cur=`echo "$info" | sed -n 's/.*Config: *\([0-9]*\).*/\1/p'`
+
+case "${1:-status}" in
+status)
+	case "$cur" in
+	1) echo "custom ($ap, configuration index 1)" ;;
+	0) echo "keys ($ap, configuration index 0)" ;;
+	*) echo "unknown ($ap: $info)" ;;
+	esac
+	exit 0
+	;;
+custom)	want=1 ;;
+keys)	want=0 ;;
+*)	usage ;;
+esac
+
+if [ "$cur" = "$want" ]; then
+	echo "appletb-display: already $1"
+	exit 0
+fi
+if cfgadm -y -x usb_config -o config=$want "$ap"; then
+	echo "appletb-display: $1 now"
+	exit 0
+fi
+# usb_config saves the choice before it resets the device
+if grep -i "idproduct=0x8302 .*cfgndx=0x$want " \
+    /etc/usb/config_map.conf \
+    >/dev/null 2>&1; then
+	echo "appletb-display: $1 from the next boot (the device is in use)"
+	exit 0
+fi
+echo "appletb-display: cfgadm usb_config failed" >&2
+exit 1

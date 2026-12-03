@@ -58,8 +58,14 @@ GTAR=			/usr/bin/gtar
 # the mode as Linux appletb-kbd (one mode request per edge); only changed
 # settings are sent, SET_REPORT once without stall retries; special keys
 # (media) by default; 23512.4: SET_REPORT with a 30 s limit (usbhid sets
-# none) instead of the host's 5 s, never auto-detached
-PKG_VERSION=		$(OSNET_VERSION).4
+# none) instead of the host's 5 s, never auto-detached; 23512.5:
+# appletbfb, the T2 Touch Bar as a display drawn by the host and its
+# digitizer (the second USB configuration of 05ac:8302, as Linux
+# appletbdrm + hid-multitouch), /dev/appletb/display and
+# /dev/appletb/touch, appletb-display(8) to select the configuration;
+# appletb also binds the keyboard interface of that configuration; the
+# HID descriptor lookups shared in src/appletb_hid.c
+PKG_VERSION=		$(OSNET_VERSION).5
 REPO?=			$(HOME)/oi-local-repo
 # the publish gate (tools/oi-manifest-gate.sh): new version, no
 # build-host paths or names
@@ -104,10 +110,12 @@ CWARN=		-Wall -Werror -Wno-missing-braces -Wno-sign-compare \
 		-Wno-unused-parameter -Wno-missing-field-initializers \
 		-Wno-empty-body -Wno-parentheses
 
-OBJS=		appletb.o appletb_kbd.o
-HDRS=		$(SRC)/appletb.h $(SRC)/appletb_io.h
+OBJS=		appletb.o appletb_kbd.o appletb_hid.o
+FB_OBJS=	appletbfb.o appletbfb_proto.o appletb_hid.o
+HDRS=		$(SRC)/appletb.h $(SRC)/appletb_io.h $(SRC)/appletb_hid.h \
+		$(SRC)/appletbfb_io.h $(SRC)/appletbfb_proto.h
 
-all: $(BUILD_DIR)/appletb $(BUILD_DIR)/appletb_link.so \
+all: $(BUILD_DIR)/appletb $(BUILD_DIR)/appletbfb $(BUILD_DIR)/appletb_link.so \
     $(BUILD_DIR)/appletbctl
 
 $(ARCHIVE_DIR)/$(COMPONENT_ARCHIVE):
@@ -138,6 +146,12 @@ $(BUILD_DIR)/appletb: $(OBJS:%=$(BUILD_DIR)/%)
 	mv $@.tmp $@
 	/usr/bin/digest -a sha256 $@
 
+$(BUILD_DIR)/appletbfb: $(FB_OBJS:%=$(BUILD_DIR)/%)
+	cd $(@D) && $(LD) -r -dy -N misc/usba -o $(@F).tmp $(FB_OBJS)
+	$(CTFCONVERT) -l appletbfb -o $@.tmp $@.tmp
+	mv $@.tmp $@
+	/usr/bin/digest -a sha256 $@
+
 # relative -o: ld names its output in a FILE symbol (no build path)
 $(BUILD_DIR)/appletb_link.so: files/appletb_link.c
 	mkdir -p $(BUILD_DIR)
@@ -153,16 +167,23 @@ $(BUILD_DIR)/appletbctl: files/appletbctl.c $(SRC)/appletb_io.h
 	    -o $(@F) $(CURDIR)/files/appletbctl.c
 
 # The descriptor lookup, cut out of src/appletb.c, and its unit test.
-$(BUILD_DIR)/appletb_hid_lookup.h: $(SRC)/appletb.c
+$(BUILD_DIR)/appletb_hid_lookup.h: $(SRC)/appletb_hid.c
 	mkdir -p $(BUILD_DIR)
 	/usr/bin/sed -n '/appletb hid lookup: begin/,/appletb hid lookup: end/p' \
-	    $(SRC)/appletb.c > $@
+	    $(SRC)/appletb_hid.c > $@
 	test -s $@
 
 $(BUILD_DIR)/appletb_hid_test: files/appletb_hid_test.c \
     $(BUILD_DIR)/appletb_hid_lookup.h
 	$(CC) -m64 -O2 -std=gnu99 -Wall -Wextra -Werror -Wno-sign-compare \
 	    -I$(BUILD_DIR) -o $@ files/appletb_hid_test.c
+
+# the display protocol encoding, the driver's own source file
+$(BUILD_DIR)/appletbfb_proto_test: files/appletbfb_proto_test.c \
+    $(SRC)/appletbfb_proto.c $(SRC)/appletbfb_proto.h
+	mkdir -p $(BUILD_DIR)
+	$(CC) -m64 -O2 -std=gnu99 -Wall -Wextra -Werror -I$(SRC) -o $@ \
+	    files/appletbfb_proto_test.c $(SRC)/appletbfb_proto.c
 
 # KERNEL_ROOT: the kernel to check against (default: the running one; for
 # another osnet build its proto root, e.g. osnet-apple's)
@@ -171,9 +192,12 @@ KERNEL_OBJS=	$(KERNEL_ROOT)/platform/i86pc/kernel/amd64/unix \
 		$(KERNEL_ROOT)/kernel/amd64/genunix \
 		$(KERNEL_ROOT)/kernel/misc/amd64/usba \
 		$(KERNEL_ROOT)/kernel/misc/amd64/kbtrans
-check: $(BUILD_DIR)/appletb $(BUILD_DIR)/appletb_hid_test
+check: $(BUILD_DIR)/appletb $(BUILD_DIR)/appletbfb \
+    $(BUILD_DIR)/appletb_hid_test $(BUILD_DIR)/appletbfb_proto_test
 	$(BUILD_DIR)/appletb_hid_test
-	/usr/bin/nm -u -h $(BUILD_DIR)/appletb | awk '{print $$NF}' | \
+	$(BUILD_DIR)/appletbfb_proto_test
+	/usr/bin/nm -u -h $(BUILD_DIR)/appletb $(BUILD_DIR)/appletbfb | \
+	    awk 'NF > 0 && $$0 !~ /:$$/ {print $$NF}' | \
 	    LC_ALL=C sort -u > $(BUILD_DIR)/undef.txt
 	for k in $(KERNEL_OBJS); do /usr/bin/nm -h -g $$k; done | \
 	    awk -F'|' '$$7 !~ /UNDEF/ {gsub(/ /,"",$$8); print $$8}' | \
@@ -181,13 +205,16 @@ check: $(BUILD_DIR)/appletb $(BUILD_DIR)/appletb_hid_test
 	@missing=`LC_ALL=C comm -23 $(BUILD_DIR)/undef.txt $(BUILD_DIR)/kdefs.txt`; \
 	if [ -n "$$missing" ]; then echo "undefined: $$missing"; exit 1; fi; \
 	echo "check: all `wc -l < $(BUILD_DIR)/undef.txt` undefined symbols \
-	    of appletb are in unix, genunix, misc/usba or misc/kbtrans"
+	    of appletb and appletbfb are in unix, genunix, misc/usba or \
+	    misc/kbtrans"
 	/usr/bin/elfdump -d $(BUILD_DIR)/appletb | grep NEEDED
+	/usr/bin/elfdump -d $(BUILD_DIR)/appletbfb | grep NEEDED
 
 publish: check
 	rm -rf $(PROTO)
 	mkdir -p $(PROTO)
-	cp $(BUILD_DIR)/appletb $(BUILD_DIR)/appletb_link.so \
+	cp $(BUILD_DIR)/appletb $(BUILD_DIR)/appletbfb \
+	    $(BUILD_DIR)/appletb_link.so files/appletb-display \
 	    $(BUILD_DIR)/appletbctl $(COMPONENT_LICENSE_FILE) \
 	    files/appletb-settings files/appletb-settings.xml \
 	    files/appletb-idle files/appletb-idle.desktop \

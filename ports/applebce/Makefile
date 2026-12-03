@@ -46,8 +46,12 @@ OSNET_VERSION=		0.5.11-2026.0.0.23512
 # 23512.6 (.5 is taken by the appletbfb work): endpoint recovery (abort
 # halt, reset) on its own task queue, so the event task queue always
 # answers the T2's requests; a control timeout is a cancel only (no
-# ENDPOINT_RESET), as the reference
-PKG_VERSION=		$(OSNET_VERSION).6
+# ENDPOINT_RESET), as the reference;
+# 23512.7 (.6 and the appletbfb work; .5 not published): more Fn
+# listeners (applebce_fn_add/remove(), for appletbfb's Touch Bar daemon)
+# and bulk transfers up to 512 KB (a whole Touch Bar frame in one
+# transfer, as Linux appletbdrm sends it)
+PKG_VERSION=		$(OSNET_VERSION).7
 REPO?=			$(HOME)/oi-local-repo
 GATE?=			$(HOME)/src/oi-userland/tools/oi-manifest-gate
 PROTO=			$(BUILD_DIR)/proto
