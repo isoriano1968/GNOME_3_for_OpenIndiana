@@ -23,7 +23,8 @@
  * The keys of the T2 Macs' Touch Bar (USB 05ac:8302, interface 0): the
  * same interface takes the Touch Bar's mode report, so appletb binds it
  * instead of hid(4D) and is the keyboard itself, as Linux's
- * hid-appletb-kbd is (studied as a reference only).  The minor node is
+ * hid-appletb-kbd is (GPL-2.0, from the t2linux work; studied as a
+ * hardware description only, no code of it is copied).  The minor node is
  * DDI_NT_KEYBOARD: /etc/dacf.conf's ddi_keyboard rule links it under
  * conskbd, as atopcase's.  The Touch Bar sends keyboard reports with
  * Esc and F1-F12 in every mode; in the special-keys mode (media icons)

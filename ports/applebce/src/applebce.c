@@ -17,7 +17,10 @@
  * applebce: the Apple T2's Buffer Copy Engine (PCI 106b:1801) and the
  * virtual USB host controller behind it, which carries the internal
  * keyboard, trackpad, Touch Bar and camera of the T2 Macs (2018-2020).
- * See notes/macbookpro16-1-t2-bce.md.
+ * See notes/macbookpro16-1-t2-bce.md.  The register map and the VHCI
+ * protocol follow what Linux's apple-bce driver (the t2linux project,
+ * GPL-2.0) documents, used as a hardware description only; no code of it
+ * is copied.
  *
  * This file: the driver's entry points.  applebce_bce.c is the engine
  * (mailbox, timestamp, DMA queues), applebce_vhci.c the virtual host

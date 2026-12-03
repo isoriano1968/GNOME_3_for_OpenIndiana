@@ -1,3 +1,10 @@
+appletb: the Touch Bar protocol (mode and display reports of the T1
+iBridge and the T2's Touch Bar keyboard) follows what Linux's apple-ib-tb
+and hid-appletb-kbd drivers (GPL-2.0, the t2linux project) document,
+used as a hardware description only.  No code is taken from them.
+
+--------------------------------------------------------------------
+
 Unless otherwise noted, all files in this distribution are released
 under the Common Development and Distribution License (CDDL).
 Exceptions are noted within the associated source files.
