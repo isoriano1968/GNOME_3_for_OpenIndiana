@@ -69,15 +69,38 @@
 #   gmake clean
 
 COMPONENT_NAME=		osnet-apple
-# OSNET_LINE: the osnet build the packages are made for.  23464 is the
-# default (the Mac Pro); 23395 is the build of the OI-Mac r1 set (the
-# MacBook Pro 14,3, and with it the 16,1), whose oi-local packages
-# (service/hal, audiohd, the apple groups, userland-incorporation 35449)
-# require 23395:
+# OSNET_LINE: the osnet build the packages are made for.  23512 is the
+# default (hipster of 2026-12-01: the Macs follow the official packages
+# again, with userland-incorporation 35693); 23464 is the Mac Pro's build;
+# 23395 is the build of the OI-Mac r1 set (the MacBook Pro 14,3, and with
+# it the 16,1 until 23512), whose oi-local packages (service/hal, audiohd,
+# the apple groups, userland-incorporation 35449) require 23395:
 #   gmake OSNET_LINE=23395 prep build compare lint publish
 # Each line has its own build directory and revision.
-OSNET_LINE?=		23464
-ifeq ($(OSNET_LINE),23464)
+OSNET_LINE?=		23512
+# OI's publish transforms that changed between the lines: until 23464 OI
+# dropped the dependencies on the GCC compat links (oi-userland 42941cba,
+# "no more GCC compat links", removed that transform for 23512).
+OI_PUBLISH_OLD=		oi-publish-gcc-compat.p5m
+ifeq ($(OSNET_LINE),23512)
+# hipster osnet 23512 (2026-12-01): illumos-gate 478432bc6f, oi-userland
+# f0453fca (osnet-incorporation's illumos-gate.info.git-rev and
+# userland.info.git-rev).
+GATE_COMMIT=		478432bc6ffb6e53c6cf827fefe887e539197106
+GATE_SHORT=		478432bc6f
+OSNET_VERSION=		0.5.11-2026.0.0.23512
+OSNET_BRANCH=		2026.0.0.23512
+# .1: first build on 23512 (patches 0001-0015); userland.info.git-rev set
+# (until 23464.4 and 23395.4 it was the unexpanded "$(OI_USERLAND_REV)")
+APPLE_REV=		1
+COMPONENT_ARCHIVE_HASH=	\
+	sha256:882534774f359f847769a4ed1eb5a49ddbf2c0ea0a09aa622dd0281dacdb774e
+OI_USERLAND_REV=	f0453fcac9c78997b37c7213123490ac423f58d4
+# hipster's userland when OI published 23512 (2026-12-01 22:31)
+USERLAND_VERSION=	0.5.11-2026.0.0.35687
+OI_PUBLISH_OLD=
+BUILD_DIR=		$(CURDIR)/build-23512
+else ifeq ($(OSNET_LINE),23464)
 # hipster osnet 23464 (2026-11-27): illumos-gate e01c3f9b46, oi-userland
 # 6945a247 (osnet-incorporation's illumos-gate.info.git-rev and
 # userland.info.git-rev).
@@ -115,7 +138,7 @@ OI_USERLAND_REV=	221d36b0d4eb91c42667184ce7f76b06806f84dd
 USERLAND_VERSION=	0.5.11-2026.0.0.35449
 BUILD_DIR=		$(CURDIR)/build-23395
 else
-$(error OSNET_LINE must be 23464 or 23395)
+$(error OSNET_LINE must be 23512, 23464 or 23395)
 endif
 COMPONENT_SRC=		illumos-gate-$(GATE_COMMIT)
 COMPONENT_ARCHIVE=	$(COMPONENT_SRC).tar.gz
@@ -289,7 +312,8 @@ RAW=	$(BUILD_DIR)/raw
 MANIFESTS=	$(BUILD_DIR)/manifests
 OVERLAY=	$(BUILD_DIR)/overlay
 
-$(BUILD_DIR)/.transformed: $(BUILD_DIR)/.built $(COMPONENT_NAME).p5m oi-publish.p5m
+$(BUILD_DIR)/.transformed: $(BUILD_DIR)/.built $(COMPONENT_NAME).p5m oi-publish.p5m \
+		$(OI_PUBLISH_OLD)
 	rm -rf $(RAW) $(MANIFESTS) $(OVERLAY)
 	mkdir -p $(RAW) $(MANIFESTS)
 	cp -RP $(OI_DIR)/component/overlay $(OVERLAY)
@@ -306,7 +330,8 @@ $(BUILD_DIR)/.transformed: $(BUILD_DIR)/.built $(COMPONENT_NAME).p5m oi-publish.
 		/usr/bin/pkgmogrify -D OSNET_VERSION=$(OSNET_VERSION) \
 		    -D OSNET_BRANCH=$(OSNET_BRANCH) -D APPLE_REV=$(APPLE_REV) \
 		    -D GATE_COMMIT=$(GATE_COMMIT) -D GATE_SHORT=$(GATE_SHORT) \
-		    $$m oi-publish.p5m $(BUILD_DIR)/oi-overlay.p5m \
+		    -D OI_USERLAND_REV=$(OI_USERLAND_REV) \
+		    $$m oi-publish.p5m $(OI_PUBLISH_OLD) $(BUILD_DIR)/oi-overlay.p5m \
 		    $(COMPONENT_NAME).p5m | /usr/bin/sed '/^#/d; /^$$/d' \
 		    > $(MANIFESTS)/$$n.p5m || exit 1; \
 		ln -sf `dirname $$m` $(MANIFESTS)/$$n.dir; \

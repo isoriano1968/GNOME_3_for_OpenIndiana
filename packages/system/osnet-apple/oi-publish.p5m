@@ -60,4 +60,3 @@
 # Renamed Java packages; no GCC compat links.
 <transform depend fmri=runtime/java$ -> set fmri runtime/java/openjdk8>
 <transform depend fmri=runtime/java/runtime64$ -> set fmri runtime/java/openjdk8>
-<transform depend fmri=pkg:/system/library/gcc-.*-compat-links -> drop>
