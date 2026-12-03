@@ -372,3 +372,21 @@ the internal keyboard.
   default.pa loading the same module still starts).
 - Kit ~/t2-test6: applebce d79d9dfc, appleaudio 90f9da0e (= package),
   appletp, usbvc, appletb aec36f0a + tools, mac-input.
+- 2026-12-03 BE ...-amdgpu-tb-aec36f0a: Touch Bar shows Esc/F1-F12
+  (appletb0: mode on if0 report 2; appletb1: display on if0 report 1).
+  GNOME login failed: pulseaudio stuck in the kernel (pstack hung), power
+  cycle. appleaudio 90f9da0e (package) and d5f4bf59 have identical code
+  (objdump -d diff empty: only build paths differ), so the binary is not
+  the cause; appleaudio has no wait without a time limit (2 s per
+  message, fail-fast when the T2 is silent; the framework's own waits are
+  interruptible), and a hung pstack points at a disk that stopped (the T2
+  = the SSD), as the first hang. Intermittent so far, both times when
+  PulseAudio starts the speaker + mic at login. Next run with
+  files/t2-watch.sh on the P52: it now records every 15 s the kernel
+  stacks in appleaudio/applebce/appletb and of pulseaudio.
+  appletb: settings from /dev/appletb/ctl are now applied by a task, not
+  in the STREAMS service procedure (no USB waits there).
+  applebce-be-update.sh: BE name = base without -bce-/-tb- suffixes,
+  then -tb-<appletb> (or -bce-<applebce>), never an existing name.
+  Kit ~/t2-test7: only appletb 64195e46 (+ tools, agent, mac-input) on
+  the d79d9dfc BE; appleaudio stays d5f4bf59.

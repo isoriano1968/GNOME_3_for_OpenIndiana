@@ -68,6 +68,7 @@
 #include <sys/strsun.h>
 #include <sys/usb/usba.h>
 #include <sys/file.h>
+#include <sys/taskq.h>
 
 #include "appletb_io.h"
 
@@ -559,6 +560,8 @@ appletb_apply(appletb_t *atb)
 	mutex_exit(&atb->atb_lock);
 }
 
+static boolean_t appletb_apply_queued;
+
 /* Every attached instance, after a setting changed */
 void
 appletb_apply_all(void)
@@ -575,6 +578,15 @@ appletb_apply_all(void)
 	for (i = 0; i < n; i++)
 		appletb_apply(list[i]);
 	mutex_exit(&appletb_glock);
+}
+
+static void
+appletb_apply_task(void *arg)
+{
+	mutex_enter(&appletb_glock);
+	appletb_apply_queued = B_FALSE;
+	mutex_exit(&appletb_glock);
+	appletb_apply_all();
 }
 
 /*
@@ -621,7 +633,18 @@ appletb_ctl_set(const appletb_settings_t *st)
 		appletb_mode = st->ats_mode;
 	if (st->ats_bright != -1)
 		appletb_bright = st->ats_bright;
-	appletb_apply_all();
+	/*
+	 * The USB requests may take a while: not in the STREAMS service
+	 * procedure that carries the ioctl.  One pending task does all.
+	 */
+	mutex_enter(&appletb_glock);
+	if (!appletb_apply_queued) {
+		appletb_apply_queued = B_TRUE;
+		if (taskq_dispatch(system_taskq, appletb_apply_task, NULL,
+		    TQ_NOSLEEP) == TASKQID_INVALID)
+			appletb_apply_queued = B_FALSE;
+	}
+	mutex_exit(&appletb_glock);
 	return (0);
 }
 
@@ -819,6 +842,8 @@ appletb_detach(dev_info_t *dip, ddi_detach_cmd_t cmd)
 		return (DDI_FAILURE);
 	if (appletb_kbd_busy(atb))
 		return (DDI_FAILURE);	/* linked under conskbd */
+	if (appletb_apply_queued)
+		return (DDI_FAILURE);	/* a settings task is pending */
 
 	mutex_enter(&appletb_glock);
 	for (i = 0; i < APPLETB_MAXINST; i++) {

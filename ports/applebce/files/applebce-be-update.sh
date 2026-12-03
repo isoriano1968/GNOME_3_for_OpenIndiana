@@ -55,7 +55,20 @@ have=$(digest -a sha256 "$mod")
 cur=${1:-$(beadm list -H | awk -F';' '$3 ~ /N/ {print $1}')}
 beadm list -H | awk -F';' '{print $1}' | grep -qx "$cur" || {
 	echo "no BE $cur"; exit 1; }
-be=$(echo "$cur" | sed 's/-bce-[0-9a-f]*$//')-bce-$(echo "$have" | cut -c1-8)
+# the new BE's name: the base without our earlier suffixes, then -tb-<appletb>
+# when the kit has appletb, else -bce-<applebce>; never an existing name
+stem=$(echo "$cur" | sed -E 's/(-(bce|tb)-[0-9a-f]{8})+(-[0-9]+)?$//')
+if [ -f "$dir/applebce-test/appletb.sha256" ]; then
+	be=$stem-tb-$(cut -c1-8 "$dir/applebce-test/appletb.sha256")
+else
+	be=$stem-bce-$(echo "$have" | cut -c1-8)
+fi
+n=1
+base_be=$be
+while beadm list -H | awk -F';' '{print $1}' | grep -qx "$be"; do
+	n=$((n + 1))
+	be=$base_be-$n
+done
 mnt=/tmp/applebce-be.$$
 echo "BE $cur -> $be (module $have)"
 beadm create -e "$cur" "$be" || exit 1
