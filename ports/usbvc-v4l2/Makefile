@@ -31,6 +31,9 @@
 #        frame no longer costs the next frame
 #   0007 VIDIOC_CROPCAP (GStreamer read its errno after ENUM_FMT), the
 #        format committed at every stream start (read(2) got no data)
+#   0008-0013 see the version notes below
+#   0014 bulk video streaming (the T2 Macs' FaceTime HD camera), UVC 1.5
+#        probe and commit, probe fixups as uvcvideo
 #
 # Pristine source: the illumos-gate snapshot of the OS build
 # (pkg contents -m driver/graphics/usbvc: illumos-gate.info.git-rev).  Only
@@ -64,8 +67,9 @@ GATE_COMMIT=		478432bc6ffb6e53c6cf827fefe887e539197106
 COMPONENT_ARCHIVE_HASH=	\
 	sha256:882534774f359f847769a4ed1eb5a49ddbf2c0ea0a09aa622dd0281dacdb774e
 OSNET_VERSION=		0.5.11-2026.0.0.23512
-# .1: 0001-0012; .2: + 0013 (alternate setting 0 at attach: T2 camera LED)
-USBVC_REV=		2
+# .1: 0001-0012; .2: + 0013 (alternate setting 0 at attach: T2 camera LED);
+# .3: + 0014 (bulk streaming for the T2 FaceTime camera, UVC 1.5 probe)
+USBVC_REV=		3
 else ifeq ($(OSNET_LINE),23464)
 GATE_COMMIT=		e01c3f9b46a15b85e34bcc4c9d7fb31fb1f350ca
 COMPONENT_ARCHIVE_HASH=	\
@@ -219,6 +223,11 @@ check: $(BUILD_DIR)/$(MODULE)
 # 23464.1: 0001-0011 on e01c3f9b46, gate headers only
 # 23395.8, 23464.2: + 0012 (no VS commit at attach: the T2 Macs' FaceTime
 # camera and its LED stay off until a program streams)
+# 23512.2: + 0013 (alternate setting 0 at attach: the T2 camera's LED off)
+# 23512.3: + 0014 (bulk video streaming as Linux uvcvideo: the T2 Macs'
+# FaceTime HD camera 05ac:8514 has a bulk endpoint, no isochronous one;
+# UVC 1.5 probe/commit of 48 bytes; uvc_fixup_video_ctrl()'s frame size
+# for uncompressed formats; S_PARM reads the probe back)
 PKG_VERSION=	$(OSNET_VERSION).$(USBVC_REV)
 GATE_SHORT=	$(shell echo $(GATE_COMMIT) | cut -c1-10)
 REPO?=		$(HOME)/oi-local-repo
@@ -241,7 +250,18 @@ publish: check
 	/usr/bin/pkgsend -s $(REPO) publish -d $(PROTO) \
 	    --fmri-in-manifest $(BUILD_DIR)/manifest
 
+# Host test of 0014's bulk payload decoder (bulkdecode-test.c), on the
+# functions as they are in the patched usbvc.c.
+TEST_CC=	/usr/gcc/14/bin/gcc
+bulktest: $(BUILD_DIR)/.patched
+	/usr/bin/awk '/^\/\* Hand out the buffer being filled/ {on=1} \
+	    /^\/\* A bulk request is back with data \*\// {on=0} on {print}' \
+	    $(DRV_DIR)/usbvc.c > $(BUILD_DIR)/bulkdecode-extracted.c
+	$(TEST_CC) -O2 -Wall -Wno-unused-function -I$(BUILD_DIR) \
+	    -o $(BUILD_DIR)/bulkdecode-test bulkdecode-test.c
+	$(BUILD_DIR)/bulkdecode-test
+
 clean:
 	rm -rf $(BUILD_DIR)
 
-.PHONY: all check clean publish
+.PHONY: all bulktest check clean publish
