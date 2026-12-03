@@ -1,0 +1,114 @@
+installboot: on a disk with several ESPs use the one nearest the root pool;
+-n (dry run) writes nothing to the ESP
+
+installboot took the first EFI System partition of the GPT label.  On a
+Mac, or any disk shared with another system, that is macOS's/Linux's ESP:
+every beadm create/activate (libbe runs installboot -b /boot) replaced its
+fallback EFI/Boot/bootx64.efi (Ubuntu's shim) with the illumos loader and
+added bootia32.efi, so the other system's volume in the boot picker
+started illumos.  Now, with more than one ESP, the one nearest the target
+slice is used: the last ESP that starts before the target, else the first
+one after it.  A disk with one ESP (zpool create -B, the installer) is
+unchanged.
+
+The dry run (-n) still ran mkfs on a non-pcfs ESP, created EFI/Boot and
+opened the boot program with O_TRUNC (emptying it); it now only reports
+what it would write, and mounts the ESP read-only.
+
+--- a/usr/src/cmd/boot/installboot/i386/installboot.c
++++ b/usr/src/cmd/boot/installboot/i386/installboot.c
+@@ -188,7 +188,8 @@
+ 
+ 	(void) snprintf(optbuf, MAX_MNTOPT_STR, "timezone=%d",
+ 	    timezone);
+-	ret = mount(blkdev, path, MS_OPTIONSTR,
++	/* A dry run only reads the ESP. */
++	ret = mount(blkdev, path, MS_OPTIONSTR | (nowrite ? MS_RDONLY : 0),
+ 	    MNTTYPE_PCFS, NULL, 0, optbuf, MAX_MNTOPT_STR);
+ 	if (ret != 0) {
+ 		(void) fprintf(stderr, gettext("cannot mount %s as pcfs: %s\n"),
+@@ -336,6 +337,17 @@
+ 	ib_bootblock_t *bblock = plist->pl_src_data;
+ 	int fd, ret;
+ 
++	/*
++	 * Dry run: no mkfs, no directories, and the boot program on the ESP
++	 * is not opened for writing (O_TRUNC would empty it).
++	 */
++	if (nowrite) {
++		(void) fprintf(stdout, gettext("dry run: %s would be written "
++		    "to %s on ESP %s\n\n"), plist->pl_src_name,
++		    plist->pl_device->stage.path, plist->pl_devname);
++		return;
++	}
++
+ 	if ((fd = open_device(plist->pl_devname)) == -1)
+ 		return;
+ 
+@@ -1084,19 +1096,65 @@
+ 	return (rv);
+ }
+ 
++/*
++ * The ESP for the boot program on a disk with more than one EFI System
++ * partition (a Mac, or a disk shared with another system): the one nearest
++ * to the target (the root pool's slice), i.e. the last ESP that starts
++ * before the target, else the first one after it.  The other ESPs belong
++ * to other systems (macOS, Linux, Windows), whose fallback boot program
++ * EFI/Boot/bootx64.efi must not be replaced.  With a single ESP (any disk
++ * that zpool create -B or the installer labelled) this is that ESP, as
++ * before.  Returns the slice index, or -1 when there is no ESP.
++ */
++static int
++choose_esp(ib_data_t *data, struct dk_gpt *vtoc)
++{
++	uint_t i;
++	int before = -1, after = -1, n = 0;
++	diskaddr_t start;
++
++	for (i = 0; i < vtoc->efi_nparts; i++) {
++		if (vtoc->efi_parts[i].p_tag != V_SYSTEM)
++			continue;
++		n++;
++		start = vtoc->efi_parts[i].p_start;
++		if (start < data->target.start) {
++			if (before == -1 ||
++			    start > vtoc->efi_parts[before].p_start)
++				before = i;
++		} else {
++			if (after == -1 ||
++			    start < vtoc->efi_parts[after].p_start)
++				after = i;
++		}
++	}
++	i = (before != -1) ? before : after;
++	if (n > 1) {
++		BOOT_DEBUG("%d ESPs on %s, using slice %d (nearest to the "
++		    "target at sector %llu)\n", n, data->target.path, i,
++		    (u_longlong_t)data->target.start);
++	}
++	return (i);
++}
++
+ static bool
+ get_slice(ib_data_t *data, struct partlist *pl, struct dk_gpt *vtoc,
+     uint16_t tag)
+ {
+ 	uint_t i;
++	int esp = -1;
+ 	ib_device_t *device = pl->pl_device;
+ 	char *path, *ptr;
+ 
+ 	if (tag != V_BOOT && tag != V_SYSTEM)
+ 		return (false);
+ 
++	if (tag == V_SYSTEM)
++		esp = choose_esp(data, vtoc);
++
+ 	for (i = 0; i < vtoc->efi_nparts; i++) {
+-		if (vtoc->efi_parts[i].p_tag == tag) {
++		if (vtoc->efi_parts[i].p_tag == tag &&
++		    (tag != V_SYSTEM || i == esp)) {
+ 			if ((path = strdup(data->target.path)) == NULL) {
+ 				perror(gettext("Memory allocation failure"));
+ 				return (false);

@@ -3,8 +3,8 @@ OpenIndiana on the MacBook Pro 16,1 from Ubuntu: phase 2
 
 Made on the OI build host by mk-mbp16-be.sh (phase 1).  Everything below runs
 on the 16,1's Ubuntu 26.04 as root (sudo).  Nothing here touches macOS (p2),
-Ubuntu (p4) or the Apple/Ubuntu files of the ESP (p1) beyond adding
-EFI/OI/loader.efi.
+Ubuntu (p4) or the ESP (p1): illumos' loader lives only on its own ESP (p3,
+"OpenIndiana"), and Ubuntu's GRUB chainloads it from there.
 
 Files (OUTDIR on the build host):
   openindiana-mbp16.zstream(.sha256)  zfs send -R of the whole pool: ROOT,
@@ -13,7 +13,6 @@ Files (OUTDIR on the build host):
   esp-openindiana/                   EFI/BOOT/BOOTX64.EFI (illumos loader)
                                      and .VolumeIcon.icns, for the new
                                      "OpenIndiana" FAT partition
-  esp-efi-oi/loader.efi              the same loader, for /boot/efi/EFI/OI
   40_custom.openindiana              the GRUB entry
   packages-v.txt, datasets.txt       manifest: packages, dataset sizes
 
@@ -117,15 +116,31 @@ After:
    import the pool at its own boot.  To look at it again from Ubuntu:
    zpool import -N -R /mnt/oi rpool ... zpool export rpool.
 
-4. The loader: the "OpenIndiana" partition (boot picker) and EFI/OI (GRUB)
----------------------------------------------------------------------------
+4. The loader: the "OpenIndiana" partition (boot picker and GRUB)
+-----------------------------------------------------------------
     mkfs.fat -F 32 -S 4096 -s 1 -n OpenIndiana /dev/nvme0n1p3
     mkdir -p /mnt/oi-esp && mount /dev/nvme0n1p3 /mnt/oi-esp
     cp -r esp-openindiana/EFI esp-openindiana/.VolumeIcon.icns /mnt/oi-esp/
     ls -la /mnt/oi-esp /mnt/oi-esp/EFI/BOOT; umount /mnt/oi-esp
 
-    mkdir -p /boot/efi/EFI/OI
-    cp esp-efi-oi/loader.efi /boot/efi/EFI/OI/loader.efi
+   Rule: on this disk illumos writes only p3.  beadm create/activate and
+   bootadm install-bootloader run installboot -b /boot on the pool's disk,
+   which updates the loader on the disk's ESP; stock installboot takes the
+   FIRST EFI System partition, i.e. p1, and replaced Ubuntu's fallback
+   EFI/Boot/BOOTX64.EFI (shim) with the illumos loader and added
+   bootia32.efi (2026-12-02), so the Ubuntu volume in the picker started
+   OI.  osnet-apple patch 0016 (SUNWcs, 23395.5 / 23512.2 and later):
+   with several ESPs installboot uses the one nearest the pool (the last
+   ESP that starts before the pool's slice, else the first after it), here
+   p3, which lies right before the pool.  No illumos setting selects an ESP
+   (bootadm, installboot, libbe and the pool have none), hence the patch.
+   So p3 must stay the ESP nearest the pool: no other EF00 partition
+   between p3 and p5.  Check without writing:
+       pfexec installboot -n -d -F -b /boot /dev/rdsk/<disk>s4
+       (choose_esp(): 2 ESPs ..., using slice 2; "dry run: ... on ESP ...s2")
+   Never run a stock installboot (older SUNWcs, an OI live medium) against
+   this disk: it writes p1 again.  Repair: copy EFI/ubuntu/shimx64.efi to
+   EFI/Boot/BOOTX64.EFI on p1 and delete EFI/Boot/bootia32.efi there.
 
    The loader finds the pool by itself: it looks for a ZFS pool on the disk
    it was started from and boots its bootfs (rpool/ROOT/openindiana-mbp16).
@@ -137,7 +152,7 @@ After:
 
 5. GRUB entry (Ubuntu's menu)
 -----------------------------
-    ESP=$(blkid -s UUID -o value /dev/nvme0n1p1)
+    ESP=$(blkid -s UUID -o value /dev/nvme0n1p3)    # OI's ESP, not p1
     sed "s/@ESP_UUID@/$ESP/" 40_custom.openindiana >> /etc/grub.d/40_custom
     update-grub
     grep -A8 OpenIndiana /boot/grub/grub.cfg
@@ -148,8 +163,14 @@ After:
            insmod fat
            insmod chain
            search --no-floppy --fs-uuid --set=root @ESP_UUID@
-           chainloader /EFI/OI/loader.efi
+           chainloader /EFI/BOOT/BOOTX64.EFI
        }
+
+   GRUB starts the loader that installboot keeps current on p3, so there is
+   no second copy to keep in sync.  (The 16,1 set up on 2026-12-02 still
+   has the older entry with p1's EFI/OI/loader.efi: from Ubuntu, change the
+   entry in /etc/grub.d/40_custom as above, update-grub, then
+   rm -r /boot/efi/EFI/OI.)
 
 6. The boot picker (Option at power-on)
 ---------------------------------------

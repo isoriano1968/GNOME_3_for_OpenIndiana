@@ -18,3 +18,4 @@ hand.
 | amix-installer too old, publishers without origin | current amix-installer, publishers with reachable origins | OPEN: a check, `pkg publisher` and `pkg list -v` before handing over |
 | internal keyboard and trackpad dead on T2 Macs | driver/usb/applebce + driver/input/appletp | ports/applebce, ports/appletp |
 | FaceTime camera LED on at boot (T2 Macs) | usbvc patch 0012 (no VS commit at attach) | `driver/graphics/usbvc@0.5.11-2026.0.0.23395.8` |
+| Ubuntu's (or macOS's) volume in the boot picker starts OI; p1's EFI/Boot/BOOTX64.EFI replaced by the illumos loader, bootia32.efi added (every beadm create/activate) | installboot writes only the ESP nearest the pool (OI's own "OpenIndiana" ESP), and -n writes nothing; GRUB chainloads OI's ESP, no loader copy on p1 | osnet-apple patch 0016 (`SUNWcs@0.5.11-2026.0.0.23395.5` / `23512.2`), notes/macbookpro16-1/README.phase2 step 4/5, mk-mbp16-be.sh |

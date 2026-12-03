@@ -31,6 +31,10 @@
 #                                                 Mac Pro 2013 second GPU)
 #   system/boot/loader                 0006       loadfont of a known size
 #   SUNWcs                             0007       installboot: ESP on 4Kn disks
+#                                      0016       installboot: with several
+#                                                 ESPs (Mac multi-boot) only
+#                                                 the one nearest the pool;
+#                                                 -n writes nothing
 #   system/extended-system-utilities   0008       mkfs pcfs: FAT16 on 4Kn ESPs
 #   driver/network/bge                 0009-0011  BCM57766/57765 hardening
 #   driver/storage/nvme                0015       Apple ANS2 (T2, 106b:2005)
@@ -91,8 +95,9 @@ GATE_SHORT=		478432bc6f
 OSNET_VERSION=		0.5.11-2026.0.0.23512
 OSNET_BRANCH=		2026.0.0.23512
 # .1: first build on 23512 (patches 0001-0015); userland.info.git-rev set
-# (until 23464.4 and 23395.4 it was the unexpanded "$(OI_USERLAND_REV)")
-APPLE_REV=		1
+# (until 23464.4 and 23395.4 it was the unexpanded "$(OI_USERLAND_REV)");
+# .2: patch 0016 (installboot: ESP nearest the pool, dry run)
+APPLE_REV=		2
 COMPONENT_ARCHIVE_HASH=	\
 	sha256:882534774f359f847769a4ed1eb5a49ddbf2c0ea0a09aa622dd0281dacdb774e
 OI_USERLAND_REV=	f0453fcac9c78997b37c7213123490ac423f58d4
@@ -130,8 +135,9 @@ OSNET_BRANCH=		2026.0.0.23395
 # .1 r1, .2 patch 0012, .3 patch 0013 (loader and SUNWcs only on the r1
 # media); .4: patches 0014 and 0015 (ANS2 NVMe, with the alias
 # pciex106b,2005), driver/storage/nvme, dependencies resolved against an
-# image of 23395 + userland 35449
-APPLE_REV=		4
+# image of 23395 + userland 35449; .5: patch 0016 (installboot: ESP
+# nearest the pool, dry run)
+APPLE_REV=		5
 COMPONENT_ARCHIVE_HASH=	\
 	sha256:ad278ac9dcb58e92e0a441a5a302c25692ca4c1ee435d7464b79858c04e40acf
 OI_USERLAND_REV=	221d36b0d4eb91c42667184ce7f76b06806f84dd

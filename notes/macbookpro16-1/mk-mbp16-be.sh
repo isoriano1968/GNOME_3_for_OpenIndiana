@@ -181,10 +181,15 @@ bootadm update-archive -R $ALT -F cpio
 ls -l $ALT/platform/i86pc/amd64/boot_archive
 
 log "loader and ESP files"
-mkdir -p $OUT/esp-openindiana/EFI/BOOT $OUT/esp-efi-oi
+# The loader goes only on OI's own ESP (p3, "OpenIndiana"); GRUB chainloads
+# it there.  installboot (beadm create/activate) updates it on that ESP
+# only with osnet-apple's SUNWcs (patch 0016, ESP nearest the pool): the
+# image must have SUNWcs 23395.5 / 23512.2 or later, else every beadm
+# activate overwrites Ubuntu's EFI/Boot/BOOTX64.EFI on p1.
+pkg -R $ALT list -v SUNWcs
+mkdir -p $OUT/esp-openindiana/EFI/BOOT
 cp $ALT/boot/loader64.efi $OUT/esp-openindiana/EFI/BOOT/BOOTX64.EFI
 cp $C/esp/.VolumeIcon.icns $OUT/esp-openindiana/.VolumeIcon.icns
-cp $ALT/boot/loader64.efi $OUT/esp-efi-oi/loader.efi
 cp $C/40_custom.openindiana $CONF/README.phase2 $OUT/
 
 log "snapshot and stream"
