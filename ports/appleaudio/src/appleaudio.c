@@ -173,6 +173,14 @@ typedef struct aa_dev {
 	uint32_t	ad_lat_in, ad_lat_out;
 	aa_stream_t	ad_in, ad_out;
 	int		ad_bufid;
+	boolean_t	ad_has_in;	/* an input stream (any format) */
+
+	/* the host ring of its input stream (every device with one) */
+	ddi_dma_handle_t ad_indmah;
+	ddi_acc_handle_t ad_inacch;
+	caddr_t		ad_inbuf;
+	uint64_t	ad_inpa;
+	size_t		ad_inlen;
 
 	/* position from the T2's timestamps (aa_lock) */
 	boolean_t	ad_running;
@@ -233,11 +241,6 @@ typedef struct aa {
 	boolean_t		aa_dead;
 	boolean_t		aa_jack;
 
-	ddi_dma_handle_t	aa_indmah;	/* input stream ring */
-	ddi_acc_handle_t	aa_inacch;
-	caddr_t			aa_inbuf;
-	uint64_t		aa_inpa;
-	size_t			aa_inlen;
 
 	uint_t			aa_ndev;
 	aa_dev_t		aa_dev[AA_MAXDEV];
@@ -249,6 +252,12 @@ typedef struct aa {
 } aa_t;
 
 int appleaudio_debug = 0;
+/*
+ * Every message to and from the T2 (but only each 64th timestamp and its
+ * answer) to the system log with its time, for the watcher: 1 on.
+ */
+int appleaudio_trace = 1;
+static uint_t aa_ts_count;
 int appleaudio_softvol = 0;	/* 1: a framework soft volume control */
 static void *aa_statep;
 
@@ -256,9 +265,14 @@ static ddi_device_acc_attr_t aa_reg_attr = {
 	DDI_DEVICE_ATTR_V1, DDI_STRUCTURE_LE_ACC, DDI_STRICTORDER_ACC,
 	DDI_DEFAULT_ACC
 };
-/* the sample buffers in BAR 0: stores may be merged */
+/*
+ * BAR 0 (the buffer struct and the output rings in the T2's memory):
+ * uncached and in order, as the reference maps it (pci_iomap; the PCM
+ * ring as noncached I/O memory).  Write combining reorders and merges
+ * the stores to the T2's memory.
+ */
 static ddi_device_acc_attr_t aa_bs_attr = {
-	DDI_DEVICE_ATTR_V1, DDI_STRUCTURE_LE_ACC, DDI_MERGING_OK_ACC,
+	DDI_DEVICE_ATTR_V1, DDI_STRUCTURE_LE_ACC, DDI_STRICTORDER_ACC,
 	DDI_DEFAULT_ACC
 };
 static ddi_device_acc_attr_t aa_mem_attr = {
@@ -399,6 +413,12 @@ aa_send(aa_t *aa, uint8_t *m, size_t len, const uint8_t *rtag,
 	e->bs_addr = aa->aa_dout.bd_pa + slot * AA_MSG_SIZE;
 	e->bs_len = len;
 	bce_sq_ring(aa->aa_sqout);
+	if (appleaudio_trace && (get32(m + AA_HDR) != AA_M_UPDATE_TS_RESP ||
+	    (aa_ts_count & 63) == 1)) {
+		dev_err(aa->aa_dip, CE_CONT, "?tx %.4s type %u msg %u dev %llx "
+		    "len %lu\n", (char *)m, m[4], get32(m + AA_HDR),
+		    (u_longlong_t)get64(m + 5), (ulong_t)len);
+	}
 
 	if (rtag == NULL && reply != NULL) {
 		until = ddi_get_lbolt() + drv_usectohz(AA_REPLY_US);
@@ -541,6 +561,15 @@ aa_rx_msg(aa_t *aa, uint8_t *m, size_t len)
 		return;
 	type = m[4];
 	msg = get32(m + AA_HDR);
+	if (msg == AA_M_UPDATE_TS)
+		aa_ts_count++;
+	if (appleaudio_trace && (msg != AA_M_UPDATE_TS ||
+	    (aa_ts_count & 63) == 1)) {
+		dev_err(aa->aa_dip, CE_CONT, "?rx %.4s type %u msg %u status %u "
+		    "dev %llx len %lu%s\n", (char *)m, type, msg,
+		    get32(m + AA_HDR + 4), (u_longlong_t)get64(m + 5),
+		    (ulong_t)len, msg == AA_M_UPDATE_TS ? " (each 64th)" : "");
+	}
 	switch (type) {
 	case AA_T_RESPONSE:
 		if (m[0] != 'S' || m[1] < '0' || m[1] > '9' || m[2] < '0' ||
@@ -940,7 +969,7 @@ aa_eng_sync(void *arg, uint_t nframes)
 		return;
 	ss = f->af_bpf / f->af_ch;
 	if (!p->ap_play) {
-		(void) ddi_dma_sync(aa->aa_indmah, 0, 0,
+		(void) ddi_dma_sync(d->ad_indmah, 0, 0,
 		    DDI_DMA_SYNC_FORKERNEL);
 	}
 	for (i = 0; i < nframes; i++) {
@@ -954,7 +983,7 @@ aa_eng_sync(void *arg, uint_t nframes)
 				aa_put_sample(aa, s->as_off + doff + c * ss, f,
 				    h[c & 1]);
 		} else {
-			const uint8_t *src = (uint8_t *)aa->aa_inbuf + doff;
+			const uint8_t *src = (uint8_t *)d->ad_inbuf + doff;
 
 			h[0] = aa_get_sample(src, f);
 			h[1] = f->af_ch > 1 ? aa_get_sample(src + ss, f) :
@@ -1079,6 +1108,7 @@ aa_init_dev(aa_t *aa, aa_dev_t *d)
 	    &d->ad_lat_out);
 	if (aa_get_list(aa, d->ad_id, AA_M_GET_IN_STREAMS, ids, 4, &n) == 0 &&
 	    n > 0) {
+		d->ad_has_in = B_TRUE;
 		d->ad_in.as_id = ids[0];
 		aa_read_fmt(aa, d, &d->ad_in);
 		d->ad_in.as_latency += d->ad_lat_in;
@@ -1124,7 +1154,9 @@ bs_put64(aa_t *aa, size_t off, uint64_t v)
 	ddi_put32(aa->aa_bsh, (uint32_t *)(p + 4), (uint32_t)(v >> 32));
 }
 
-/* The buffer struct: output rings in BAR 0, our input ring */
+static int aa_dma_in_alloc(aa_t *, aa_dev_t *, size_t);
+
+/* The buffer struct: output rings in BAR 0, our input rings */
 static int
 aa_init_bs(aa_t *aa)
 {
@@ -1202,22 +1234,33 @@ aa_init_bs(aa_t *aa)
 		bs_put8(aa, AA_BS_NDEV, ++ndev);
 	}
 
-	/* the microphones: our DMA ring, then SET_INPUT_STREAM_ADDRESS */
-	if (aa->aa_mic != NULL && aa->aa_mic->ad_in.as_valid &&
-	    aa->aa_mic->ad_bufid >= 0) {
-		aa_dev_t *d = aa->aa_mic;
-		size_t dv = AA_BS_DEV0 + d->ad_bufid * AA_BS_DEVSZ +
-		    AA_BSD_IN0;
+	/*
+	 * Every device with an input stream gets a host ring and SET_INPUT_
+	 * STREAM_ADDRESS_RANGES, as the reference does (not only the
+	 * microphones: the speaker amplifiers' sense streams and the
+	 * loopback too; the T2 may count on them while it plays).
+	 */
+	for (j = 0; j < aa->aa_ndev; j++) {
+		aa_dev_t *d = &aa->aa_dev[j];
+		size_t dv;
 		uint8_t m[AA_BASE], r[64];
 		size_t rlen = sizeof (r);
 
-		d->ad_in.as_size = aa->aa_inlen;
-		d->ad_in.as_frames = aa->aa_inlen / d->ad_in.as_fmt.af_bpf;
-		bs_put64(aa, dv + AA_BSS_BUF0, aa->aa_inpa);
-		bs_put64(aa, dv + AA_BSS_BUF0 + 8, aa->aa_inlen);
-		bs_put8(aa, dv + AA_BSS_NBUF, 1);
-		bs_put8(aa, AA_BS_DEV0 + d->ad_bufid * AA_BS_DEVSZ +
-		    AA_BSD_NIN, 1);
+		if (!d->ad_has_in || d->ad_bufid < 0 ||
+		    d->ad_in.as_fmt.af_bpp == 0 ||
+		    aa_dma_in_alloc(aa, d, AA_IN_FRAMES *
+		    d->ad_in.as_fmt.af_bpp) != 0)
+			continue;
+		dv = AA_BS_DEV0 + d->ad_bufid * AA_BS_DEVSZ;
+		if (d->ad_in.as_fmt.af_bpf != 0) {
+			d->ad_in.as_size = d->ad_inlen;
+			d->ad_in.as_frames = d->ad_inlen /
+			    d->ad_in.as_fmt.af_bpf;
+		}
+		bs_put64(aa, dv + AA_BSD_IN0 + AA_BSS_BUF0, d->ad_inpa);
+		bs_put64(aa, dv + AA_BSD_IN0 + AA_BSS_BUF0 + 8, d->ad_inlen);
+		bs_put8(aa, dv + AA_BSD_IN0 + AA_BSS_NBUF, 1);
+		bs_put8(aa, dv + AA_BSD_NIN, 1);
 		membar_producer();
 		(void) aa_msg_start(m, AA_T_COMMAND, d->ad_id,
 		    AA_M_SET_IN_RANGES);
@@ -1225,6 +1268,9 @@ aa_init_bs(aa_t *aa)
 			dev_err(aa->aa_dip, CE_WARN, "!%s: input ring refused",
 			    d->ad_uid);
 			d->ad_in.as_valid = B_FALSE;
+		} else {
+			dev_err(aa->aa_dip, CE_CONT, "?%s: input ring %lu "
+			    "bytes\n", d->ad_uid, (ulong_t)d->ad_inlen);
 		}
 	}
 	return (0);
@@ -1253,32 +1299,48 @@ aa_bar_rnumber(dev_info_t *dip, uint_t bar)
 }
 
 static int
-aa_dma_in_alloc(aa_t *aa, size_t len)
+aa_dma_in_alloc(aa_t *aa, aa_dev_t *d, size_t len)
 {
 	ddi_dma_cookie_t c;
 	uint_t nc;
 	size_t rlen;
 
 	if (ddi_dma_alloc_handle(aa->aa_dip, &aa_dma_attr, DDI_DMA_SLEEP, NULL,
-	    &aa->aa_indmah) != DDI_SUCCESS)
-		return (ENOMEM);
-	if (ddi_dma_mem_alloc(aa->aa_indmah, len, &aa_mem_attr,
-	    DDI_DMA_CONSISTENT, DDI_DMA_SLEEP, NULL, &aa->aa_inbuf, &rlen,
-	    &aa->aa_inacch) != DDI_SUCCESS) {
-		ddi_dma_free_handle(&aa->aa_indmah);
+	    &d->ad_indmah) != DDI_SUCCESS) {
+		d->ad_indmah = NULL;
 		return (ENOMEM);
 	}
-	bzero(aa->aa_inbuf, rlen);
-	if (ddi_dma_addr_bind_handle(aa->aa_indmah, NULL, aa->aa_inbuf, rlen,
+	if (ddi_dma_mem_alloc(d->ad_indmah, len, &aa_mem_attr,
+	    DDI_DMA_CONSISTENT, DDI_DMA_SLEEP, NULL, &d->ad_inbuf, &rlen,
+	    &d->ad_inacch) != DDI_SUCCESS) {
+		ddi_dma_free_handle(&d->ad_indmah);
+		d->ad_indmah = NULL;
+		return (ENOMEM);
+	}
+	bzero(d->ad_inbuf, rlen);
+	if (ddi_dma_addr_bind_handle(d->ad_indmah, NULL, d->ad_inbuf, rlen,
 	    DDI_DMA_READ | DDI_DMA_CONSISTENT, DDI_DMA_SLEEP, NULL, &c, &nc) !=
 	    DDI_DMA_MAPPED) {
-		ddi_dma_mem_free(&aa->aa_inacch);
-		ddi_dma_free_handle(&aa->aa_indmah);
+		ddi_dma_mem_free(&d->ad_inacch);
+		ddi_dma_free_handle(&d->ad_indmah);
+		d->ad_indmah = NULL;
 		return (ENOMEM);
 	}
-	aa->aa_inpa = c.dmac_laddress;
-	aa->aa_inlen = len;
+	d->ad_inpa = c.dmac_laddress;
+	d->ad_inlen = len;
 	return (0);
+}
+
+static void
+aa_dma_in_free(aa_dev_t *d)
+{
+	if (d->ad_indmah == NULL)
+		return;
+	(void) ddi_dma_unbind_handle(d->ad_indmah);
+	ddi_dma_mem_free(&d->ad_inacch);
+	ddi_dma_free_handle(&d->ad_indmah);
+	d->ad_indmah = NULL;
+	d->ad_inpa = 0;
 }
 
 static int
@@ -1404,12 +1466,10 @@ aa_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
 			aa->aa_mic = d;
 	}
 
-	if (aa->aa_mic != NULL &&
-	    aa_dma_in_alloc(aa, AA_IN_FRAMES * aa->aa_mic->ad_in.as_fmt.af_bpp)
-	    != 0)
-		aa->aa_mic = NULL;
 	if (aa_init_bs(aa) != 0)
 		goto fail;
+	if (aa->aa_mic != NULL && aa->aa_mic->ad_indmah == NULL)
+		aa->aa_mic = NULL;	/* no input ring */
 
 	o = aa_msg_start(m, AA_T_COMMAND, 0, AA_M_SET_REMOTE);
 	put64(m + o, AA_REMOTE_ON);
@@ -1473,6 +1533,7 @@ aa_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
 		goto fail;
 	}
 	ddi_report_dev(dip);
+	dev_err(dip, CE_CONT, "?T2 audio attached\n");
 	return (DDI_SUCCESS);
 
 fail:
@@ -1506,6 +1567,34 @@ aa_teardown(aa_t *aa)
 		uint8_t m[AA_BASE + 8], r[64];
 		size_t o, rlen = sizeof (r);
 
+		/* nothing runs, and the T2 forgets our input ring */
+		for (i = 0; i < aa->aa_ndev; i++) {
+			if (aa->aa_dev[i].ad_running) {
+				aa->aa_dev[i].ad_running = B_FALSE;
+				(void) aa_cmd_simple(aa, aa->aa_dev[i].ad_id,
+				    AA_M_STOP_IO);
+			}
+		}
+		for (i = 0; i < aa->aa_ndev; i++) {
+			aa_dev_t *d = &aa->aa_dev[i];
+			size_t dv;
+
+			if (d->ad_indmah == NULL || d->ad_bufid < 0 ||
+			    aa->aa_bsh == NULL)
+				continue;
+			dv = AA_BS_DEV0 + d->ad_bufid * AA_BS_DEVSZ;
+			bs_put8(aa, dv + AA_BSD_NIN, 0);
+			bs_put8(aa, dv + AA_BSD_IN0 + AA_BSS_NBUF, 0);
+			bs_put64(aa, dv + AA_BSD_IN0 + AA_BSS_BUF0, 0);
+			bs_put64(aa, dv + AA_BSD_IN0 + AA_BSS_BUF0 + 8, 0);
+			membar_producer();
+			(void) aa_msg_start(m, AA_T_COMMAND, d->ad_id,
+			    AA_M_SET_IN_RANGES);
+			rlen = sizeof (r);
+			(void) aa_cmd(aa, m, AA_BASE, r, &rlen);
+		}
+		rlen = sizeof (r);
+
 		o = aa_msg_start(m, AA_T_COMMAND, 0, AA_M_SET_REMOTE);
 		put64(m + o, AA_REMOTE_OFF);
 		(void) aa_cmd(aa, m, o + 8, r, &rlen);
@@ -1526,11 +1615,8 @@ aa_teardown(aa_t *aa)
 		ddi_taskq_destroy(aa->aa_rxtq);
 	if (aa->aa_worktq != NULL)
 		ddi_taskq_destroy(aa->aa_worktq);
-	if (aa->aa_indmah != NULL) {
-		(void) ddi_dma_unbind_handle(aa->aa_indmah);
-		ddi_dma_mem_free(&aa->aa_inacch);
-		ddi_dma_free_handle(&aa->aa_indmah);
-	}
+	for (i = 0; i < aa->aa_ndev; i++)
+		aa_dma_in_free(&aa->aa_dev[i]);
 	if (aa->aa_regh != NULL)
 		ddi_regs_map_free(&aa->aa_regh);
 	if (aa->aa_bsh != NULL)
@@ -1553,6 +1639,7 @@ aa_detach(dev_info_t *dip, ddi_detach_cmd_t cmd)
 		return (DDI_FAILURE);
 	if (audio_dev_unregister(aa->aa_adev) != DDI_SUCCESS)
 		return (DDI_FAILURE);
+	dev_err(dip, CE_NOTE, "!T2 audio detaching");
 	aa_teardown(aa);
 	return (DDI_SUCCESS);
 }

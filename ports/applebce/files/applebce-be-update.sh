@@ -69,9 +69,11 @@ beadm list -H | awk -F';' '{print $1}' | grep -qx "$cur" || {
 	echo "no BE $cur"; exit 1; }
 # the new BE's name: the base without our earlier suffixes, then -tb-<appletb>
 # when the kit has appletb, else -bce-<applebce>; never an existing name
-stem=$(echo "$cur" | sed -E 's/(-(bce|tb|kbm)-[0-9a-f]{8})+(-[0-9]+)?$//')
+stem=$(echo "$cur" | sed -E 's/(-(bce|tb|kbm|aud)-[0-9a-f]{8})+(-[0-9]+)?$//')
 if [ -f "$dir/applebce-test/appletb.sha256" ]; then
 	be=$stem-tb-$(cut -c1-8 "$dir/applebce-test/appletb.sha256")
+elif [ -f "$dir/applebce-test/appleaudio.sha256" ]; then
+	be=$stem-aud-$(cut -c1-8 "$dir/applebce-test/appleaudio.sha256")
 elif [ -f "$dir/applebce-test/usbkbm.sha256" ]; then
 	be=$stem-kbm-$(cut -c1-8 "$dir/applebce-test/usbkbm.sha256")
 else
@@ -166,6 +168,12 @@ if [ -f "$tp/appleaudio" ]; then
 	fi
 	grep -q '^appleaudio ' "$mnt/etc/name_to_major" ||
 	    add_drv -b "$mnt" -n -i '"pciex106b,1803"' appleaudio
+	# a test BE runs appleaudio even if the base excluded it
+	for f in $(grep -l 'exclude:[ 	]*drv/appleaudio' \
+	    "$mnt"/etc/system.d/* 2>/dev/null); do
+		echo "test BE: removing $f"
+		rm -f "$f"
+	done
 	[ -n "$debug" ] && echo "set appleaudio:appleaudio_debug = 1" > \
 	    "$mnt/etc/system.d/appleaudio-debug"
 fi

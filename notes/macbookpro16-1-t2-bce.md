@@ -494,3 +494,37 @@ the internal keyboard.
   36cdf4d7 for 23395; replaces /kernel/strmod/amd64/usbkbm of
   driver/usb, so a package needs the same overlay method as usbvc).
   The BE script installs it (name suffix -kbm-<hash>).
+- 2026-12-03 afternoon, T2 crashes = appleaudio loaded (13:21: no appletb,
+  only appleaudio; 4K video without appleaudio: no failure). Review of
+  appleaudio against aaudio (protocol description) and fixes
+  (appleaudio d6ed0cc3):
+  1. Input rings: aaudio gives EVERY device with an input stream a host
+     ring and SET_INPUT_STREAM_ADDRESS_RANGES (Speaker, the codec, the
+     loopback, not only the mic); we gave only the Digital Mic one. A
+     speaker amp's sense input (or the loopback) without a ring while
+     the speakers play is the strongest candidate for a bridgeOS fault
+     when audio runs. Now every device with an input stream (any format)
+     gets bytes/packet x 16640, as the reference.
+  2. Auto-detach: an idle driver (PulseAudio closes the device after 5 s
+     idle) can be detached by the module reaper under memory pressure
+     (video): appleaudio's detach unregistered its BCE queues and left
+     the T2 a pointer to freed host memory (the mic ring); the next open
+     attached again. ddi-no-autodetach=1 in appleaudio.conf and
+     applebce.conf (appletp.conf too); detach now stops running devices
+     and withdraws every input ring (bs entries 0 +
+     SET_INPUT_STREAM_ADDRESS_RANGES) before freeing; attach/detach are
+     logged.
+  3. BAR 0 mapped strictly ordered/uncached (the reference: pci_iomap,
+     PCM ring as noncached iomem) instead of write-combining.
+  4. Trace: every message to/from the T2 with its time in msgbuf
+     ("tx/rx tag type msg dev", each 64th timestamp), for the watcher.
+  5. No soft volume (PulseAudio's own, as Linux).
+  Checked and equal to aaudio: buffer struct layout (offsets verified),
+  output ring writes stay within the ring (frame = bytes/frame, all
+  channels), timestamp answers (type 2, msg 34, the T2's tag, device 0)
+  for every timestamp also when stopped, START/STOP per device,
+  remote access on/off, ALIVE/BOOT, jack listener, queue sizes (20 x 4
+  KB, CQ 0x80), BCE command serialisation with the VHCI.
+  Kit ~/t2-aud: applebce 11faf069 + applebce.conf (no-autodetach),
+  appleaudio d6ed0cc3 + .conf + PulseAudio snippet; the script lifts the
+  base's appleaudio exclusion in the test BE (name -aud-<hash>).
