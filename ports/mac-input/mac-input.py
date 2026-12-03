@@ -41,6 +41,8 @@ APP_ID = "org.openindiana.MacInput"
 PFEXEC = "/usr/bin/pfexec"
 ATOPCASECTL = "/usr/sbin/atopcasectl"
 ATOPCASE_CTL = "/dev/atopcase/ctl"
+APPLETPCTL = "/usr/sbin/appletpctl"
+APPLETP_CTL = "/dev/appletp/ctl"
 GMUXCTL = "/usr/sbin/gmuxctl"
 APPLETBCTL = "/usr/sbin/appletbctl"
 APPLETB_CTL = "/dev/appletb/ctl"
@@ -104,6 +106,9 @@ SWITCHES = [
     ("natural", "Natural scrolling",
      "The content follows the fingers, as on macOS"),
     ("horizontal", "Horizontal scrolling", "Two fingers moving sideways"),
+    ("dwt", "Disable while typing",
+     "No pointer motion, scrolling or taps for a moment after a key press; "
+     "clicking the pad still works"),
 ]
 
 
@@ -119,8 +124,8 @@ def run(argv, root=False):
     return p.returncode == 0, p.stdout.decode("utf-8", "replace").strip()
 
 
-def read_atopcase():
-    ok, out = run([ATOPCASECTL])
+def read_atopcase(tool=ATOPCASECTL):
+    ok, out = run([tool])
     if not ok:
         return None
     vals = {}
@@ -228,8 +233,15 @@ class Window(Gtk.ApplicationWindow):
         super().__init__(application=app, title="Keyboard & Trackpad")
         self.set_default_size(560, 720)
         self.loading = True
+        # the trackpad: atopcase (2015-2017) or appletp (T2 Macs), with
+        # the same setting keys
+        self.tpctl = ATOPCASECTL
         self.atopcase = read_atopcase() if os.path.exists(ATOPCASE_CTL) \
             else None
+        self.trackpad = self.atopcase
+        if self.trackpad is None and os.path.exists(APPLETP_CTL):
+            self.tpctl = APPLETPCTL
+            self.trackpad = read_atopcase(APPLETPCTL)
 
         scroll = Gtk.ScrolledWindow(vexpand=True)
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -253,15 +265,18 @@ class Window(Gtk.ApplicationWindow):
     def _trackpad(self, outer):
         box, lst = section("Trackpad")
         outer.append(box)
-        a = self.atopcase
+        a = self.trackpad
         if a is None:
             lst.append(row("No MacBook trackpad",
-                           "atopcase(4D) is not running on this machine", Gtk.Box()))
+                           "neither atopcase(4D) nor appletp(4D) runs on "
+                           "this machine", Gtk.Box()))
             return
         for key, label, help_ in SWITCHES:
+            if key not in a:
+                continue
             sw = Gtk.Switch(active=bool(a.get(key, 0)))
             sw.connect("notify::active",
-                       lambda w, _p, k=key: self.set_atopcase(
+                       lambda w, _p, k=key: self.set_trackpad(
                            {k: int(w.get_active())}))
             lst.append(row(label, help_, sw))
         for key, label in (("speed", "Pointer speed"),
@@ -271,16 +286,23 @@ class Window(Gtk.ApplicationWindow):
             sc.set_size_request(220, -1)
             sc.set_value(a.get(key, 5))
             sc.set_draw_value(False)
-            deb = Debounce(lambda v, k=key: self.set_atopcase({k: int(v)}))
+            deb = Debounce(lambda v, k=key: self.set_trackpad({k: int(v)}))
             sc.connect("value-changed", lambda w, d=deb: d(round(w.get_value())))
             lst.append(row(label, None, sc))
         palm = Gtk.SpinButton.new_with_range(0, 30000, 50)
         palm.set_value(a.get("palm", 0))
-        deb = Debounce(lambda v: self.set_atopcase({"palm": int(v)}), 600)
+        deb = Debounce(lambda v: self.set_trackpad({"palm": int(v)}), 600)
         palm.connect("value-changed", lambda w: deb(w.get_value_as_int()))
         lst.append(row("Ignore wide touches (palm)",
                        "Contacts wider than this are ignored; 0 = off. "
                        "The width is in the driver's debug log", palm))
+
+    def set_trackpad(self, kv):
+        if self.loading:
+            return
+        args = ["%s=%d" % (k, v) for k, v in kv.items()]
+        ok, out = run([self.tpctl, "set"] + args, root=True)
+        self.say("Saved" if ok else "Not saved: " + out)
 
     def set_atopcase(self, kv):
         if self.loading:

@@ -109,6 +109,15 @@ uint32_t applebce_autosuspend_ids[8] = {
 	0x05ac8262,		/* ambient light sensor */
 };
 
+/*
+ * The time of the last key press on a keyboard behind the T2 (modifier
+ * keys alone do not count), for appletp's "disable while typing": the
+ * internal keyboard and the trackpad are interfaces of one device, and
+ * whichever driver owns the keyboard (hid + usbkbm, or appletb), its
+ * reports pass here.  gethrtime(), 0 = none yet.
+ */
+volatile hrtime_t applebce_last_keypress;
+
 typedef struct vhu_ep vhu_ep_t;
 typedef struct vhu_dev vhu_dev_t;
 
@@ -176,6 +185,7 @@ struct vhu_ep {
 	boolean_t		ve_reset;	/* reset before the next one */
 	boolean_t		ve_halting;	/* abort or reset under way */
 	uint_t			ve_nin;		/* IN completions (debug) */
+	boolean_t		ve_kbd;		/* a boot keyboard's IN ep */
 	usb_cr_t		ve_abort_cr;
 	timeout_id_t		ve_tid;
 	vhu_req_t		*ve_qhead, *ve_qtail;
@@ -607,6 +617,57 @@ vhu_ep_sqcb(bce_sq_t *sq, void *arg)
 static void vhu_ep_free(vhu_t *, vhu_ep_t *);
 static void vhu_idle_scan(vhu_t *);
 
+/*
+ * Is endpoint `ea' in a HID boot keyboard interface (class 3, protocol
+ * 1) of the device's active configuration?  From the raw descriptors.
+ */
+static boolean_t
+vhu_is_kbd_ep(usba_device_t *ud, uint8_t ea)
+{
+	const uchar_t *d;
+	uint_t len, off = 0, ndx;
+	boolean_t kbd = B_FALSE;
+
+	if (ud == NULL || ud->usb_cfg_array == NULL)
+		return (B_FALSE);
+	ndx = ud->usb_active_cfg_ndx;
+	if (ndx >= ud->usb_cfg_array_length || ud->usb_cfg_array_len == NULL ||
+	    ndx >= ud->usb_cfg_array_len_length)
+		return (B_FALSE);
+	d = ud->usb_cfg_array[ndx];
+	len = ud->usb_cfg_array_len[ndx];
+	while (d != NULL && off + 2 <= len && d[off] >= 2) {
+		if (d[off + 1] == USB_DESCR_TYPE_IF && off + 8 <= len)
+			kbd = d[off + 5] == 3 && d[off + 7] == 1;
+		else if (d[off + 1] == USB_DESCR_TYPE_EP && off + 3 <= len &&
+		    d[off + 2] == ea)
+			return (kbd);
+		off += d[off];
+	}
+	return (B_FALSE);
+}
+
+/* a keyboard report: a key other than the modifiers is down */
+static void
+vhu_kbd_report(const uint8_t *r, size_t len)
+{
+	uint_t first, i;
+
+	/* boot report: mods, reserved, 6 keys; with a report id one more */
+	if (len == 8)
+		first = 2;
+	else if (len >= 9)
+		first = 3;
+	else
+		return;
+	for (i = first; i < first + 6 && i < len; i++) {
+		if (r[i] > 1 && (r[i] < 0xe0 || r[i] > 0xe7)) {
+			applebce_last_keypress = gethrtime();
+			return;
+		}
+	}
+}
+
 static vhu_ep_t *
 vhu_ep_create(vhu_dev_t *vd, const usb_ep_descr_t *ed)
 {
@@ -627,6 +688,9 @@ vhu_ep_create(vhu_dev_t *vd, const usb_ep_descr_t *ed)
 	    ed->bEndpointAddress;
 	ep->ve_type = type;
 	ep->ve_maxp = mps & 0x7ff;
+	ep->ve_kbd = type == USB_EP_ATTR_INTR &&
+	    (ed->bEndpointAddress & USB_EP_DIR_IN) &&
+	    vhu_is_kbd_ep(vd->vd_ud, ed->bEndpointAddress);
 	mutex_init(&ep->ve_lock, NULL, MUTEX_DRIVER, NULL);
 	ep->ve_h_in.h_ep = ep->ve_h_out.h_ep = ep->ve_h_tmo.h_ep = ep;
 	ep->ve_h_abt.h_ep = ep->ve_h_rst.h_ep = ep;
@@ -904,6 +968,8 @@ vhu_finish(vhu_ep_t *ep, usb_cr_t cr, size_t got)
 				(void) ddi_dma_sync(ep->ve_buf.bd_dmah, 0, got,
 				    DDI_DMA_SYNC_FORKERNEL);
 				bcopy(ep->ve_buf.bd_va, mp->b_wptr, got);
+				if (ep->ve_kbd)
+					vhu_kbd_report(mp->b_wptr, got);
 				mp->b_wptr += got;
 				mutex_enter(&ph->p_mutex);
 				ph->p_req_count++;

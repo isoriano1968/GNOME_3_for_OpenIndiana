@@ -33,10 +33,16 @@ file appletp path=kernel/drv/amd64/appletp group=sys mode=0755 owner=root \
 
 # interface 2 (the boot mouse) of the internal keyboard/trackpad device;
 # more specific than hid's class alias, so appletp binds instead of hid
-driver name=appletp perms="* 0666 root sys" \
+driver name=appletp perms="mouse 0666 root sys" perms="ctl 0644 root sys" \
     alias=usbif5ac,340.config1.2 \
     variant.opensolaris.zone=global
 
+file appletpctl path=usr/sbin/appletpctl group=bin mode=0555 owner=root \
+    variant.opensolaris.zone=global
+dir path=etc/appletp group=sys mode=0755 owner=root \
+    variant.opensolaris.zone=global
+file appletp.exec_attr path=etc/security/exec_attr.d/appletp group=sys \
+    mode=0444 owner=root variant.opensolaris.zone=global
 file appletp_link.so path=usr/lib/devfsadm/linkmod/appletp_link.so \
     group=sys mode=0755 owner=root variant.opensolaris.zone=global
 dir path=usr/share/appletp group=sys mode=0755 owner=root \

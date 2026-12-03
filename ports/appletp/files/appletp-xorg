@@ -45,4 +45,8 @@ if [ -c $MOUSE ]; then
 else
 	/usr/bin/rm -f $XCONF
 fi
+# the saved trackpad settings (appletpctl(8), the Mac Input app)
+if [ -c /dev/appletp/ctl ] && [ -f /etc/appletp/settings ]; then
+	/usr/sbin/appletpctl apply || exit $SMF_EXIT_ERR_CONFIG
+fi
 exit $SMF_EXIT_OK

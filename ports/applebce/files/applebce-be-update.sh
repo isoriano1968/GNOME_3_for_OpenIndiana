@@ -109,6 +109,14 @@ if [ -f "$tp/appletp" ]; then
 	chmod 555 "$mnt/lib/svc/method/appletp-xorg"
 	mkdir -p "$mnt/lib/svc/manifest/system/input"
 	cp "$tp/appletp-xorg.xml" "$mnt/lib/svc/manifest/system/input/"
+	if [ -f "$tp/appletpctl" ]; then
+		cp "$tp/appletpctl" "$mnt/usr/sbin/appletpctl"
+		chmod 555 "$mnt/usr/sbin/appletpctl"
+		mkdir -p "$mnt/etc/appletp"
+		cp "$tp/appletp.exec_attr" "$mnt/etc/security/exec_attr.d/appletp"
+		grep -q '^appletp ' "$mnt/etc/name_to_major" &&
+		    update_drv -b "$mnt" -a -m 'ctl 0644 root sys' appletp
+	fi
 	grep -q '^appletp ' "$mnt/etc/name_to_major" ||
 	    add_drv -b "$mnt" -n -m '* 0666 root sys' \
 	    -i '"usbif5ac,340.config1.2"' appletp
@@ -184,9 +192,10 @@ if [ -f "$tp/appletb" ]; then
 	fi
 	# a test BE runs appletb even if the base excluded it
 	rm -f "$mnt/etc/system.d/appletb-off"
-	[ -f "$tp/mac-input" ] && cp "$tp/mac-input" "$mnt/usr/bin/mac-input" &&
-	    chmod 555 "$mnt/usr/bin/mac-input"
 fi
+# the Mac Input settings app, if there
+[ -f "$tp/mac-input" ] && cp "$tp/mac-input" "$mnt/usr/bin/mac-input" &&
+    chmod 555 "$mnt/usr/bin/mac-input"
 # camera test: usbvc excluded in this BE only
 rm -f "$mnt/etc/system.d/usbvc-off"
 [ -n "$nousbvc" ] && echo "exclude: drv/usbvc" > "$mnt/etc/system.d/usbvc-off"

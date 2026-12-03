@@ -64,6 +64,14 @@
 #define	USBDRV_MAJOR_VER	2
 #define	USBDRV_MINOR_VER	0
 #include <sys/usb/usba.h>
+#include "appletp_io.h"
+
+/* minors: the mouse and the settings node, per instance */
+#define	TP_MINOR_MOUSE(i)	((minor_t)(i) << 1)
+#define	TP_MINOR_CTL(i)		(((minor_t)(i) << 1) | 1)
+#define	TP_MINOR_INST(m)	((int)((m) >> 1))
+
+static int appletp_ctl_marker;
 
 #define	TP_MODE_RID		0x02	/* feature report: 02 01 multitouch */
 #define	TP_REPORT_ID		0x02	/* input report, both modes */
@@ -114,6 +122,7 @@ typedef struct appletp {
 	int32_t			tp_touch_dist;	/* furthest from the start */
 	int32_t			tp_touch_x0, tp_touch_y0;
 	boolean_t		tp_touch_clicked;
+	boolean_t		tp_touch_dwt;	/* began while typing */
 	boolean_t		tp_btn_down;	/* the pad is pressed */
 	ushort_t		tp_click_vuid;	/* MS_* of that press */
 	timeout_id_t		tp_tap_tid;	/* the tap's release, later */
@@ -145,6 +154,16 @@ int appletp_tp_jump = 1000;		/* more in one frame: a mismatch */
 int appletp_tp_tap_up_ms = 30;		/* a tap's release, this much later */
 int appletp_tp_per = 40;		/* raw units x speed per pixel */
 int appletp_debug = 0;
+/*
+ * Disable while typing (libinput's dwt): for this long after the last
+ * key press on the internal keyboard (applebce sees its reports, whoever
+ * drives it; modifier keys alone do not count, so Cmd+click works), and
+ * for a touch that began in that time until all fingers are up, the
+ * trackpad gives no pointer motion, scrolling or taps.  A click of the
+ * pad itself always counts.  0 = off.
+ */
+int appletp_tp_dwt_ms = 500;
+extern volatile hrtime_t applebce_last_keypress;
 
 #define	MT_LE16(p)	((int32_t)(int16_t)((p)[0] | ((p)[1] << 8)))
 
@@ -411,6 +430,10 @@ appletp_mt_report(appletp_t *sc, const uint8_t *rep, size_t len)
 
 	/* touch start / end: taps */
 	if (n > 0 && sc->tp_nprev == 0) {
+		hrtime_t lk = applebce_last_keypress;
+
+		sc->tp_touch_dwt = appletp_tp_dwt_ms > 0 && lk != 0 &&
+		    now - lk < MSEC2NSEC(appletp_tp_dwt_ms);
 		sc->tp_touch_start = now;
 		sc->tp_touch_maxf = n;
 		sc->tp_touch_dist = 0;
@@ -437,6 +460,7 @@ appletp_mt_report(appletp_t *sc, const uint8_t *rep, size_t len)
 			sc->tp_touch_dist = best;
 	}
 	if (n == 0 && sc->tp_nprev > 0 && appletp_tp_tap &&
+	    !sc->tp_touch_dwt &&
 	    !sc->tp_touch_clicked && !sc->tp_btn_down &&
 	    sc->tp_touch_dist < appletp_tp_tap_move &&
 	    now - sc->tp_touch_start < MSEC2NSEC(appletp_tp_tap_ms)) {
@@ -482,7 +506,12 @@ appletp_mt_report(appletp_t *sc, const uint8_t *rep, size_t len)
 
 	spd = MAX(1, MIN(10, appletp_tp_speed));
 	sspd = MAX(1, MIN(10, appletp_tp_scroll_speed));
-	if (n == 2 && !sc->tp_btn_down) {
+	/* typing: a touch that began meanwhile, or a key just now */
+	if (sc->tp_touch_dwt || (appletp_tp_dwt_ms > 0 &&
+	    applebce_last_keypress != 0 &&
+	    now - applebce_last_keypress < MSEC2NSEC(appletp_tp_dwt_ms))) {
+		/* no motion or scrolling; buttons above still count */
+	} else if (n == 2 && !sc->tp_btn_down) {
 		/* scrolling: the mean movement of the two fingers */
 		per = 1000 / sspd;
 		mx = (dx[0] + dx[1]) / 2;
@@ -630,7 +659,8 @@ appletp_disconnect_cb(dev_info_t *dip)
 static int
 appletp_open(queue_t *qp, dev_t *devp, int flag, int sflag, cred_t *credp)
 {
-	appletp_t *sc = ddi_get_soft_state(appletp_state, getminor(*devp));
+	appletp_t *sc = ddi_get_soft_state(appletp_state,
+	    TP_MINOR_INST(getminor(*devp)));
 	usb_pipe_policy_t pol;
 	int ret;
 
@@ -640,6 +670,12 @@ appletp_open(queue_t *qp, dev_t *devp, int flag, int sflag, cred_t *credp)
 		return (EINVAL);
 	if (qp->q_ptr != NULL)
 		return (0);
+	if (getminor(*devp) & 1) {
+		/* the settings node */
+		qp->q_ptr = WR(qp)->q_ptr = &appletp_ctl_marker;
+		qprocson(qp);
+		return (0);
+	}
 
 	mutex_enter(&sc->tp_lock);
 	if (sc->tp_open || sc->tp_closing) {
@@ -700,6 +736,12 @@ appletp_close(queue_t *qp, int flag, cred_t *credp)
 {
 	appletp_t *sc = qp->q_ptr;
 	timeout_id_t tid;
+
+	if (qp->q_ptr == &appletp_ctl_marker) {
+		qprocsoff(qp);
+		qp->q_ptr = WR(qp)->q_ptr = NULL;
+		return (0);
+	}
 
 	mutex_enter(&sc->tp_lock);
 	sc->tp_closing = B_TRUE;
@@ -940,19 +982,150 @@ appletp_iocdata(appletp_t *sc, queue_t *qp, mblk_t *mp)
 	appletp_do_ioctl(sc, qp, mp, csp->cp_cmd, in, B_TRUE);
 }
 
+/*
+ * /dev/appletp/ctl: the settings (appletp_io.h)
+ */
+#define	TP_CTL_COPYIN	((void *)(uintptr_t)2)
+
+static void
+appletp_ctl_get(appletp_settings_t *st)
+{
+	bzero(st, sizeof (*st));
+	st->aps_vers = APPLETP_SETTINGS_VERS;
+	st->aps_multitouch = appletp_tp_mt;
+	st->aps_tap = appletp_tp_tap;
+	st->aps_natural = appletp_tp_natural;
+	st->aps_twofinger = appletp_tp_twofinger;
+	st->aps_speed = appletp_tp_speed;
+	st->aps_scroll_speed = appletp_tp_scroll_speed;
+	st->aps_palm = appletp_tp_palm;
+	st->aps_horiz = appletp_tp_horiz;
+	st->aps_dwt_ms = appletp_tp_dwt_ms;
+}
+
+static int
+appletp_ctl_set(const appletp_settings_t *st)
+{
+	if (st->aps_vers != APPLETP_SETTINGS_VERS)
+		return (EINVAL);
+#define	TP_SET(f, v, lo, hi)	do {					\
+	if ((f) != -1) {						\
+		if ((f) < (lo) || (f) > (hi))				\
+			return (EINVAL);				\
+		(v) = (f);						\
+	}								\
+} while (0)
+	TP_SET(st->aps_tap, appletp_tp_tap, 0, 1);
+	TP_SET(st->aps_natural, appletp_tp_natural, 0, 1);
+	TP_SET(st->aps_twofinger, appletp_tp_twofinger, 0, 1);
+	TP_SET(st->aps_speed, appletp_tp_speed, 1, 10);
+	TP_SET(st->aps_scroll_speed, appletp_tp_scroll_speed, 1, 10);
+	TP_SET(st->aps_palm, appletp_tp_palm, 0, 30000);
+	TP_SET(st->aps_horiz, appletp_tp_horiz, 0, 1);
+	TP_SET(st->aps_dwt_ms, appletp_tp_dwt_ms, 0, 5000);
+	/* multitouch: at the next open of the mouse node */
+	TP_SET(st->aps_multitouch, appletp_tp_mt, 0, 1);
+#undef	TP_SET
+	return (0);
+}
+
+static void
+appletp_ctl_ioctl(queue_t *qp, mblk_t *mp)
+{
+	struct iocblk *iocp = (struct iocblk *)mp->b_rptr;
+	boolean_t transp = iocp->ioc_count == TRANSPARENT;
+	appletp_settings_t st;
+	mblk_t *datap;
+	int err;
+
+	switch (iocp->ioc_cmd) {
+	case APPLETP_IOC_GET:
+		appletp_ctl_get(&st);
+		if ((datap = allocb(sizeof (st), BPRI_HI)) == NULL) {
+			miocnak(qp, mp, 0, ENOMEM);
+			return;
+		}
+		bcopy(&st, datap->b_wptr, sizeof (st));
+		datap->b_wptr += sizeof (st);
+		if (transp) {
+			mcopyout(mp, NULL, sizeof (st), NULL, datap);
+			qreply(qp, mp);
+			return;
+		}
+		if (mp->b_cont != NULL)
+			freemsg(mp->b_cont);
+		mp->b_cont = datap;
+		miocack(qp, mp, sizeof (st), 0);
+		return;
+	case APPLETP_IOC_SET:
+		if (transp) {
+			mcopyin(mp, TP_CTL_COPYIN, sizeof (st), NULL);
+			qreply(qp, mp);
+			return;
+		}
+		if ((err = miocpullup(mp, sizeof (st))) != 0) {
+			miocnak(qp, mp, 0, err);
+			return;
+		}
+		bcopy(mp->b_cont->b_rptr, &st, sizeof (st));
+		if ((err = appletp_ctl_set(&st)) != 0)
+			miocnak(qp, mp, 0, err);
+		else
+			miocack(qp, mp, 0, 0);
+		return;
+	default:
+		miocnak(qp, mp, 0, EINVAL);
+		return;
+	}
+}
+
+static void
+appletp_ctl_iocdata(queue_t *qp, mblk_t *mp)
+{
+	struct copyresp *csp = (struct copyresp *)mp->b_rptr;
+	appletp_settings_t st;
+	int err;
+
+	if (csp->cp_rval != 0) {
+		freemsg(mp);
+		return;
+	}
+	if (csp->cp_private != TP_CTL_COPYIN) {
+		miocack(qp, mp, 0, 0);
+		return;
+	}
+	if ((err = miocpullup(mp, sizeof (st))) != 0) {
+		miocnak(qp, mp, 0, err);
+		return;
+	}
+	bcopy(mp->b_cont->b_rptr, &st, sizeof (st));
+	csp->cp_private = NULL;
+	if ((err = appletp_ctl_set(&st)) != 0)
+		miocnak(qp, mp, 0, err);
+	else
+		miocack(qp, mp, 0, 0);
+}
+
 static int
 appletp_wsrv(queue_t *qp)
 {
 	appletp_t *sc = qp->q_ptr;
+	boolean_t ctl = (qp->q_ptr == &appletp_ctl_marker);
 	mblk_t *mp;
 
 	while ((mp = getq(qp)) != NULL) {
 		switch (mp->b_datap->db_type) {
 		case M_IOCTL:
-			appletp_ioctl(sc, qp, mp);
+			if (ctl)
+				appletp_ctl_ioctl(qp, mp);
+			else
+				appletp_ioctl(sc, qp, mp);
 			continue;
 		case M_IOCDATA:
-			appletp_iocdata(sc, qp, mp);
+			if (ctl)
+				appletp_ctl_iocdata(qp, mp);
+			else
+				appletp_iocdata(sc, qp, mp);
 			continue;
 		case M_FLUSH:
 			*mp->b_rptr &= ~FLUSHW;
@@ -1069,8 +1242,10 @@ appletp_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
 	if ((sc->tp_tq = ddi_taskq_create(dip, name, 1, TASKQ_DEFAULTPRI,
 	    0)) == NULL)
 		goto fail;
-	if (ddi_create_minor_node(dip, "mouse", S_IFCHR, inst, DDI_NT_MOUSE,
-	    0) != DDI_SUCCESS)
+	(void) ddi_create_minor_node(dip, "ctl", S_IFCHR, TP_MINOR_CTL(inst),
+	    DDI_PSEUDO, 0);
+	if (ddi_create_minor_node(dip, "mouse", S_IFCHR, TP_MINOR_MOUSE(inst),
+	    DDI_NT_MOUSE, 0) != DDI_SUCCESS)
 		goto fail;
 
 	/* multitouch right away: the mode survives until the next reset */
@@ -1111,12 +1286,13 @@ appletp_getinfo(dev_info_t *dip, ddi_info_cmd_t cmd, void *arg,
 
 	switch (cmd) {
 	case DDI_INFO_DEVT2DEVINFO:
-		if ((sc = ddi_get_soft_state(appletp_state, m)) == NULL)
+		if ((sc = ddi_get_soft_state(appletp_state,
+		    TP_MINOR_INST(m))) == NULL)
 			return (DDI_FAILURE);
 		*result = sc->tp_dip;
 		return (DDI_SUCCESS);
 	case DDI_INFO_DEVT2INSTANCE:
-		*result = (void *)(uintptr_t)m;
+		*result = (void *)(uintptr_t)TP_MINOR_INST(m);
 		return (DDI_SUCCESS);
 	default:
 		return (DDI_FAILURE);

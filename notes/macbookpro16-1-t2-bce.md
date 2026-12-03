@@ -457,3 +457,17 @@ the internal keyboard.
   patch 0013: SET_INTERFACE alt 0 at attach before the probe (usbvc
   71c5676a with 0001-0013). The BE script's "nousbvc" option excludes
   usbvc in the test BE, to see whether the LED is usbvc's doing at all.
+- 2026-12-03, disable while typing (user request): applebce records the
+  time of the last key press (applebce_last_keypress) from the interrupt
+  IN reports of every HID boot-keyboard endpoint it serves (found in the
+  raw configuration descriptor: class 3 protocol 1), whoever owns the
+  keyboard (hid+usbkbm or appletb); a report counts when a key other than
+  the modifiers 0xe0-0xe7 is down. appletp (now -N drv/applebce) gives no
+  motion, scrolling or taps for appletp_tp_dwt_ms (500) after it, and for
+  a touch that began in that time until all fingers are up; the pad's
+  click always counts. /dev/appletp/ctl + appletpctl(8) with
+  atopcasectl's keys (+ dwt), saved in /etc/appletp/settings, applied by
+  svc appletp-xorg at boot; Mac Input's trackpad section serves appletp
+  (atopcase or appletp) with a "Disable while typing" switch.
+  applebce 11faf069, appletp e401e6cb. In both kits (camera kit: no
+  appletb needed).

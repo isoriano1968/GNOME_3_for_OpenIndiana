@@ -75,7 +75,7 @@ CWARN=		-Wall -Werror -Wno-missing-braces -Wno-sign-compare \
 		-Wno-unused-parameter -Wno-missing-field-initializers \
 		-Wno-empty-body -Wno-parentheses
 
-all: $(BUILD_DIR)/appletp $(BUILD_DIR)/$(LINKMOD)
+all: $(BUILD_DIR)/appletp $(BUILD_DIR)/$(LINKMOD) $(BUILD_DIR)/appletpctl
 
 $(ARCHIVE_DIR)/$(COMPONENT_ARCHIVE):
 	mkdir -p $(ARCHIVE_DIR)
@@ -91,16 +91,22 @@ $(BUILD_DIR)/.headers: $(ARCHIVE_DIR)/$(COMPONENT_ARCHIVE)
 	    $(COMPONENT_SRC)/usr/src/uts/common/sys/usb
 	touch $@
 
-$(BUILD_DIR)/appletp.o: $(SRC)/appletp.c $(BUILD_DIR)/.headers
+$(BUILD_DIR)/appletp.o: $(SRC)/appletp.c $(SRC)/appletp_io.h $(BUILD_DIR)/.headers
 	$(CC) $(CFLAGS) $(CPPFLAGS) $(CWARN) -c -o $(@:$(CURDIR)/%=%) $<
 
 $(BUILD_DIR)/appletp: $(BUILD_DIR)/appletp.o
 	# relative -o: ld -r names its output in a FILE symbol (no build path)
-	cd $(@D) && $(LD) -r -dy -N misc/usba -o $(@F).tmp appletp.o
+	cd $(@D) && $(LD) -r -dy -N misc/usba -N drv/applebce -o $(@F).tmp \
+	    appletp.o
 	if [ -x $(CTFCONVERT) ]; then \
 	    $(CTFCONVERT) -l $(COMPONENT_NAME) -o $@.tmp $@.tmp; fi
 	mv $@.tmp $@
 	/usr/bin/digest -a sha256 $@
+
+$(BUILD_DIR)/appletpctl: files/appletpctl.c $(SRC)/appletp_io.h
+	mkdir -p $(BUILD_DIR)
+	$(CC) -m64 -O2 -std=gnu99 -Wall -Wextra -Werror -I$(SRC) \
+	    -o $(@:$(CURDIR)/%=%) files/appletpctl.c
 
 $(BUILD_DIR)/$(LINKMOD): files/appletp_link.c
 	mkdir -p $(BUILD_DIR)
@@ -110,6 +116,7 @@ $(BUILD_DIR)/$(LINKMOD): files/appletp_link.c
 KERNEL_ROOT?=
 KERNEL_OBJS=	$(KERNEL_ROOT)/platform/i86pc/kernel/amd64/unix \
 		$(KERNEL_ROOT)/kernel/amd64/genunix \
+		$(KERNEL_ROOT)/kernel/drv/amd64/applebce \
 		$(KERNEL_ROOT)/kernel/misc/amd64/usba
 
 check: $(BUILD_DIR)/appletp
@@ -126,7 +133,8 @@ check: $(BUILD_DIR)/appletp
 publish: all check
 	rm -rf $(PROTO)
 	mkdir -p $(PROTO)
-	cp $(BUILD_DIR)/appletp $(BUILD_DIR)/$(LINKMOD) \
+	cp $(BUILD_DIR)/appletp $(BUILD_DIR)/$(LINKMOD) $(BUILD_DIR)/appletpctl \
+	    files/appletp.exec_attr \
 	    $(COMPONENT_LICENSE_FILE) files/60-appletp-trackpad.conf \
 	    files/appletp-xorg files/appletp-xorg.xml $(PROTO)/
 	/usr/sbin/svccfg validate files/appletp-xorg.xml
