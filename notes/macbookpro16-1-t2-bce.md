@@ -746,3 +746,33 @@ descriptor", first touch reports); whether the T2 still sends key reports
 on if 0 in config 2 (Linux behaves the same); X orientation of the
 digitizer; Mac Input switch for appletb-display; logindevperm instead of
 0666 on display/touch.
+
+## 2026-12-04 evening: camera stream stops after a pause/resume storm (applebce 23512.8, usbvc 23512.4)
+
+- Symptom: Cheese shows a picture for a few seconds, then hangs; the log
+  floods with "endpoint 0x8103: the T2 asks for state 1 / 0".
+- dtrace (fbt applebce/usbvc, gst-launch v4l2src ! fakesink, 12 s): one
+  16 KB bulk IN request at a time, ~0.55 ms each (~30 MB/s, the camera
+  needs ~41 MB/s for NV12 720p30); 1 s into the stream the T2 asks for
+  PAUSED every ~90 ms and ACTIVE ~20 ms later (10 cycles); our handling
+  matched the reference (SET_STATE, flush, re-post), but after the last
+  ACTIVE the re-posted request never completed: 789 requests, 4 frames,
+  then nothing until the pipe closed.
+- Cause: applebce declared 4 active bulk requests at ENDPOINT_CREATE
+  (BCE_VBULK_ACTIVE_POW2, as the reference) but posted only one at a
+  time, so the T2 had no buffer between requests; the reference keeps
+  BCE_VHCI_BULK_MAX_ACTIVE_URBS (4) URBs posted (transfer.c
+  remaining_active_requests), uvcvideo submits UVC_URBS (5).
+- applebce 23512.8: bulk IN endpoints keep up to 4 requests on the T2,
+  each with its own buffer (vhu_bin_*); completions belong to the oldest
+  posted one; a pause's flush (aborted completions) takes them back and
+  ACTIVE drains, then posts them again oldest first
+  (bce_vhci_transfer_queue_do_resume / bce_vhci_urb_resume); timeouts and
+  aborts per request (pause, flush, active); ENDPOINT_RESET only after a
+  stall (bce_vhci_endpoint_reset only resets a stalled queue; the T2
+  refused it with status 2 at every stream stop); the endpoint state
+  message only with applebce_debug.
+- usbvc 23512.4: patch 0015, 5 bulk requests (UVC_URBS).
+- BE openindiana-mbp16-23512-5 (clone of -4 + these two), not activated.
+  Not yet run on hardware (applebce cannot be reloaded under the
+  running keyboard).

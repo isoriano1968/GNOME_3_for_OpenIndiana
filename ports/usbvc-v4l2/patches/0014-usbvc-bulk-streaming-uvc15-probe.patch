@@ -1,0 +1,950 @@
+From: isoriano1968 <81116077+isoriano1968@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 23:00:00 +0100
+Subject: [PATCH] NNNNN usbvc: bulk video streaming; UVC 1.5 probe and commit
+
+usbvc streamed over isochronous endpoints only.  The FaceTime HD camera of
+the T2 Macs (05ac:8514, UVC 1.5 behind the T2's virtual USB host) has one
+alternate setting on its streaming interface with a bulk endpoint (0x81,
+512 bytes), as UVC 1.5 2.4.3.2.2 allows; Linux uvcvideo streams it over
+bulk.  Do as uvcvideo (uvc_video.c):
+
+- A stream interface with one alternate setting and a bulk video endpoint
+  streams over bulk: no alternate setting change at stream start, four
+  requests posted, each the payload size rounded up to packets, at most
+  32 packets (uvc_init_video_bulk()).  The first request of a payload
+  carries its header; the payload ends with a short request or after
+  dwMaxPayloadTransferSize bytes, and only then counts its end of frame
+  bit (uvc_video_decode_bulk()).  FID, error and lost-request handling as
+  for isochronous packets; after a failed request inside a payload that
+  spans requests, requests up to a short one are dropped (the payload
+  end is unknown).
+- Stopping: no new requests, a pipe reset takes the posted ones back,
+  then CLEAR_FEATURE(ENDPOINT_HALT) on the video endpoint, which is how
+  Windows and uvcvideo tell a bulk camera the stream is over
+  (uvc_video_stop_streaming()).  usbvc_stop_polling() serves both kinds.
+  A restart on the open pipe commits the format again, as uvcvideo does
+  at every stream start.
+- No bandwidth check in S_FMT for bulk (one alternate setting).
+- The probe and commit controls are 48 bytes for UVC 1.5 (26 for 1.0, 34
+  for 1.1, uvc_video_ctrl_size()); usbvc took bcdUVC's low byte as "1.1
+  or later" and sent 34.  The 1.5 fields are sent as zeros, as uvcvideo.
+  A short GET answer no longer copies beyond the data received.
+- Every probe answer gets uvc_fixup_video_ctrl()'s fixes: an uncompressed
+  format's frame size is the frame descriptor's dwMaxVideoFrameBufferSize;
+  a sign-extended 16 bit payload size loses its high bits.
+- VIDIOC_S_PARM reads the probe back (GET_CUR) before the commit, as
+  uvc_probe_video(): the payload size may change with the interval.
+
+diff --git a/usr/src/uts/common/io/usb/clients/video/usbvc/usbvc.c b/usr/src/uts/common/io/usb/clients/video/usbvc/usbvc.c
+index 6614f7f..262854f 100644
+--- a/usr/src/uts/common/io/usb/clients/video/usbvc/usbvc.c
++++ b/usr/src/uts/common/io/usb/clients/video/usbvc/usbvc.c
+@@ -49,7 +49,9 @@
+  *
+  *   - Video capture function. (Video output is not supported by now.)
+  *
+- *   - Isochronous transfer for video data. (Bulk transfer is not supported.)
++ *   - Isochronous or bulk transfers for video data (bulk: a stream
++ *     interface with a single alternate setting and a bulk endpoint, as the
++ *     FaceTime HD camera behind the Apple T2).
+  *
+  *   - read & mmap I/O methods for userland video applications to get video
+  *     data. Userland video applications can use read() system call directly,
+@@ -154,6 +156,7 @@
+ #include <sys/usb/usba.h>
+ #include <sys/fcntl.h>
+ #include <sys/cmn_err.h>
++#include <sys/strsun.h>
+ #include <sys/usb/clients/video/usbvc/usbvc_var.h>
+ #include <sys/videodev2.h> /* V4L2 API header file */
+ 
+@@ -237,6 +240,17 @@ static void	usbvc_close_isoc_pipe(usbvc_state_t *, usbvc_stream_if_t *);
+ static void	usbvc_isoc_cb(usb_pipe_handle_t, usb_isoc_req_t *);
+ static void	usbvc_buf_complete(usbvc_stream_if_t *, usbvc_buf_t *);
+ static void	usbvc_isoc_exc_cb(usb_pipe_handle_t, usb_isoc_req_t *);
++static void	usbvc_bulk_cb(usb_pipe_handle_t, usb_bulk_req_t *);
++static void	usbvc_bulk_exc_cb(usb_pipe_handle_t, usb_bulk_req_t *);
++static int	usbvc_start_bulk_polling(usbvc_state_t *, usbvc_stream_if_t *,
++		    uchar_t);
++static int	usbvc_bulk_submit(usbvc_state_t *, usbvc_stream_if_t *,
++		    usb_flags_t);
++static boolean_t usbvc_bulk_decode(usbvc_state_t *, usbvc_stream_if_t *,
++		    usbvc_buf_grp_t *, mblk_t *, size_t);
++static void	usbvc_fixup_probe(usbvc_stream_if_t *,
++		    usbvc_vs_probe_commit_t *);
++static uint16_t	usbvc_probe_len(usbvc_state_t *);
+ 
+ /* Others */
+ static int	usbvc_set_alt(usbvc_state_t *, usbvc_stream_if_t *);
+@@ -757,10 +771,7 @@ usbvc_close(dev_t dev, int flag, int otyp, cred_t *cred_p)
+ 	mutex_enter(&usbvcp->usbvc_mutex);
+ 	strm_if = usbvcp->usbvc_curr_strm;
+ 	if (strm_if->start_polling == 1) {
+-		mutex_exit(&usbvcp->usbvc_mutex);
+-		usb_pipe_stop_isoc_polling(strm_if->datain_ph, USB_FLAGS_SLEEP);
+-		mutex_enter(&usbvcp->usbvc_mutex);
+-		strm_if->start_polling = 0;
++		usbvc_stop_polling(usbvcp, strm_if);
+ 	}
+ 	strm_if->stream_on = 0;
+ 
+@@ -1976,6 +1987,7 @@ usbvc_free_stream_descr(usbvc_state_t *usbvcp)
+ 		    usbvcp->usbvc_log_handle, "usbvc_fini_lists:"
+ 		    " free stream_if_t");
+ 
++		cv_destroy(&strm->bulk_cv);
+ 		kmem_free(strm, sizeof (usbvc_stream_if_t));
+ 	}
+ }
+@@ -2369,6 +2381,26 @@ usbvc_parse_stream_if(usbvc_state_t *usbvcp, int if_num)
+ 		}
+ 	}
+ 
++	/*
++	 * Bulk streaming: as Linux uvcvideo, a stream interface with a single
++	 * alternate setting streams over bulk; its video endpoint must be a
++	 * bulk one.
++	 */
++	if (strm_if->if_descr->if_n_alt == 1 && strm_if->input_header != NULL) {
++		if_alt_data = &strm_if->if_descr->if_alt[0];
++		for (j = 0; j < if_alt_data->altif_n_ep; j++) {
++			usb_ep_descr_t *ep = &if_alt_data->altif_ep[j].ep_descr;
++
++			if (ep->bEndpointAddress ==
++			    strm_if->input_header->descr->bEndpointAddress &&
++			    (ep->bmAttributes & USB_EP_ATTR_MASK) ==
++			    USB_EP_ATTR_BULK) {
++				strm_if->bulk = B_TRUE;
++			}
++		}
++	}
++	cv_init(&strm_if->bulk_cv, NULL, CV_DRIVER, NULL);
++
+ 	/* initialize MJPEC FID toggle */
+ 	strm_if->fid = 0xff;
+ 
+@@ -2378,8 +2410,8 @@ usbvc_parse_stream_if(usbvc_state_t *usbvcp, int if_num)
+ 	strm_if->buf_read_num = USBVC_DEFAULT_READ_BUF_NUM;
+ 
+ 	USB_DPRINTF_L4(PRINT_MASK_ATTA, usbvcp->usbvc_log_handle,
+-	    "usbvc_parse_stream_if: return. max_isoc_payload=%x",
+-	    strm_if->max_isoc_payload);
++	    "usbvc_parse_stream_if: return. max_isoc_payload=%x bulk=%d",
++	    strm_if->max_isoc_payload, strm_if->bulk);
+ 
+ 	return (strm_if);
+ }
+@@ -3153,6 +3185,8 @@ usbvc_open_isoc_pipe(usbvc_state_t *usbvcp, usbvc_stream_if_t *strm_if)
+ 		return (rval);
+ 	}
+ 
++	strm_if->bulk_need_commit = B_FALSE;
++
+ 	if ((rval = usbvc_set_alt(usbvcp, strm_if)) != USB_SUCCESS) {
+ 
+ 		return (rval);
+@@ -3244,6 +3278,10 @@ usbvc_start_isoc_polling(usbvc_state_t *usbvcp, usbvc_stream_if_t *strm_if,
+ 	uint32_t	frame_size;
+ 
+ 	ASSERT(mutex_owned(&usbvcp->usbvc_mutex));
++	if (strm_if->bulk) {
++
++		return (usbvc_start_bulk_polling(usbvcp, strm_if, io_type));
++	}
+ 	pkt_size = HS_PKT_SIZE(strm_if->curr_ep->wMaxPacketSize);
+ 	if_num = strm_if->if_descr->if_alt->altif_descr.bInterfaceNumber;
+ 	LE_TO_UINT32(strm_if->ctrl_pc.dwMaxVideoFrameSize, 0, frame_size);
+@@ -3501,6 +3539,492 @@ usbvc_isoc_exc_cb(usb_pipe_handle_t ph, usb_isoc_req_t *isoc_req)
+ 	mutex_exit(&usbvcp->usbvc_mutex);
+ }
+ 
++/*
++ * Stop the video data: isochronous polling, or the bulk requests.  Called
++ * and returns with usbvc_mutex; drops it meanwhile.
++ *
++ * Bulk, as uvc_video_stop_streaming() in Linux uvcvideo: no new requests,
++ * the posted ones are taken back (pipe reset), then CLEAR_FEATURE
++ * (ENDPOINT_HALT) on the video endpoint, which is how Windows and Linux
++ * tell a bulk camera that the stream is over (UVC has no request for it).
++ */
++void
++usbvc_stop_polling(usbvc_state_t *usbvcp, usbvc_stream_if_t *strm_if)
++{
++	usb_pipe_handle_t	ph = strm_if->datain_ph;
++	uint8_t			ep_addr;
++
++	ASSERT(mutex_owned(&usbvcp->usbvc_mutex));
++	if (!strm_if->bulk) {
++		mutex_exit(&usbvcp->usbvc_mutex);
++		if (ph != NULL) {
++			usb_pipe_stop_isoc_polling(ph, USB_FLAGS_SLEEP);
++		}
++		mutex_enter(&usbvcp->usbvc_mutex);
++		strm_if->start_polling = 0;
++
++		return;
++	}
++
++	strm_if->bulk_stop = B_TRUE;
++	while (strm_if->bulk_nreq > 0) {
++		/*
++		 * The reset ends every posted request (FLUSHED); one that a
++		 * callback posted during the reset is taken by the next.
++		 */
++		mutex_exit(&usbvcp->usbvc_mutex);
++		if (ph != NULL) {
++			(void) usb_pipe_reset(usbvcp->usbvc_dip, ph,
++			    USB_FLAGS_SLEEP, NULL, NULL);
++		}
++		mutex_enter(&usbvcp->usbvc_mutex);
++		if (strm_if->bulk_nreq > 0) {
++			(void) cv_reltimedwait(&strm_if->bulk_cv,
++			    &usbvcp->usbvc_mutex, drv_usectohz(200000),
++			    TR_CLOCK_TICK);
++		}
++	}
++	strm_if->start_polling = 0;
++
++	if (ph != NULL && strm_if->curr_ep != NULL &&
++	    usbvcp->usbvc_dev_state == USB_DEV_ONLINE) {
++		ep_addr = strm_if->curr_ep->bEndpointAddress;
++		mutex_exit(&usbvcp->usbvc_mutex);
++		(void) usb_clr_feature(usbvcp->usbvc_dip, USB_DEV_REQ_RCPT_EP,
++		    USB_EP_HALT, ep_addr, USB_FLAGS_SLEEP, NULL, NULL);
++		mutex_enter(&usbvcp->usbvc_mutex);
++	}
++	/* the camera stopped: the next start commits the format again */
++	strm_if->bulk_need_commit = B_TRUE;
++	USB_DPRINTF_L3(PRINT_MASK_IOCTL, usbvcp->usbvc_log_handle,
++	    "usbvc_stop_polling: bulk stopped");
++}
++
++
++/*
++ * Start the bulk video data: USBVC_BULK_NREQS requests, each of the
++ * payload size rounded up to packets, at most USBVC_BULK_MAX_PKTS packets
++ * (as uvc_init_video_bulk() in Linux uvcvideo).  A request never asks for
++ * more than one payload, so a payload ends with a short request or after
++ * dwMaxPayloadTransferSize bytes.
++ */
++static int
++usbvc_start_bulk_polling(usbvc_state_t *usbvcp, usbvc_stream_if_t *strm_if,
++    uchar_t io_type)
++{
++	size_t		len, hcd_max;
++	uint32_t	payload;
++	uint_t		maxp, i;
++	int		rval;
++
++	ASSERT(mutex_owned(&usbvcp->usbvc_mutex));
++	if (strm_if->curr_ep == NULL || strm_if->datain_ph == NULL) {
++
++		return (USB_FAILURE);
++	}
++
++	/*
++	 * A restart on the open pipe (STREAMOFF, STREAMON): commit again, as
++	 * uvcvideo does at every stream start; the first start's commit was
++	 * made when the pipe was opened.  The caller holds the serial access.
++	 */
++	if (strm_if->bulk_need_commit) {
++		mutex_exit(&usbvcp->usbvc_mutex);
++		rval = usbvc_vs_set_probe_commit(usbvcp, strm_if,
++		    &strm_if->ctrl_pc, VS_COMMIT_CONTROL);
++		mutex_enter(&usbvcp->usbvc_mutex);
++		if (rval != USB_SUCCESS) {
++
++			return (rval);
++		}
++		strm_if->bulk_need_commit = B_FALSE;
++	}
++	maxp = strm_if->curr_ep->wMaxPacketSize & 0x7ff;
++	if (maxp == 0) {
++
++		return (USB_FAILURE);
++	}
++	LE_TO_UINT32(strm_if->ctrl_pc.dwMaxPayloadTransferSize, 0, payload);
++	len = (size_t)maxp * USBVC_BULK_MAX_PKTS;
++	if (payload != 0) {
++		len = MIN(len, P2ROUNDUP((size_t)payload, (size_t)maxp));
++	}
++	mutex_exit(&usbvcp->usbvc_mutex);
++	if (usb_pipe_get_max_bulk_transfer_size(usbvcp->usbvc_dip,
++	    &hcd_max) == USB_SUCCESS && hcd_max >= maxp) {
++		len = MIN(len, hcd_max / maxp * maxp);
++	}
++	mutex_enter(&usbvcp->usbvc_mutex);
++
++	strm_if->bulk_req_len = len;
++	strm_if->bulk_max_payload = payload;
++	strm_if->bulk_payload = 0;
++	strm_if->bulk_hdr_len = 0;
++	strm_if->bulk_hdr_flag = 0;
++	strm_if->bulk_skip = B_FALSE;
++	strm_if->bulk_resync = B_FALSE;
++	strm_if->bulk_stop = B_FALSE;
++	strm_if->bulk_nerr = 0;
++	strm_if->sequence = 0;
++	/* the first frame of every stream start begins with any FID */
++	strm_if->fid = 0xff;
++	strm_if->pkt_lost = 0;
++	usbvcp->usbvc_io_type = io_type;
++
++	USB_DPRINTF_L3(PRINT_MASK_IOCTL, usbvcp->usbvc_log_handle,
++	    "usbvc_start_bulk_polling: ep=0x%x maxp=%u payload=%u req=%lu",
++	    strm_if->curr_ep->bEndpointAddress, maxp, payload, (ulong_t)len);
++
++	for (i = 0; i < USBVC_BULK_NREQS; i++) {
++		if (usbvc_bulk_submit(usbvcp, strm_if, USB_FLAGS_SLEEP) !=
++		    USB_SUCCESS) {
++
++			break;
++		}
++	}
++	if (i == 0) {
++
++		return (USB_FAILURE);
++	}
++
++	return (USB_SUCCESS);
++}
++
++
++/*
++ * Post one bulk IN request.  Called and returns with usbvc_mutex;
++ * USB_FLAGS_SLEEP: may sleep for memory (not from a callback).
++ */
++static int
++usbvc_bulk_submit(usbvc_state_t *usbvcp, usbvc_stream_if_t *strm_if,
++    usb_flags_t flags)
++{
++	usb_pipe_handle_t	ph = strm_if->datain_ph;
++	usb_bulk_req_t		*req;
++	size_t			len = strm_if->bulk_req_len;
++	int			rval = USB_NO_RESOURCES;
++
++	ASSERT(mutex_owned(&usbvcp->usbvc_mutex));
++	if (strm_if->bulk_stop || ph == NULL || len == 0) {
++
++		return (USB_FAILURE);
++	}
++	strm_if->bulk_nreq++;
++	mutex_exit(&usbvcp->usbvc_mutex);
++
++	if ((req = usb_alloc_bulk_req(usbvcp->usbvc_dip, len,
++	    flags & USB_FLAGS_SLEEP)) != NULL) {
++		req->bulk_len = len;
++		req->bulk_timeout = 0;		/* the camera decides */
++		req->bulk_attributes = USB_ATTRS_SHORT_XFER_OK |
++		    USB_ATTRS_AUTOCLEARING;
++		req->bulk_cb = usbvc_bulk_cb;
++		req->bulk_exc_cb = usbvc_bulk_exc_cb;
++		req->bulk_client_private = (usb_opaque_t)usbvcp;
++		/* asynchronous: no USB_FLAGS_SLEEP here */
++		if ((rval = usb_pipe_bulk_xfer(ph, req, 0)) != USB_SUCCESS) {
++			usb_free_bulk_req(req);
++		}
++	}
++
++	mutex_enter(&usbvcp->usbvc_mutex);
++	if (rval != USB_SUCCESS) {
++		USB_DPRINTF_L2(PRINT_MASK_CB, usbvcp->usbvc_log_handle,
++		    "usbvc_bulk_submit: failed, rval=%d", rval);
++		strm_if->bulk_nreq--;
++		cv_broadcast(&strm_if->bulk_cv);
++	}
++
++	return (rval);
++}
++
++
++/* A request is back: post the next one, unless stopping or failing. */
++static void
++usbvc_bulk_requeue(usbvc_state_t *usbvcp, usbvc_stream_if_t *strm_if)
++{
++	ASSERT(mutex_owned(&usbvcp->usbvc_mutex));
++	if (!strm_if->bulk_stop && strm_if->bulk_nerr < USBVC_BULK_MAX_ERRS) {
++		(void) usbvc_bulk_submit(usbvcp, strm_if, 0);
++	}
++	strm_if->bulk_nreq--;
++	if (strm_if->bulk_nreq == 0) {
++		/* the stream ended by itself (errors): STREAMON restarts it */
++		if (!strm_if->bulk_stop) {
++			strm_if->start_polling = 0;
++		}
++		cv_broadcast(&strm_if->bulk_cv);
++	}
++}
++
++
++/* Hand out the buffer being filled: the frame is complete (or broken). */
++static void
++usbvc_bulk_buf_done(usbvc_stream_if_t *strm_if, usbvc_buf_grp_t *bufgrp)
++{
++	usbvc_buf_complete(strm_if, bufgrp->buf_filling);
++	list_insert_tail(&bufgrp->uv_buf_done, bufgrp->buf_filling);
++	bufgrp->buf_filling = NULL;
++}
++
++
++/*
++ * The header of a new payload (bmHeaderInfo flag): find the buffer it goes
++ * to, as uvc_video_decode_start() in Linux uvcvideo.  B_FALSE: drop the
++ * payload (no free buffer, or the rest of a frame already handed out).
++ */
++static boolean_t
++usbvc_bulk_payload_start(usbvc_stream_if_t *strm_if, usbvc_buf_grp_t *bufgrp,
++    uchar_t flag, boolean_t *done)
++{
++	uchar_t		fid = flag & USBVC_STREAM_FID;
++	usbvc_buf_t	*buf = bufgrp->buf_filling;
++
++	/* FID toggled without an end of frame: that frame is complete */
++	if (buf != NULL && buf->filled != 0 && strm_if->fid != fid) {
++		if (buf->status != USBVC_BUF_ERR) {
++			buf->status = USBVC_BUF_DONE;
++		}
++		usbvc_bulk_buf_done(strm_if, bufgrp);
++		*done = B_TRUE;
++		buf = NULL;
++		strm_if->fid = 0xff;
++	}
++	if (buf == NULL) {
++		if (list_is_empty(&bufgrp->uv_buf_free)) {
++			/* the application holds every buffer: drop the frame */
++			strm_if->fid = fid;
++
++			return (B_FALSE);
++		}
++		buf = (usbvc_buf_t *)list_head(&bufgrp->uv_buf_free);
++		list_remove(&bufgrp->uv_buf_free, buf);
++		buf->filled = 0;
++		buf->status = USBVC_BUF_EMPTY;
++		bufgrp->buf_filling = buf;
++	}
++	if (buf->filled == 0) {
++		/* only the first payload of a frame begins a buffer */
++		if (strm_if->fid != 0xff && strm_if->fid == fid) {
++
++			return (B_FALSE);
++		}
++		strm_if->fid = fid;
++		if (strm_if->pkt_lost) {
++			/* a request failed just before: may be this frame's */
++			strm_if->pkt_lost = 0;
++			buf->status = USBVC_BUF_ERR;
++		}
++	}
++	/* The camera flagged an error in this frame (UVC 1.1 2.4.3.3). */
++	if (flag & USBVC_STREAM_ERR) {
++		buf->status = USBVC_BUF_ERR;
++	}
++
++	return (B_TRUE);
++}
++
++
++/*
++ * The data of one bulk request (asked: the bytes requested), as
++ * uvc_video_decode_bulk() in Linux uvcvideo: the first request of a
++ * payload carries its header; the payload ends with a short request or
++ * after dwMaxPayloadTransferSize bytes, and only then counts the header's
++ * end of frame bit.  B_TRUE when a buffer was handed out.
++ */
++static boolean_t
++usbvc_bulk_decode(usbvc_state_t *usbvcp, usbvc_stream_if_t *strm_if,
++    usbvc_buf_grp_t *bufgrp, mblk_t *data, size_t asked)
++{
++	size_t		got = data != NULL ? MBLKL(data) : 0;
++	size_t		len = got, left, n;
++	uchar_t		*p = data != NULL ? data->b_rptr : NULL;
++	usbvc_buf_t	*buf;
++	boolean_t	done = B_FALSE;
++
++	ASSERT(mutex_owned(&usbvcp->usbvc_mutex));
++
++	/*
++	 * After a failed request inside a payload that spans requests, where
++	 * that payload ends is unknown: drop requests up to a short one,
++	 * which ends a payload; the next request starts one.
++	 */
++	if (strm_if->bulk_resync) {
++		if (got < asked) {
++			strm_if->bulk_resync = B_FALSE;
++		}
++		got = len = 0;
++	}
++
++	/* a zero length packet outside a payload means nothing */
++	if (got == 0 && strm_if->bulk_hdr_len == 0 && !strm_if->bulk_skip) {
++
++		goto out;
++	}
++	strm_if->bulk_payload += got;
++
++	if (strm_if->bulk_hdr_len == 0 && !strm_if->bulk_skip) {
++		if (len < 2 || p[0] < 2 || p[0] > len) {
++			USB_DPRINTF_L3(PRINT_MASK_CB, usbvcp->usbvc_log_handle,
++			    "usbvc_bulk_decode: bad header, len=%lu",
++			    (ulong_t)len);
++			strm_if->bulk_skip = B_TRUE;
++		} else if (!usbvc_bulk_payload_start(strm_if, bufgrp, p[1],
++		    &done)) {
++			strm_if->bulk_skip = B_TRUE;
++		} else {
++			strm_if->bulk_hdr_len = p[0];
++			strm_if->bulk_hdr_flag = p[1];
++			p += strm_if->bulk_hdr_len;
++			len -= strm_if->bulk_hdr_len;
++		}
++	}
++
++	buf = bufgrp->buf_filling;
++	if (!strm_if->bulk_skip && strm_if->bulk_hdr_len != 0 && buf != NULL &&
++	    len != 0) {
++		ASSERT(buf->len >= buf->filled);
++		left = buf->len - buf->filled;
++		n = MIN(len, left);
++		if (n != 0) {
++			bcopy(p, buf->data + buf->filled, n);
++			buf->filled += n;
++		}
++		if (len > left) {
++			/* more than dwMaxVideoFrameSize */
++			buf->status = USBVC_BUF_ERR;
++		}
++	}
++
++	/* the end of the payload */
++	if (got < asked || (strm_if->bulk_max_payload != 0 &&
++	    strm_if->bulk_payload >= strm_if->bulk_max_payload)) {
++		buf = bufgrp->buf_filling;
++		if (!strm_if->bulk_skip && strm_if->bulk_hdr_len != 0 &&
++		    buf != NULL &&
++		    (strm_if->bulk_hdr_flag & USBVC_STREAM_EOF)) {
++			if (buf->filled == 0 && buf->status != USBVC_BUF_ERR) {
++				/*
++				 * An end of frame without data: no frame to
++				 * hand out (read(2) would return 0); keep the
++				 * buffer, and the next payload starts a frame
++				 * whatever its FID.
++				 */
++				buf->status = USBVC_BUF_EMPTY;
++				strm_if->fid = 0xff;
++			} else if (buf->status != USBVC_BUF_ERR) {
++				buf->status = USBVC_BUF_DONE;
++			}
++		}
++		strm_if->bulk_hdr_len = 0;
++		strm_if->bulk_hdr_flag = 0;
++		strm_if->bulk_skip = B_FALSE;
++		strm_if->bulk_payload = 0;
++	}
++
++out:
++	buf = bufgrp->buf_filling;
++	if (buf != NULL && (buf->status == USBVC_BUF_DONE ||
++	    buf->status == USBVC_BUF_ERR)) {
++		usbvc_bulk_buf_done(strm_if, bufgrp);
++		done = B_TRUE;
++	}
++
++	return (done);
++}
++
++
++/* A bulk request is back with data */
++static void
++usbvc_bulk_cb(usb_pipe_handle_t ph, usb_bulk_req_t *req)
++{
++	usbvc_state_t	*usbvcp = (usbvc_state_t *)req->bulk_client_private;
++	usbvc_stream_if_t *strm_if;
++	usbvc_buf_grp_t	*bufgrp;
++	boolean_t	done = B_FALSE;
++
++	mutex_enter(&usbvcp->usbvc_mutex);
++	strm_if = usbvcp->usbvc_curr_strm;
++	strm_if->bulk_nerr = 0;
++	if (!strm_if->bulk_stop) {
++		bufgrp = usbvcp->usbvc_io_type == V4L2_MEMORY_MMAP ?
++		    &strm_if->buf_map : &strm_if->buf_read;
++		done = usbvc_bulk_decode(usbvcp, strm_if, bufgrp,
++		    req->bulk_data, req->bulk_len);
++	}
++	usbvc_bulk_requeue(usbvcp, strm_if);
++	if (done) {
++		if (usbvcp->usbvc_io_type == V4L2_MEMORY_MMAP) {
++			cv_broadcast(&usbvcp->usbvc_mapio_cv);
++		} else {
++			cv_broadcast(&usbvcp->usbvc_read_cv);
++		}
++	}
++	mutex_exit(&usbvcp->usbvc_mutex);
++
++	/* not under usbvc_mutex: usbvc_chpoll() takes it */
++	if (done) {
++		pollwakeup(&usbvcp->usbvc_pollhead, POLLIN | POLLRDNORM);
++	}
++	usb_free_bulk_req(req);
++}
++
++
++/*
++ * A bulk request failed or was taken back.  A failed one costs the frame
++ * being filled and the payload's framing: the next payload is found after
++ * the next short request, or is the next request when no payload spans
++ * requests.
++ */
++static void
++usbvc_bulk_exc_cb(usb_pipe_handle_t ph, usb_bulk_req_t *req)
++{
++	usbvc_state_t	*usbvcp = (usbvc_state_t *)req->bulk_client_private;
++	usbvc_stream_if_t *strm_if;
++	usbvc_buf_grp_t	*bufgrp;
++	usb_cr_t	cr = req->bulk_completion_reason;
++
++	mutex_enter(&usbvcp->usbvc_mutex);
++	strm_if = usbvcp->usbvc_curr_strm;
++	USB_DPRINTF_L3(PRINT_MASK_CB, usbvcp->usbvc_log_handle,
++	    "usbvc_bulk_exc_cb: cr=%d nreq=%u", cr, strm_if->bulk_nreq);
++
++	switch (cr) {
++	case USB_CR_FLUSHED:
++	case USB_CR_PIPE_CLOSING:
++	case USB_CR_PIPE_RESET:
++	case USB_CR_STOPPED_POLLING:
++		if (strm_if->bulk_stop) {
++
++			break;
++		}
++		/* FALLTHROUGH */
++	default:
++		strm_if->bulk_nerr++;
++		bufgrp = usbvcp->usbvc_io_type == V4L2_MEMORY_MMAP ?
++		    &strm_if->buf_map : &strm_if->buf_read;
++		if (bufgrp->buf_filling != NULL &&
++		    bufgrp->buf_filling->filled != 0) {
++			bufgrp->buf_filling->status = USBVC_BUF_ERR;
++		} else {
++			strm_if->pkt_lost = 1;
++		}
++		strm_if->bulk_hdr_len = 0;
++		strm_if->bulk_hdr_flag = 0;
++		strm_if->bulk_skip = B_FALSE;
++		strm_if->bulk_payload = 0;
++		/* each request starts a payload unless payloads span them */
++		strm_if->bulk_resync = strm_if->bulk_max_payload == 0 ||
++		    strm_if->bulk_max_payload > strm_if->bulk_req_len;
++
++		break;
++	}
++	usbvc_bulk_requeue(usbvcp, strm_if);
++	mutex_exit(&usbvcp->usbvc_mutex);
++	usb_free_bulk_req(req);
++}
++
++
+ /*
+  * Other utility functions
+  */
+@@ -3524,6 +4048,25 @@ usbvc_set_alt(usbvc_state_t *usbvcp, usbvc_stream_if_t *strm_if)
+ 
+ 	ASSERT(mutex_owned(&usbvcp->usbvc_mutex));
+ 
++	/*
++	 * Bulk: the only alternate setting, selected at attach; as uvcvideo,
++	 * no SET_INTERFACE at stream start.
++	 */
++	if (strm_if->bulk) {
++		ihd = strm_if->input_header;
++		alt = &strm_if->if_descr->if_alt[0];
++		strm_if->curr_ep = NULL;
++		for (j = 0; j < alt->altif_n_ep; j++) {
++			if (alt->altif_ep[j].ep_descr.bEndpointAddress ==
++			    ihd->descr->bEndpointAddress) {
++				strm_if->curr_ep = &alt->altif_ep[j].ep_descr;
++			}
++		}
++		strm_if->curr_alt = 0;
++
++		return (strm_if->curr_ep != NULL ? USB_SUCCESS : USB_FAILURE);
++	}
++
+ 	LE_TO_UINT32(strm_if->ctrl_pc.dwMaxPayloadTransferSize, 0, bandwidth);
+ 	if (!bandwidth) {
+ 		USB_DPRINTF_L2(PRINT_MASK_OPEN, usbvcp->usbvc_log_handle,
+@@ -3919,7 +4462,7 @@ usbvc_vs_set_probe_commit(usbvc_state_t *usbvcp, usbvc_stream_if_t *strm_if,
+ 	setup.wValue = setup.wValue << 8;
+ 
+ 	setup.wIndex = strm_if->if_descr->if_alt->altif_descr.bInterfaceNumber;
+-	setup.wLength = usbvcp->usbvc_vc_header->descr->bcdUVC[0] ? 34 : 26;
++	setup.wLength = usbvc_probe_len(usbvcp);
+ 	setup.attrs = 0;
+ 
+ 	USB_DPRINTF_L3(PRINT_MASK_DEVCTRL, usbvcp->usbvc_log_handle,
+@@ -3933,7 +4476,9 @@ usbvc_vs_set_probe_commit(usbvc_state_t *usbvcp, usbvc_stream_if_t *strm_if,
+ 		return (USB_FAILURE);
+ 	}
+ 
+-	bcopy(ctrl_pc, data->b_rptr, setup.wLength);
++	/* UVC 1.5 fields: zeros, as uvcvideo sends them */
++	bzero(data->b_rptr, setup.wLength);
++	bcopy(ctrl_pc, data->b_rptr, MIN(setup.wLength, USBVC_PROBE_LEN_11));
+ 	data->b_wptr += setup.wLength;
+ 
+ 	if ((rval = usb_pipe_ctrl_xfer_wait(usbvcp->usbvc_default_ph, &setup,
+@@ -3971,7 +4516,7 @@ usbvc_vs_get_probe(usbvc_state_t *usbvcp, usbvc_stream_if_t *strm_if,
+ 	setup.wValue = setup.wValue << 8;
+ 	setup.wIndex =
+ 	    (uint16_t)strm_if->if_descr->if_alt->altif_descr.bInterfaceNumber;
+-	setup.wLength = usbvcp->usbvc_vc_header->descr->bcdUVC[0] ? 34 : 26;
++	setup.wLength = usbvc_probe_len(usbvcp);
+ 
+ 	setup.attrs = 0;
+ 
+@@ -3986,15 +4531,95 @@ usbvc_vs_get_probe(usbvc_state_t *usbvcp, usbvc_stream_if_t *strm_if,
+ 
+ 		return (USB_FAILURE);
+ 	}
+-	bcopy(data->b_rptr, ctrl_pc, setup.wLength);
+-	if (data) {
+-		freemsg(data);
+-	}
++	/* a short answer leaves the rest zero */
++	bzero(ctrl_pc, sizeof (*ctrl_pc));
++	bcopy(data->b_rptr, ctrl_pc, MIN(MBLKL(data), setup.wLength));
++	freemsg(data);
++	usbvc_fixup_probe(strm_if, ctrl_pc);
+ 
+ 	return (USB_SUCCESS);
+ }
+ 
+ 
++/*
++ * wLength of the probe and commit controls: 26 bytes for UVC 1.0, 34 for
++ * 1.1, 48 for 1.5 (bcdUVC is little endian; uvc_video_ctrl_size() in
++ * Linux uvcvideo).  The FaceTime HD camera of the T2 Macs is UVC 1.5.
++ */
++static uint16_t
++usbvc_probe_len(usbvc_state_t *usbvcp)
++{
++	uint16_t	version;
++
++	LE_TO_UINT16(usbvcp->usbvc_vc_header->descr->bcdUVC, 0, version);
++	if (version < 0x0110) {
++
++		return (USBVC_PROBE_LEN_10);
++	}
++	if (version < 0x0150) {
++
++		return (USBVC_PROBE_LEN_11);
++	}
++
++	return (USBVC_PROBE_LEN_15);
++}
++
++
++/*
++ * As uvc_fixup_video_ctrl() in Linux uvcvideo: for an uncompressed format
++ * the frame buffer size comes from the frame descriptor
++ * (dwMaxVideoFrameBufferSize), whatever the camera answered in
++ * dwMaxVideoFrameSize; a payload size whose 16 high bits are all set (a
++ * sign-extended 16 bit value) loses them.
++ */
++static void
++usbvc_fixup_probe(usbvc_stream_if_t *strm_if, usbvc_vs_probe_commit_t *ctrl)
++{
++	usbvc_format_group_t	*fmtgrp = NULL;
++	usbvc_frame_descr_t	*fd = NULL;
++	uint32_t		size;
++	uint_t			i;
++
++	LE_TO_UINT32(ctrl->dwMaxPayloadTransferSize, 0, size);
++	if ((size & 0xffff0000) == 0xffff0000) {
++		size &= 0xffff;
++		UINT32_TO_LE(size, 0, ctrl->dwMaxPayloadTransferSize);
++	}
++
++	for (i = 0; i < strm_if->fmtgrp_cnt; i++) {
++		if (strm_if->format_group[i].format != NULL &&
++		    strm_if->format_group[i].format->bFormatIndex ==
++		    ctrl->bFormatIndex) {
++			fmtgrp = &strm_if->format_group[i];
++
++			break;
++		}
++	}
++	if (fmtgrp == NULL ||
++	    fmtgrp->format->bDescriptorSubType != VS_FORMAT_UNCOMPRESSED ||
++	    fmtgrp->frames == NULL) {
++
++		return;
++	}
++	for (i = 0; i < fmtgrp->frame_cnt; i++) {
++		if (fmtgrp->frames[i].descr != NULL &&
++		    fmtgrp->frames[i].descr->bFrameIndex == ctrl->bFrameIndex) {
++			fd = fmtgrp->frames[i].descr;
++
++			break;
++		}
++	}
++	if (fd == NULL) {
++
++		return;
++	}
++	LE_TO_UINT32(fd->dwMaxVideoFrameBufferSize, 0, size);
++	if (size != 0) {
++		UINT32_TO_LE(size, 0, ctrl->dwMaxVideoFrameSize);
++	}
++}
++
++
+ /* Set a default format when open the device */
+ static int
+ usbvc_set_default_stream_fmt(usbvc_state_t *usbvcp)
+diff --git a/usr/src/uts/common/io/usb/clients/video/usbvc/usbvc_v4l2.c b/usr/src/uts/common/io/usb/clients/video/usbvc/usbvc_v4l2.c
+index 9f9fa99..9e215cd 100644
+--- a/usr/src/uts/common/io/usb/clients/video/usbvc/usbvc_v4l2.c
++++ b/usr/src/uts/common/io/usb/clients/video/usbvc/usbvc_v4l2.c
+@@ -511,12 +511,7 @@ usbvc_v4l2_ioctl(usbvc_state_t *usbvcp, int cmd, intptr_t arg, int mode)
+ 			 */
+ 			if (reqbuf.count == 0) {
+ 				if (strm_if->start_polling == 1) {
+-					mutex_exit(&usbvcp->usbvc_mutex);
+-					usb_pipe_stop_isoc_polling(
+-					    strm_if->datain_ph,
+-					    USB_FLAGS_SLEEP);
+-					mutex_enter(&usbvcp->usbvc_mutex);
+-					strm_if->start_polling = 0;
++					usbvc_stop_polling(usbvcp, strm_if);
+ 				}
+ 				usbvc_free_map_bufs(usbvcp, strm_if);
+ 				mutex_exit(&usbvcp->usbvc_mutex);
+@@ -771,11 +766,7 @@ usbvc_v4l2_ioctl(usbvc_state_t *usbvcp, int cmd, intptr_t arg, int mode)
+ 		/* Need close the isoc data pipe if any reads are performed. */
+ 		strm_if = usbvcp->usbvc_curr_strm;
+ 		if (strm_if->start_polling == 1) {
+-			mutex_exit(&usbvcp->usbvc_mutex);
+-			usb_pipe_stop_isoc_polling(strm_if->datain_ph,
+-			    USB_FLAGS_SLEEP);
+-			mutex_enter(&usbvcp->usbvc_mutex);
+-			strm_if->start_polling = 0;
++			usbvc_stop_polling(usbvcp, strm_if);
+ 		}
+ 		strm_if->stream_on = 0;
+ 		mutex_exit(&usbvcp->usbvc_mutex);
+@@ -1522,9 +1513,11 @@ usbvc_v4l2_set_format(usbvc_state_t *usbvcp, struct v4l2_format *format)
+ 
+ 		/*
+ 		 * If the bandwidth does not exceed the max value of all the
+-		 * alternatives in this interface, we done.
++		 * alternatives in this interface, we done.  Bulk streaming
++		 * has no bandwidth limit (uvc_probe_video(): one alternate
++		 * setting).
+ 		 */
+-		if (bandwidth <= strm_if->max_isoc_payload) {
++		if (strm_if->bulk || bandwidth <= strm_if->max_isoc_payload) {
+ 
+ 			break;
+ 		}
+@@ -2441,6 +2434,19 @@ usbvc_v4l2_set_parm(usbvc_state_t *usbvcp, struct v4l2_streamparm *parm)
+ 		return (USB_FAILURE);
+ 	}
+ 
++	/*
++	 * What the camera made of it, as uvc_probe_video() in Linux uvcvideo:
++	 * the frame and payload sizes may change with the interval, and bulk
++	 * streaming finds the payload ends with dwMaxPayloadTransferSize.
++	 */
++	if (usbvc_vs_get_probe(usbvcp, strm_if, &ctrl, GET_CUR) !=
++	    USB_SUCCESS) {
++		USB_DPRINTF_L2(PRINT_MASK_IOCTL, usbvcp->usbvc_log_handle,
++		    "usbvc_v4l2_set_parm: get probe failed");
++
++		return (USB_FAILURE);
++	}
++
+ 	/* Commit the frame interval. */
+ 	if (usbvc_vs_set_probe_commit(usbvcp, strm_if, &ctrl, VS_COMMIT_CONTROL)
+ 	    != USB_SUCCESS) {
+diff --git a/usr/src/uts/common/sys/usb/clients/video/usbvc/usbvc.h b/usr/src/uts/common/sys/usb/clients/video/usbvc/usbvc.h
+index f174d9e..e26e339 100644
+--- a/usr/src/uts/common/sys/usb/clients/video/usbvc/usbvc.h
++++ b/usr/src/uts/common/sys/usb/clients/video/usbvc/usbvc.h
+@@ -472,8 +472,19 @@ typedef struct usbvc_vs_probe_commit {
+ 	uint8_t	bPreferedVersion;
+ 	uint8_t	bMinVersion;
+ 	uint8_t	bMaxVersion;
++	/*
++	 * UVC 1.5: bUsage, bBitDepthLuma, bmSettings,
++	 * bMaxNumberOfRefFramesPlus1, bmRateControlModes, bmLayoutPerStream.
++	 * Sent as zeros, as Linux uvcvideo does.
++	 */
++	uint8_t	bUVC15[14];
+ } usbvc_vs_probe_commit_t;
+ 
++/* wLength of the probe and commit controls (UVC 1.0, 1.1, 1.5) */
++#define	USBVC_PROBE_LEN_10	26
++#define	USBVC_PROBE_LEN_11	34
++#define	USBVC_PROBE_LEN_15	48
++
+ /* Table 2-1 of a sub video class spec: "uncompressed payload spec" */
+ #define	USBVC_FORMAT_GUID_YUY2	{0x59, 0x55, 0x59, 0x32, 0x00, 0x00, 0x10, \
+ 				0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, \
+diff --git a/usr/src/uts/common/sys/usb/clients/video/usbvc/usbvc_var.h b/usr/src/uts/common/sys/usb/clients/video/usbvc/usbvc_var.h
+index 67ee448..53262e2 100644
+--- a/usr/src/uts/common/sys/usb/clients/video/usbvc/usbvc_var.h
++++ b/usr/src/uts/common/sys/usb/clients/video/usbvc/usbvc_var.h
+@@ -137,6 +137,27 @@ typedef struct usbvc_stream_if {
+ 	uchar_t		fid;		/* the MJPEG FID bit */
+ 	uchar_t		pkt_lost;	/* a packet lost before a frame began */
+ 	uint32_t	sequence;	/* v4l2_buffer sequence counter */
++
++	/*
++	 * Bulk streaming (UVC 1.5, 2.4.3.2.2): a stream interface with one
++	 * alternate setting and a bulk video endpoint, as the FaceTime HD
++	 * camera of the T2 Macs (05ac:8514).  A payload (one header, then
++	 * data) spans requests until a short one or dwMaxPayloadTransferSize
++	 * bytes, as in Linux uvcvideo.  Under usbvc_mutex.
++	 */
++	boolean_t	bulk;		/* the video endpoint is a bulk one */
++	boolean_t	bulk_stop;	/* no new requests: stopping */
++	uint_t		bulk_nreq;	/* requests posted, not yet back */
++	uint_t		bulk_nerr;	/* failed requests in a row */
++	size_t		bulk_req_len;	/* bytes asked by each request */
++	uint32_t	bulk_max_payload; /* dwMaxPayloadTransferSize */
++	uint32_t	bulk_payload;	/* bytes of the payload so far */
++	uint8_t		bulk_hdr_len;	/* its header; 0: none begun */
++	uint8_t		bulk_hdr_flag;	/* the header's bmHeaderInfo */
++	boolean_t	bulk_skip;	/* the rest of the payload is dropped */
++	boolean_t	bulk_resync;	/* drop up to a short request */
++	boolean_t	bulk_need_commit; /* stopped: commit when started */
++	kcondvar_t	bulk_cv;	/* bulk_nreq went down */
+ 	usbvc_buf_grp_t	buf_read;	/* buf used for read I/O */
+ 	uint8_t			buf_read_num; /* desired buf num for read I/O */
+ 	usbvc_buf_grp_t	buf_map;	/* buf used for mmap I/O */
+@@ -191,6 +212,16 @@ typedef struct usbvc_vic {
+  */
+ #define	USBVC_MAX_ISOC_REQ_SIZE 0x10000
+ 
++/*
++ * Bulk streaming: requests posted at a time, and the largest request in
++ * packets (uvcvideo: UVC_URBS 5 and UVC_MAX_PACKETS 32, i.e. 16 KB per
++ * request at 512 byte packets).
++ */
++#define	USBVC_BULK_NREQS	4
++#define	USBVC_BULK_MAX_PKTS	32
++/* this many failed bulk requests in a row stop the stream */
++#define	USBVC_BULK_MAX_ERRS	8
++
+ /*
+  * struct v4l2_buffer as <sys/videodev2.h> had it before the Linux V4L2
+  * layout (80 bytes in both data models): programs built against that header
+@@ -458,6 +489,7 @@ _NOTE(SCHEME_PROTECTS_DATA("unshared data", v4l2_streamparm))
+ 
+ int	usbvc_open_isoc_pipe(usbvc_state_t *, usbvc_stream_if_t *);
+ int	usbvc_start_isoc_polling(usbvc_state_t *, usbvc_stream_if_t *, uchar_t);
++void	usbvc_stop_polling(usbvc_state_t *, usbvc_stream_if_t *);
+ int	usbvc_vc_set_ctrl(usbvc_state_t *, uint8_t,  uint8_t,
+ 		uint16_t, uint16_t, mblk_t *);
+ int	usbvc_vc_get_ctrl(usbvc_state_t *, uint8_t,  uint8_t,

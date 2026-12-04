@@ -1,0 +1,21 @@
+From: isoriano1968 <81116077+isoriano1968@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 23:00:00 +0100
+Subject: [PATCH] NNNNN usbvc: five bulk video requests, as uvcvideo
+
+Linux uvcvideo keeps UVC_URBS (5) bulk requests submitted while a bulk
+camera streams; 0014 kept four.  On the T2 Macs the host controller
+keeps up to four bulk IN requests on the T2 at once; with only four in
+usbvc, the one handed back to the driver leaves the T2 with three while
+usbvc decodes it.  Five, as uvcvideo, keeps four on the T2.
+
+--- a/usr/src/uts/common/sys/usb/clients/video/usbvc/usbvc_var.h
++++ b/usr/src/uts/common/sys/usb/clients/video/usbvc/usbvc_var.h
+@@ -217,7 +217,7 @@
+  * packets (uvcvideo: UVC_URBS 5 and UVC_MAX_PACKETS 32, i.e. 16 KB per
+  * request at 512 byte packets).
+  */
+-#define	USBVC_BULK_NREQS	4
++#define	USBVC_BULK_NREQS	5
+ #define	USBVC_BULK_MAX_PKTS	32
+ /* this many failed bulk requests in a row stop the stream */
+ #define	USBVC_BULK_MAX_ERRS	8

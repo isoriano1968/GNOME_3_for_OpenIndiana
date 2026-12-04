@@ -50,8 +50,13 @@ OSNET_VERSION=		0.5.11-2026.0.0.23512
 # 23512.7 (.6 and the appletbfb work; .5 not published): more Fn
 # listeners (applebce_fn_add/remove(), for appletbfb's Touch Bar daemon)
 # and bulk transfers up to 512 KB (a whole Touch Bar frame in one
-# transfer, as Linux appletbdrm sends it)
-PKG_VERSION=		$(OSNET_VERSION).7
+# transfer, as Linux appletbdrm sends it);
+# 23512.8: bulk IN keeps up to four requests on the T2 (as many as
+# ENDPOINT_CREATE declares, as the reference's transfer queues), posted
+# again after the T2 pauses and resumes the endpoint; ENDPOINT_RESET
+# only after a stall; the endpoint state log is debug only (FaceTime
+# camera stream stopped after a pause/resume storm)
+PKG_VERSION=		$(OSNET_VERSION).8
 REPO?=			$(HOME)/oi-local-repo
 GATE?=			$(HOME)/src/oi-userland/tools/oi-manifest-gate
 PROTO=			$(BUILD_DIR)/proto
