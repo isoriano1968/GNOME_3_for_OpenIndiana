@@ -86,6 +86,8 @@ int bwfm_illumos_pci_setup(dev_info_t *, ddi_acc_handle_t *,
     bus_space_tag_t *, bus_space_handle_t *, bus_size_t *);
 void bwfm_illumos_pci_teardown(ddi_acc_handle_t *, bus_space_tag_t *,
     bus_space_tag_t *);
+void bwfm_illumos_pci_master(ddi_acc_handle_t);
+void bwfm_illumos_pci_state(ddi_acc_handle_t, uint16_t *, uint16_t *);
 int bwfm_illumos_intr_setup(dev_info_t *, uint_t (*)(caddr_t, caddr_t),
     caddr_t, ddi_intr_handle_t *, uint_t *, int *);
 int bwfm_illumos_intr_enable(ddi_intr_handle_t, int);

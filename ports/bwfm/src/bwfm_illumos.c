@@ -641,6 +641,31 @@ bwfm_illumos_pci_teardown(ddi_acc_handle_t *cfgh, bus_space_tag_t *regh,
 	*cfgh = *regh = *tcmh = NULL;
 }
 
+/* Bus mastering on (again: a chip watchdog reset may clear it). */
+void
+bwfm_illumos_pci_master(ddi_acc_handle_t cfgh)
+{
+	uint16_t comm = pci_config_get16(cfgh, PCI_CONF_COMM);
+
+	if ((comm & (PCI_COMM_MAE | PCI_COMM_ME)) !=
+	    (PCI_COMM_MAE | PCI_COMM_ME)) {
+		pci_config_put16(cfgh, PCI_CONF_COMM,
+		    comm | PCI_COMM_MAE | PCI_COMM_ME);
+	}
+}
+
+/* The command register and the MSI control word, for diagnostics. */
+void
+bwfm_illumos_pci_state(ddi_acc_handle_t cfgh, uint16_t *cmd, uint16_t *msictl)
+{
+	uint16_t base;
+
+	*cmd = pci_config_get16(cfgh, PCI_CONF_COMM);
+	*msictl = 0xffff;
+	if (PCI_CAP_LOCATE(cfgh, PCI_CAP_ID_MSI, &base) == DDI_SUCCESS)
+		*msictl = pci_config_get16(cfgh, base + PCI_MSI_CTRL);
+}
+
 /*
  * One MSI (as brcmfmac and bwfm), else the INTx line.
  */

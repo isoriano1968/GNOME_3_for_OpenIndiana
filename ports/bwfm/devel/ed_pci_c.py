@@ -52,6 +52,8 @@ struct bwfm_pci_dmamem {
 	int			 sc_intr_cap;
 	int			 sc_tx_restart;	/* mac_tx_update() due */
 	int			 sc_rings_up;	/* DMA handed to the dongle */
+	uint64_t		 sc_nintr;	/* claimed interrupts */
+	uint64_t		 sc_nintr_unclaimed;
 };
 
 #define BWFM_PCI_DMA_MAP(_bdm)	((_bdm)->bdm_map)
@@ -85,6 +87,7 @@ e.rep("""#ifdef BWFM_DEBUG
 void		 bwfm_pci_debug_console(struct bwfm_pci_softc *);
 #endif
 """, """void		 bwfm_pci_debug_console(struct bwfm_pci_softc *);
+void		 bwfm_pci_diag(struct bwfm_pci_softc *, const char *);
 """)
 
 # the OpenBSD detach/activate: replaced by the illumos ones below
@@ -145,8 +148,11 @@ bwfm_pci_attach(dev_info_t *dip)
 	sc->sc_sc.sc_proto_ops = &bwfm_pci_msgbuf_ops;
 	bwfm_attach(&sc->sc_sc);
 
-	if (bwfm_illumos_intr_enable(sc->sc_intrh, sc->sc_intr_cap) != 0)
-		goto fail;
+	/*
+	 * The DDI interrupt (MSI) is enabled in bwfm_pci_preinit, after the
+	 * chip reset and the firmware start, as Linux's brcmf_pcie_setup
+	 * does (brcmf_pcie_request_irq after the download).
+	 */
 
 	/* bwfm_attachhook: bus, firmware, control path */
 	if (bwfm_pci_preinit(bwfm) != 0)
@@ -335,16 +341,37 @@ e.rep("""	if_rxr_init(&sc->sc_rxbuf_ring, min(256, sc->sc_max_rxbufpost),
 	 * dongle may interrupt (OpenBSD enables the mailbox interrupt
 	 * before the packet id maps exist; harmless there under spl).
 	 */
+	/*
+	 * Bus mastering again (the chip's watchdog reset may have taken
+	 * it), then the DDI interrupt: Linux enables MSI only here, after
+	 * reset and download (brcmf_pcie_request_irq), with the mailbox
+	 * interrupt masked.
+	 */
+	bwfm_illumos_pci_master(sc->sc_pc);
+	bwfm_pci_select_core(sc, BWFM_AGENT_CORE_PCIE2);
+	bwfm_pci_intr_disable(sc);
+	if (bwfm_illumos_intr_enable(sc->sc_intrh, sc->sc_intr_cap) != 0) {
+		printf("%s: cannot enable the interrupt\\n", DEVNAME(sc));
+		goto cleanup;
+	}
+
+	/*
+	 * Order of Linux: the msgbuf attach posts the rx, ioctl response
+	 * and event buffers, then brcmf_pcie_preinit enables the mailbox
+	 * interrupt and rings hostready.
+	 */
 	mutex_enter(&bwfm->sc_mtx);
 	sc->sc_rings_up = 1;
 	sc->sc_initialized = 1;
+	bwfm_pci_fill_rx_rings(sc);
 	bwfm_pci_select_core(sc, BWFM_AGENT_CORE_PCIE2);
 	bwfm_pci_intr_enable(sc);
 	bwfm_pci_hostready(sc);
-	bwfm_pci_fill_rx_rings(sc);
 	mutex_exit(&bwfm->sc_mtx);
 
 	bwfm_pci_debug_console(sc);
+	if (bwfm->sc_stage == 3)
+		bwfm_pci_diag(sc, "rings up");
 	return 0;
 """)
 
@@ -652,7 +679,68 @@ e.rep("""		dev_err(sc->sc_dip, CE_CONT, "?fw: %s\\n", line);
 }
 """)
 
-e.func_replace("bwfm_pci_intr", """uint_t
+e.func_replace("bwfm_pci_intr", """/*
+ * illumos bring-up diagnostic: PCI command/MSI state, mailbox registers,
+ * ring indices (TCM or host DMA memory), posted buffers, interrupts.
+ */
+static uint32_t
+bwfm_pci_idx(struct bwfm_pci_softc *sc, uint32_t addr)
+{
+	if (sc->sc_dma_idx_sz == 0)
+		return bus_space_read_2(sc->sc_tcm_iot, sc->sc_tcm_ioh, addr);
+	bus_dmamap_sync(sc->sc_dmat, BWFM_PCI_DMA_MAP(sc->sc_dma_idx_buf),
+	    addr, sc->sc_dma_idx_sz, BUS_DMASYNC_POSTREAD);
+	if (sc->sc_dma_idx_sz == 4)
+		return letoh32(*(uint32_t *)
+		    ((char *)BWFM_PCI_DMA_KVA(sc->sc_dma_idx_buf) + addr));
+	return letoh16(*(uint16_t *)
+	    ((char *)BWFM_PCI_DMA_KVA(sc->sc_dma_idx_buf) + addr));
+}
+
+void
+bwfm_pci_diag(struct bwfm_pci_softc *sc, const char *when)
+{
+	struct bwfm_softc *bwfm = (void *)sc;
+	struct bwfm_core *core;
+	uint16_t cmd = 0, msictl = 0;
+
+	bwfm_illumos_pci_state(sc->sc_pc, &cmd, &msictl);
+	core = bwfm_chip_get_core(bwfm, BWFM_AGENT_CORE_PCIE2);
+	bwfm_pci_select_core(sc, BWFM_AGENT_CORE_PCIE2);
+	printf("%s: diag %s: pci cmd 0x%04x msi ctl 0x%04x, pcie2 rev %d "
+	    "reg64 %d, mailboxint 0x%08x mask 0x%08x intmask 0x%08x, "
+	    "shared v%d flags 0x%08x idx %d B, intr %llu unclaimed %llu\\n",
+	    DEVNAME(sc), when, cmd, msictl, core ? core->co_rev : -1,
+	    sc->sc_pcireg64, bwfm_pci_intr_status(sc),
+	    bus_space_read_4(sc->sc_pcie_iot, sc->sc_pcie_ioh,
+	    sc->sc_pcireg64 ? BWFM_PCI_64_PCIE2REG_MAILBOXMASK :
+	    BWFM_PCI_PCIE2REG_MAILBOXMASK), bwfm_pci_intmask(sc),
+	    sc->sc_shared_version, sc->sc_shared_flags, sc->sc_dma_idx_sz,
+	    (unsigned long long)sc->sc_nintr,
+	    (unsigned long long)sc->sc_nintr_unclaimed);
+	if (!sc->sc_rings_up)
+		return;
+	printf("%s: diag %s: ctrl submit w %u/%u r %u, ctrl complete "
+	    "w %u r %u/%u, rxpost w %u/%u r %u, posted rx %u ioctl %u "
+	    "event %u, mb data h2d 0x%08x d2h 0x%08x\\n", DEVNAME(sc), when,
+	    sc->sc_ctrl_submit.w_ptr,
+	    bwfm_pci_idx(sc, sc->sc_ctrl_submit.w_idx_addr),
+	    bwfm_pci_idx(sc, sc->sc_ctrl_submit.r_idx_addr),
+	    bwfm_pci_idx(sc, sc->sc_ctrl_complete.w_idx_addr),
+	    sc->sc_ctrl_complete.r_ptr,
+	    bwfm_pci_idx(sc, sc->sc_ctrl_complete.r_idx_addr),
+	    sc->sc_rxpost_submit.w_ptr,
+	    bwfm_pci_idx(sc, sc->sc_rxpost_submit.w_idx_addr),
+	    bwfm_pci_idx(sc, sc->sc_rxpost_submit.r_idx_addr),
+	    sc->sc_rxbuf_ring.rxr_alive, sc->sc_ioctl_ring.rxr_alive,
+	    sc->sc_event_ring.rxr_alive,
+	    sc->sc_htod_mb_data_addr ? bus_space_read_4(sc->sc_tcm_iot,
+	    sc->sc_tcm_ioh, sc->sc_htod_mb_data_addr) : 0,
+	    sc->sc_dtoh_mb_data_addr ? bus_space_read_4(sc->sc_tcm_iot,
+	    sc->sc_tcm_ioh, sc->sc_dtoh_mb_data_addr) : 0);
+}
+
+uint_t
 bwfm_pci_intr(caddr_t arg1, caddr_t arg2)
 {
 	struct bwfm_pci_softc *sc = (void *)arg1;
@@ -663,6 +751,7 @@ bwfm_pci_intr(caddr_t arg1, caddr_t arg2)
 
 	mutex_enter(&bwfm->sc_mtx);
 	if (!sc->sc_initialized || !sc->sc_rings_up) {
+		sc->sc_nintr_unclaimed++;
 		mutex_exit(&bwfm->sc_mtx);
 		return DDI_INTR_UNCLAIMED;
 	}
@@ -672,9 +761,11 @@ bwfm_pci_intr(caddr_t arg1, caddr_t arg2)
 	if (status == 0 && sc->sc_pcireg64)
 		status |= BWFM_PCI_64_PCIE2REG_MAILBOXMASK_INT_D2H_DB;
 	if (status == 0 || status == 0xffffffff) {
+		sc->sc_nintr_unclaimed++;
 		mutex_exit(&bwfm->sc_mtx);
 		return DDI_INTR_UNCLAIMED;
 	}
+	sc->sc_nintr++;
 
 	bwfm_pci_intr_disable(sc);
 	bwfm_pci_intr_ack(sc, status);
@@ -782,11 +873,34 @@ bwfm_pci_msgbuf_query_dcmd(struct bwfm_softc *bwfm, int ifidx,
 	TAILQ_REMOVE(&sc->sc_ioctlq, ctl, next);
 	mutex_exit(&bwfm->sc_mtx);
 
-	if (ctl->m == NULL) {
-		if (!ctl->done) {
-			printf("%s: ioctl 0x%x timed out\\n", DEVNAME(sc), cmd);
-			bwfm_pci_debug_console(sc);
+	if (!ctl->done) {
+		/*
+		 * illumos bring-up: tell "no interrupt" from "no
+		 * completion": the state, then the control completion ring
+		 * read once by hand.
+		 */
+		printf("%s: ioctl 0x%x timed out\\n", DEVNAME(sc), cmd);
+		bwfm_pci_debug_console(sc);
+		bwfm_pci_diag(sc, "ioctl timeout");
+		mutex_enter(&bwfm->sc_mtx);
+		TAILQ_INSERT_TAIL(&sc->sc_ioctlq, ctl, next);
+		{
+			struct mbuf_list pml = MBUF_LIST_INITIALIZER();
+
+			bwfm_pci_ring_rx(sc, &sc->sc_ctrl_complete, &pml);
 		}
+		TAILQ_REMOVE(&sc->sc_ioctlq, ctl, next);
+		mutex_exit(&bwfm->sc_mtx);
+		printf("%s: polled control completions: ioctl %s\\n",
+		    DEVNAME(sc), ctl->done ? "COMPLETED (interrupt missing)" :
+		    "still pending (no completion from the dongle)");
+		bwfm_pci_diag(sc, "after poll");
+		if (ctl->m != NULL)
+			m_freem(ctl->m);
+		free(ctl, M_TEMP, sizeof(*ctl));
+		return 1;
+	}
+	if (ctl->m == NULL) {
 		free(ctl, M_TEMP, sizeof(*ctl));
 		return 1;
 	}

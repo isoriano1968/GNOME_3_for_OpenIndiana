@@ -83,8 +83,10 @@ GATE_ARCHIVE_URL=	\
 	https://github.com/illumos/illumos-gate/archive/$(GATE_COMMIT).tar.gz
 
 # 23512.0: stage 1 probe (not published); 23512.1: stages 2-4, the
-# OpenBSD driver (not published before its first test on the Mac)
-PKG_VERSION=		$(OSNET_VERSION).1
+# OpenBSD driver (tested by hand: stages 1-2 OK, stage 3 ioctl timeout);
+# 23512.2: MSI enabled after chip reset and firmware start, bus master
+# re-set, Linux's order (buffers, mailbox mask, hostready), diagnostics
+PKG_VERSION=		$(OSNET_VERSION).2
 REPO?=			$(HOME)/oi-local-repo
 GATE?=			$(HOME)/src/oi-userland/tools/oi-manifest-gate
 ARCHIVE_DIR?=		$(HOME)/src/oi-userland/archives

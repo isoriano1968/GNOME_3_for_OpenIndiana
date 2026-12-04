@@ -249,6 +249,12 @@ int bwfm_illumos_pci_setup(dev_info_t *d, ddi_acc_handle_t *a,
 	{ return (-1); }
 void bwfm_illumos_pci_teardown(ddi_acc_handle_t *a, bus_space_tag_t *b,
     bus_space_tag_t *c) { }
+void bwfm_illumos_pci_master(ddi_acc_handle_t h) { }
+void
+bwfm_illumos_pci_state(ddi_acc_handle_t h, uint16_t *c, uint16_t *m)
+{
+	*c = *m = 0;
+}
 int bwfm_illumos_intr_setup(dev_info_t *d, uint_t (*f)(caddr_t, caddr_t),
     caddr_t a, ddi_intr_handle_t *h, uint_t *p, int *c) { return (-1); }
 int bwfm_illumos_intr_enable(ddi_intr_handle_t h, int c) { return (0); }
