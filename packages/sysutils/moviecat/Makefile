@@ -23,7 +23,7 @@
 include ../../../make-rules/shared-macros.mk
 
 COMPONENT_NAME=		moviecat
-COMPONENT_VERSION=	1.2
+COMPONENT_VERSION=	1.3
 COMPONENT_SUMMARY=	Private catalog of the movies on your disks
 COMPONENT_FMRI=		media/moviecat
 COMPONENT_CLASSIFICATION=	Applications/Sound and Video

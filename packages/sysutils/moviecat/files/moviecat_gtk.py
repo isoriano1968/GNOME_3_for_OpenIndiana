@@ -688,7 +688,7 @@ class Window(Adw.ApplicationWindow):
                           "" if d["manual"] else "  (offline)")),
             ("Path" if not d["manual"] else "Location",
              d["relpath"] if d["network"] else d["path"]),
-            ("Stream", d["path"] if d["network"] else ""),
+            ("Stream", d["stream"]),
             ("File", d["name"] if not d["manual"] else ""),
             ("Notes", d["notes"]),
             ("Missing", time.strftime(

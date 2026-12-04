@@ -56,7 +56,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-VERSION = "1.2"
+VERSION = "1.3"
 VIDEO_EXT = {".mp4", ".mkv", ".avi", ".wmv", ".mov", ".m4v", ".webm",
              ".mpg", ".mpeg", ".flv", ".ts"}
 CHUNK = 1 << 20
@@ -445,6 +445,11 @@ MIGRATIONS = [
     ("disks", "uuid", "TEXT"),
     # 1.2: DLNA entries: the stream URL (http-get res)
     ("files", "url", "TEXT"),
+    # 1.3: the DLNA location of an entry whose file is on a disk too
+    # (SMB share of the same storage): one entry, two locations
+    ("files", "dlna_disk", "TEXT"),
+    ("files", "dlna_rel", "TEXT"),
+    ("disks", "host", "TEXT"),
     ("roots", "last_scan", "REAL"),
     ("roots", "last_found", "INTEGER"),
     ("roots", "last_errors", "INTEGER"),
@@ -533,10 +538,21 @@ def fingerprint(path, size):
     return "%d:%s" % (size, h.hexdigest()[:20])
 
 
+PROBE = True       # scan --no-probe: no length/picture size this time
+
+
+def can_probe():
+    return PROBE and bool(which("ffprobe") or which("gst-discoverer-1.0"))
+
+
 def probe(path):
+    """(duration s, width, height) of a video, from ffprobe or, without
+    it, GStreamer's gst-discoverer-1.0; (None, None, None) if neither."""
+    if not PROBE:
+        return None, None, None
     exe = which("ffprobe")
     if not exe:
-        return None, None, None
+        return _gst_probe(path)
     try:
         out = subprocess.run(
             [exe, "-v", "error", "-select_streams", "v:0", "-show_entries",
@@ -548,6 +564,30 @@ def probe(path):
         return dur, st.get("width"), st.get("height")
     except (OSError, ValueError, subprocess.SubprocessError):
         return None, None, None
+
+
+def _gst_probe(path):
+    exe = which("gst-discoverer-1.0")
+    if not exe:
+        return None, None, None
+    try:
+        out = subprocess.run([exe, "-v", "-t", "60", path],
+                             capture_output=True, text=True,
+                             timeout=90).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None, None, None
+    dur = w = h = None
+    m = re.search(r"(?m)^\s*Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", out)
+    if m:
+        dur = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + \
+            float(m.group(3))
+        dur = dur or None
+    # the first video stream's Width/Height
+    v = re.search(r"(?ms)video #\d+:.*?^\s*Width:\s*(\d+).*?^\s*Height:"
+                  r"\s*(\d+)", out)
+    if v:
+        w, h = int(v.group(1)), int(v.group(2))
+    return dur, w, h
 
 
 _which = {}
@@ -660,8 +700,9 @@ def store_file(db, did, rel, root_rel, name, size, mtime, fp, dur, w, h,
         db.execute("UPDATE files SET name=?, size=?, mtime=?, fingerprint=?, "
                    "duration=?, width=?, height=?, studio=?, studio_raw=?, "
                    "studio_dir=?, site=?, title=?, performers=?, "
-                   "performers_raw=?, resolution=?, code=?, norm=?, url=?, "
-                   "missing_since=NULL WHERE id=?", vals + (old["id"],))
+                   "performers_raw=?, resolution=?, code=?, norm=?, "
+                   "url=coalesce(?, url), missing_since=NULL WHERE id=?",
+                   vals + (old["id"],))
         fts_set(db, old["id"], old["norm"], text)
         return True
     cur = db.execute(
@@ -729,6 +770,8 @@ def scan_root(db, root, quiet=False):
                    "total=?, uuid=coalesce(?, uuid) WHERE id=?",
                    (vol["label"], vol["fstype"], mp, vol["total"],
                     vol["uuid"], did))
+    db.execute("UPDATE disks SET host=? WHERE id=?",
+               (host_of(vol["special"]) or None, did))
     db.execute("INSERT OR IGNORE INTO roots (disk_id, rel, path) "
                "VALUES (?,?,?)", (did, root_rel, root))
     db.execute("UPDATE roots SET path=? WHERE disk_id=? AND rel=?",
@@ -740,7 +783,7 @@ def scan_root(db, root, quiet=False):
     prefix = root_rel + "/" if root_rel else ""
     seen = set()
     errors = []
-    new = changed = back = 0
+    new = changed = back = probed = 0
 
     def onerror(e):
         errors.append("%s: %s" % (e.filename, e.strerror or e))
@@ -766,6 +809,19 @@ def scan_root(db, root, quiet=False):
                 back += 1
             if old and old["size"] == st.st_size and \
                     abs(old["mtime"] - st.st_mtime) < 1:
+                if old["duration"] is None and can_probe():
+                    # length/size of picture for entries from before
+                    dur, w, h = probe(full)
+                    db.execute("UPDATE files SET duration=?, width=?, "
+                               "height=?, resolution=CASE resolution WHEN '' "
+                               "THEN ? ELSE resolution END WHERE id=?",
+                               (dur or 0, w, h, res_from_height(h),
+                                old["id"]))
+                    probed += 1
+                    if probed % 50 == 0:
+                        db.commit()
+                        if not quiet:
+                            print("  ... %d probed" % probed, file=sys.stderr)
                 if not old["studio_dir"] and not old["edited"]:
                     # entries from 1.0: fill in the studio folder
                     meta = parse_name(rel, root_rel)
@@ -778,6 +834,8 @@ def scan_root(db, root, quiet=False):
             try:
                 fp = fingerprint(full, st.st_size)
                 dur, w, h = probe(full)
+                if dur is None and can_probe():
+                    dur = 0             # tried: no length known
                 if store_file(db, did, rel, root_rel, fn, st.st_size,
                               st.st_mtime, fp, dur, w, h, old, now, aliases):
                     changed += 1
@@ -1079,6 +1137,9 @@ def scan_dlna(db, desc, quiet=False):
     aliases = load_aliases(db)
     known = {r["relpath"]: r for r in db.execute(
         "SELECT * FROM files WHERE disk_id=?", (did,))}
+    # entries whose file was found on a disk (SMB share of this storage)
+    linked = {r["dlna_rel"]: r for r in db.execute(
+        "SELECT * FROM files WHERE dlna_disk=?", (did,))}
     errors, seen = [], set()
     new = changed = back = 0
     # a server sharing one folder shows it as the only top container:
@@ -1100,6 +1161,11 @@ def scan_dlna(db, desc, quiet=False):
         if rel in seen:                       # same title twice in a folder
             rel = "%s#%s" % (rel, it["id"])
         seen.add(rel)
+        if rel in linked:
+            if linked[rel]["url"] != it["url"]:
+                db.execute("UPDATE files SET url=? WHERE id=?",
+                           (it["url"], linked[rel]["id"]))
+            continue
         old = known.get(rel)
         if old and old["missing_since"]:
             db.execute("UPDATE files SET missing_since=NULL WHERE id=?",
@@ -1129,6 +1195,12 @@ def scan_dlna(db, desc, quiet=False):
                 print("  ... %d items" % (new + changed), file=sys.stderr)
     db.commit()
     gone, note = mark_missing(db, known, "", seen, errors, now)
+    if not errors and seen:
+        # the server no longer offers it: the entry keeps its file
+        for rel, r in linked.items():
+            if rel not in seen:
+                db.execute("UPDATE files SET dlna_disk=NULL, dlna_rel=NULL, "
+                           "url=NULL WHERE id=?", (r["id"],))
     db.execute("UPDATE disks SET last_scan=? WHERE id=?", (now, did))
     db.execute("UPDATE roots SET last_scan=?, last_found=?, last_errors=? "
                "WHERE disk_id=?", (now, len(seen), len(errors), did))
@@ -1185,6 +1257,103 @@ def dlna_play_url(url, location):
     if u.hostname == l.hostname and u.netloc != l.netloc:
         return u._replace(netloc=l.netloc).geturl()
     return url
+
+
+def host_of(special_or_url):
+    """Server address of an SMB/NFS mount source or of a URL."""
+    import urllib.parse
+    s = special_or_url or ""
+    if "://" in s:
+        return urllib.parse.urlparse(s).hostname or ""
+    m = re.match(r"^//(?:[^@/]*@)?([^/]+)/", s)          # smbfs
+    if m:
+        return m.group(1).lower()
+    m = re.match(r"^([^:/]+):/", s)                        # nfs
+    return m.group(1).lower() if m else ""
+
+
+def _link_key(rel, size):
+    parts = rel.split("/")
+    stem = os.path.splitext(parts[-1])[0]
+    return (_squash(parts[-2]) if len(parts) > 1 else "", _squash(stem),
+            size)
+
+
+def link_same_storage(db):
+    """A media server and a disk mounted from the same machine (the SMB
+    share of the storage the server streams from) hold the same files:
+    make one entry per video with both locations.  The disk entry has the
+    details (size, fingerprint, length); the user's edits of either are
+    kept.  Pairs are matched by folder, file name and size.  Returns the
+    number of entries merged."""
+    servers = db.execute("SELECT id, mountpoint FROM disks WHERE id LIKE "
+                         "'dlna:%'").fetchall()
+    merged = 0
+    for srv in servers:
+        host = host_of(srv["mountpoint"])
+        disks = [d["id"] for d in db.execute(
+            "SELECT id FROM disks WHERE host=?", (host,))] if host else []
+        if not disks:
+            continue
+        byk = {}
+        for r in db.execute("SELECT * FROM files WHERE disk_id=?",
+                            (srv["id"],)):
+            byk.setdefault(_link_key(r["relpath"].split("#")[0], r["size"]),
+                           []).append(r)
+        q = "SELECT * FROM files WHERE disk_id IN (%s) AND dlna_disk IS " \
+            "NULL" % ",".join("?" * len(disks))
+        for f in db.execute(q, disks).fetchall():
+            cand = byk.get(_link_key(f["relpath"], f["size"]))
+            if not cand:
+                continue
+            d = cand.pop(0)
+            _merge_into(db, f, d)
+            merged += 1
+    db.commit()
+    if merged:
+        write_log(db, ["linked %d DLNA entries with their files" % merged])
+    return merged
+
+
+def _merge_into(db, f, d):
+    """Entry D (DLNA) goes into F (file): F gets D's location and, where
+    F has none, D's user data."""
+    up = dict(f)
+    if d["edited"] and not f["edited"]:
+        for k in ("title", "studio", "site", "performers"):
+            up[k] = d[k]
+        up["edited"] = 1
+    tags = [t.strip() for t in (f["tags"] or "").split(",") if t.strip()]
+    tags += [t.strip() for t in (d["tags"] or "").split(",")
+             if t.strip() and t.strip() not in tags]
+    up["tags"] = ", ".join(tags)
+    notes = [n for n in (f["notes"], d["notes"]) if n]
+    up["notes"] = "\n".join(dict.fromkeys(notes))
+    up["rating"] = max(f["rating"] or 0, d["rating"] or 0)
+    text = search_text(up)
+    db.execute("UPDATE files SET title=?, studio=?, site=?, performers=?, "
+               "tags=?, notes=?, rating=?, edited=?, norm=?, dlna_disk=?, "
+               "dlna_rel=?, url=?, added=min(added, ?) WHERE id=?",
+               (up["title"], up["studio"], up["site"], up["performers"],
+                up["tags"], up["notes"], up["rating"], up["edited"], text,
+                d["disk_id"], d["relpath"], d["url"], d["added"], f["id"]))
+    fts_set(db, f["id"], f["norm"], text)
+    g = db.execute("SELECT grp, best FROM same_movie WHERE fid=?",
+                   (d["id"],)).fetchone()
+    if g and not db.execute("SELECT 1 FROM same_movie WHERE fid=?",
+                            (f["id"],)).fetchone():
+        db.execute("INSERT INTO same_movie VALUES (?,?,?)",
+                   (f["id"], g["grp"], g["best"]))
+    db.execute("DELETE FROM same_movie WHERE fid=?", (d["id"],))
+    for a, b in db.execute("SELECT a, b FROM not_same WHERE a=? OR b=?",
+                           (d["id"], d["id"])).fetchall():
+        o = b if a == d["id"] else a
+        if o != f["id"]:
+            db.execute("INSERT OR IGNORE INTO not_same VALUES (?,?)",
+                       tuple(sorted((o, f["id"]))))
+    db.execute("DELETE FROM not_same WHERE a=? OR b=?", (d["id"], d["id"]))
+    fts_set(db, d["id"], d["norm"], None)
+    db.execute("DELETE FROM files WHERE id=?", (d["id"],))
 
 
 # --------------------------------------------------------------- studios
@@ -1746,22 +1915,37 @@ def online_disks(db):
 
 
 def row_dict(r, online, labels):
+    """An entry for display.  An entry can have two locations: its file
+    (on a disk or share) and a DLNA stream of the same file; Play uses
+    the file when its disk is mounted, else the stream."""
     mp = online.get(r["disk_id"])
+    keys = r.keys()
+    ddisk = r["dlna_disk"] if "dlna_disk" in keys else None
+    smp = online.get(ddisk) if ddisk else None
+    disk = labels.get(r["disk_id"], r["disk_id"])
+    if ddisk:
+        disk += " + " + labels.get(ddisk, ddisk)
+    if is_dlna(r["disk_id"]):
+        path, network, on = dlna_play_url(r["url"], mp), True, bool(mp)
+    elif mp:
+        path, network, on = os.path.join(mp, r["relpath"]), False, True
+    elif smp:
+        path, network, on = dlna_play_url(r["url"], smp), True, True
+    else:
+        path = r["relpath"].split("#")[0] if r["disk_id"] == MANUAL \
+            else r["relpath"]
+        network, on = False, False
     return {
         "title": r["title"], "studio": r["studio"], "site": r["site"],
         "performers": r["performers"], "resolution": r["resolution"],
         "code": r["code"], "name": r["name"], "size": r["size"],
-        "disk": labels.get(r["disk_id"], r["disk_id"]),
-        "online": bool(mp), "relpath": r["relpath"],
-        "path": (dlna_play_url(r["url"], mp) if is_dlna(r["disk_id"])
-                 else os.path.join(mp, r["relpath"]) if mp else
-                 r["relpath"].split("#")[0] if r["disk_id"] == MANUAL
-                 else r["relpath"]),
+        "disk": disk, "online": on, "relpath": r["relpath"], "path": path,
         "duration": r["duration"], "id": r["id"], "tags": r["tags"],
         "notes": r["notes"], "rating": r["rating"],
         "manual": r["disk_id"] == MANUAL,
         "missing": bool(r["missing_since"]),
-        "network": is_dlna(r["disk_id"]),
+        "network": network,
+        "stream": dlna_play_url(r["url"], smp or mp) if r["url"] else "",
         "missing_since": r["missing_since"],
     }
 
@@ -2006,6 +2190,13 @@ def cmd_stats(db):
                     "NULL").fetchone()[0]
     print("%d movies, %s, on %d disk(s); %d file(s) exist more than once"
           % (n, human(s), nd, nfp))
+    nl = db.execute("SELECT count(*) FROM files WHERE dlna_disk IS NOT "
+                    "NULL").fetchone()[0]
+    if nl:
+        print("%d entries are both a file and a DLNA stream" % nl)
+    nd = db.execute("SELECT count(*) FROM files WHERE duration > 0"
+                    ).fetchone()[0]
+    print("%d entries with a known length" % nd)
     if nm:
         print("%d entries marked missing (not found by the last scan of "
               "their disk; moviecat purge-missing)" % nm)
@@ -2108,6 +2299,7 @@ def scan_many(db, roots, quiet=False):
                 failed.append(str(e))
                 write_log(db, ["scan refused: %s" % e])
                 print("moviecat: %s" % e, file=sys.stderr)
+        link_same_storage(db)
         learn_studios(db)
         apply_aliases(db)
     finally:
@@ -2150,6 +2342,9 @@ def main(argv=None):
     p = sub.add_parser("scan", help="catalog folders/disks")
     p.add_argument("roots", nargs="*")
     p.add_argument("-q", "--quiet", action="store_true")
+    p.add_argument("--no-probe", action="store_true",
+                   help="skip length/picture size (ffprobe or "
+                   "gst-discoverer); a later scan fills them in")
     p = sub.add_parser("scan-dlna", help="catalog the videos of a DLNA/UPnP "
                        "media server")
     p.add_argument("host", nargs="?", help="address (default: the known "
@@ -2211,6 +2406,9 @@ def main(argv=None):
     db = open_db(a.db)
     rc = 0
     online = lambda: online_disks(db)  # noqa: E731
+    global PROBE
+    if getattr(a, "no_probe", False):
+        PROBE = False
     if a.cmd in ("scan", "scan-dlna"):
         if a.cmd == "scan-dlna":
             if a.list:

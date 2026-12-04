@@ -431,5 +431,57 @@ class Dlna(Base):
         self.assertTrue(any(len(g) == 2 for g in groups))
 
 
+    def test_share_and_server_become_one_entry(self):
+        self.dscan()
+        rows = self.rows()
+        dl = rows["Sunny Day Jane Doe 1on1.mp4"]
+        mc.update_meta(self.db, dl["id"], {"tags": "fav", "rating": 4})
+        # the same storage mounted as a share: same folders, names, sizes
+        touch(os.path.join(self.root, "Share", "AcmeFilms",
+                           "Sunny Day Jane Doe 1on1.mp4"), b"a" * 1000)
+        touch(os.path.join(self.root, "Share", "AcmeFilms",
+                           "Rainy Night Kim Lee.mp4"), b"b" * 2000)
+        touch(os.path.join(self.root, "Share", "Other",
+                           "Blue Lake Ann Smith.mp4"), b"c" * 2999)  # size!
+        res = self.scan()
+        self.db.execute("UPDATE disks SET host='127.0.0.1' WHERE id=?",
+                        (res["disk"],))
+        self.assertEqual(mc.link_same_storage(self.db), 2)
+        rows = self.db.execute("SELECT * FROM files").fetchall()
+        self.assertEqual(len(rows), 4)    # 2 merged, 1 DLNA, 1 file only
+        m = [r for r in rows if r["name"] == "Sunny Day Jane Doe 1on1.mp4"]
+        self.assertEqual(len(m), 1)
+        m = m[0]
+        self.assertEqual(m["disk_id"], res["disk"])
+        self.assertEqual(m["dlna_disk"], "dlna:uuid:test-1234")
+        self.assertTrue(m["url"].endswith("/web/100.mp4"))
+        self.assertEqual((m["tags"], m["rating"]), ("fav", 4))
+        self.assertFalse(m["fingerprint"].startswith("dlna:"))
+        # re-scans of both keep one entry
+        self.assertEqual(self.dscan()["new"], 0)
+        self.scan()
+        self.assertEqual(self.db.execute("SELECT count(*) FROM files")
+                         .fetchone()[0], 4)
+        on = mc.online_disks(self.db)
+        d = mc.row_dict(m, on, mc.labels_of(self.db))
+        self.assertFalse(d["network"])           # the file is there: file
+        self.assertTrue(d["path"].endswith("Sunny Day Jane Doe 1on1.mp4"))
+        on.pop(res["disk"], None)                # share not mounted: stream
+        d = mc.row_dict(m, on, mc.labels_of(self.db))
+        self.assertTrue(d["network"] and d["path"].startswith("http://"))
+
+    def test_gst_output_parsed(self):
+        import unittest.mock as um
+        out = ("Properties:\n  Duration: 0:49:43.045000000\n  Seekable: yes\n"
+               "  Stream information:\n    container #0: Quicktime\n"
+               "      video #1: H.264\n        Width: 1280\n"
+               "        Height: 720\n")
+        with um.patch.object(mc, "which", lambda n: "/x/" + n
+                             if n == "gst-discoverer-1.0" else None), \
+                um.patch.object(mc.subprocess, "run",
+                                lambda *a, **k: um.Mock(stdout=out)):
+            self.assertEqual(mc.probe("/f.mp4"), (2983.045, 1280, 720))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
