@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Movie Catalog
+GenericName=Video Catalog
+Comment=Find out quickly whether a movie is already on one of your disks
+Exec=moviecat-gtk
+Icon=io.github.isoriano1968.MovieCat
+Terminal=false
+Categories=AudioVideo;Video;
+Keywords=movie;video;film;catalog;disk;duplicate;
+StartupNotify=true
+StartupWMClass=io.github.isoriano1968.MovieCat

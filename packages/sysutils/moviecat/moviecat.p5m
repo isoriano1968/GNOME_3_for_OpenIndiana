@@ -1,0 +1,38 @@
+#
+# This file and its contents are supplied under the terms of the
+# Common Development and Distribution License ("CDDL"), version 1.0.
+# You may only use this file in accordance with the terms of version
+# 1.0 of the CDDL.
+#
+# A full copy of the text of the CDDL should have accompanied this
+# source.  A copy of the CDDL is also available via the Internet at
+# http://www.illumos.org/license/CDDL.
+#
+
+#
+# Copyright 2026 isoriano1968
+#
+
+set name=pkg.fmri value=pkg:/$(COMPONENT_FMRI)@$(COMPONENT_VERSION),$(BUILD_VERSION)
+set name=pkg.summary value="$(COMPONENT_SUMMARY)"
+set name=pkg.description \
+    value="moviecat keeps a local SQLite catalog of the video files on your disks (disk, path, size, studio, performers, resolution, a content fingerprint for duplicates) so you can check whether you already have a movie, even when its disk is not attached. Command line tool moviecat and GTK 4 app Movie Catalog. Nothing is sent anywhere."
+set name=info.classification value="$(COMPONENT_CLASSIFICATION)"
+set name=org.opensolaris.consolidation value=$(CONSOLIDATION)
+
+license $(COMPONENT_LICENSE_FILE) license='$(COMPONENT_LICENSE)'
+
+file files/moviecat.py path=usr/lib/moviecat/moviecat.py mode=0555
+file files/moviecat_gtk.py path=usr/lib/moviecat/moviecat_gtk.py mode=0555
+link path=usr/bin/moviecat target=../lib/moviecat/moviecat.py
+link path=usr/bin/moviecat-gtk target=../lib/moviecat/moviecat_gtk.py
+file files/io.github.isoriano1968.MovieCat.desktop \
+    path=usr/share/applications/io.github.isoriano1968.MovieCat.desktop
+file files/io.github.isoriano1968.MovieCat.svg \
+    path=usr/share/icons/hicolor/scalable/apps/io.github.isoriano1968.MovieCat.svg
+
+depend type=require fmri=pkg:/runtime/python-39
+depend type=require fmri=pkg:/library/python/pygobject-39
+depend type=require fmri=pkg:/library/desktop/gtk4
+depend type=require fmri=pkg:/library/desktop/libadwaita
+depend type=require fmri=pkg:/desktop/xdg/xdg-utils
