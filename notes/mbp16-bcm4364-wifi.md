@@ -250,3 +250,15 @@ are tried -> fix in osnet, not by renaming files.
 3. Then: RSSI/rate from sta_info for dladm show-wifi, scan while connected,
    D3/suspend (9003), bwfm(4D) man page, publish driver/network/bwfm,
    upstream (illumos-gate + the OpenBSD fixes to tech@).
+
+## 2026-12-04: first hardware runs on the MacBook Pro 16,1 (BE openindiana-mbp16-23512-4)
+- Stage 1 (23512.1): chip 4364 rev 4 (4364b3), RAM 0x140000, OTP HRPN/m/7.9, SKU X3, board apple,bali.
+- Stage 2: firmware brcmfmac4364b3-pcie.apple,bali.bin + bali-HRPN-m.txt + clm/txcap,
+  RTE (PCIE-MSG_BUF) 9.30.514.0.32.5.94, shared v7 flags 0x78010007, hostready:Y.
+- Stage 3 failed with 23512.1/.2 (ioctl timeout; dongle read nothing from the rings):
+  PCIe2 regs via the BAR0+0x2000 copy (OpenBSD, core rev >= 64) and HOST_CAP writes.
+  23512.3 (Linux way: PCIe2 core via the BAR0 window, no HOST_CAP for rev < 64): MAC 3c:22:fb:29:51:cd.
+- Stage 4: scan 14 networks; WPA2 to FAST_APPLE (2.4 GHz, g) and VERYFAST_APPLE (5 GHz, a),
+  DHCP, ping 0 % loss. Installed as package driver/network/bwfm 23512.3.
+- wifi-join:default = bwfm0 / VERYFAST_APPLE / secobj wifikey; wifi-join:usb = urtwn1 / FAST_APPLE fallback.
+- Open: rate reported as 6Mb (show-wifi), throughput test, suspend, bwfm(4D) man page, upstream.
