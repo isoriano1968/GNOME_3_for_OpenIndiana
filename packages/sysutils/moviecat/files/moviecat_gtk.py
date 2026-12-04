@@ -184,6 +184,11 @@ class Window(Adw.ApplicationWindow):
                                      "(new and changed files only)")
         self.rescan_btn.connect("clicked", lambda *_: self.run_scan([]))
         hb.pack_start(self.rescan_btn)
+        net_btn = Gtk.Button(icon_name="network-server-symbolic",
+                             tooltip_text="Add a network source (DLNA/UPnP "
+                             "media server)")
+        net_btn.connect("clicked", lambda *_: self.add_network_source())
+        hb.pack_start(net_btn)
         man_btn = Gtk.Button(icon_name="list-add-symbolic",
                              tooltip_text="Add a movie by hand")
         man_btn.connect("clicked", self.on_add_manual)
@@ -645,7 +650,8 @@ class Window(Adw.ApplicationWindow):
         play = Gtk.Button(label="Play", sensitive=d["online"])
         play.add_css_class("suggested-action")
         play.connect("clicked", lambda *_: self.play(d))
-        fold = Gtk.Button(label="Open folder", sensitive=d["online"])
+        fold = Gtk.Button(label="Open folder",
+                          sensitive=d["online"] and not d["network"])
         fold.connect("clicked", lambda *_: self.open_folder(d))
         edit = Gtk.Button(label="Edit…")
         edit.connect("clicked", lambda *_: self.edit(d))
@@ -676,9 +682,13 @@ class Window(Adw.ApplicationWindow):
             ("Duration", fmt_dur(d["duration"])),
             ("Size", core.human(d["size"]) if d["size"] else ""),
             ("Scene code", d["code"]),
-            ("Disk", d["disk"] + ("  (mounted)" if d["online"] else
-                                  "" if d["manual"] else "  (offline)")),
-            ("Path" if not d["manual"] else "Location", d["path"]),
+            ("Disk" if not d["network"] else "Media server",
+             d["disk"] + ("  (reachable)" if d["online"] and d["network"]
+                          else "  (mounted)" if d["online"] else
+                          "" if d["manual"] else "  (offline)")),
+            ("Path" if not d["manual"] else "Location",
+             d["relpath"] if d["network"] else d["path"]),
+            ("Stream", d["path"] if d["network"] else ""),
             ("File", d["name"] if not d["manual"] else ""),
             ("Notes", d["notes"]),
             ("Missing", time.strftime(
@@ -1057,13 +1067,19 @@ class Window(Adw.ApplicationWindow):
             self.toast("Cannot open: %s" % e.message)
 
     def play(self, d):
-        if d["online"] and os.path.exists(d["path"]):
+        if d.get("network") and d["online"]:
+            try:
+                Gio.AppInfo.launch_default_for_uri(d["path"], None)
+            except GLib.Error as e:
+                self.toast("Cannot play: %s" % e.message)
+        elif d["online"] and os.path.exists(d["path"]):
             self._launch(d["path"])
         else:
-            self.toast("Disk %s is not mounted" % d["disk"])
+            self.toast("%s is not %s" % (d["disk"], "reachable" if
+                                          d.get("network") else "mounted"))
 
     def open_folder(self, d):
-        if d["online"]:
+        if d["online"] and not d.get("network"):
             self._launch(os.path.dirname(d["path"]))
 
     def edit(self, d):
@@ -1119,7 +1135,65 @@ class Window(Adw.ApplicationWindow):
                 self.run_scan([f.get_path()])
         fd.select_folder(self, None, done)
 
-    def run_scan(self, roots):
+    def add_network_source(self):
+        dlg = Adw.Dialog(title="Add network source", content_width=560,
+                         content_height=440)
+        tv = Adw.ToolbarView()
+        tv.add_top_bar(Adw.HeaderBar())
+        page = Adw.PreferencesPage()
+        found = Adw.PreferencesGroup(
+            title="Media servers on the network",
+            description="Searching (SSDP)…")
+        spin = Gtk.Spinner(spinning=True)
+        found.set_header_suffix(spin)
+        page.add(found)
+        manual = Adw.PreferencesGroup(title="Or by address")
+        addr = Adw.EntryRow(title="Address of the media server (e.g. "
+                            "192.168.0.50)")
+        go = Gtk.Button(label="Scan", valign=Gtk.Align.CENTER)
+        go.add_css_class("suggested-action")
+        addr.add_suffix(go)
+        manual.add(addr)
+        page.add(manual)
+        tv.set_content(page)
+        dlg.set_child(tv)
+
+        def start(host):
+            if host:
+                dlg.close()
+                self.run_scan([host], "scan-dlna")
+        go.connect("clicked", lambda *_: start(addr.get_text().strip()))
+        addr.connect("entry-activated",
+                     lambda *_: start(addr.get_text().strip()))
+
+        def show(servers):
+            spin.set_spinning(False)
+            found.set_description(
+                "Pick one to add its videos to the catalog." if servers
+                else "None answered. Enter the address below.")
+            import urllib.parse
+            for d in servers:
+                host = urllib.parse.urlparse(d["location"]).hostname
+                row = Adw.ActionRow(
+                    title=GLib.markup_escape_text(d["name"]),
+                    subtitle=GLib.markup_escape_text(
+                        "%s  ·  %s" % (d["model"], d["location"])))
+                b = Gtk.Button(label="Scan", valign=Gtk.Align.CENTER)
+                b.connect("clicked", lambda *_a, h=host: start(h))
+                row.add_suffix(b)
+                found.add(row)
+            return False
+
+        def work():
+            try:
+                servers = core.find_dlna_server(None, 3.0)
+            except OSError:
+                servers = []
+            GLib.idle_add(show, servers)
+        threading.Thread(target=work, daemon=True).start()
+        dlg.present(self)
+
+    def run_scan(self, roots, command="scan"):
         if self.scanning:
             self.toast("A scan is already running")
             return
@@ -1128,7 +1202,7 @@ class Window(Adw.ApplicationWindow):
         self.rescan_btn.set_sensitive(False)
         self.wtitle.set_subtitle("Scanning…")
         cmd = ["nice", "-n", "19", sys.executable, CORE, "--db", self.dbpath,
-               "scan"] + roots
+               command] + roots
 
         def work():
             try:

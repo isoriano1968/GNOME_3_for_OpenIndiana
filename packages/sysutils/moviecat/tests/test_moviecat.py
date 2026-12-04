@@ -279,5 +279,157 @@ class Similarity(Base):
         self.assertTrue(grp[0]["confirmed"])
 
 
+class FakeMediaServer:
+    """A tiny UPnP ContentDirectory on 127.0.0.1 with synthetic items."""
+
+    def __init__(self):
+        import http.server
+        import threading
+        self.tree = {
+            "0": [("c", "1", "Share")],
+            "1": [("c", "10", "AcmeFilms"), ("c", "11", "Other")],
+            "10": [("i", "100", "Sunny Day Jane Doe 1on1", 1000, "0:20:00.000"),
+                   ("i", "101", "Rainy Night Kim Lee.mp4", 2000, None)],
+            "11": [("i", "110", "Blue Lake Ann Smith", 3000, "0:30:00")],
+        }
+        self.fail = set()
+        srv = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                port = self.server.server_address[1]
+                body = (
+                    '<?xml version="1.0"?><root xmlns="urn:schemas-upnp-org:'
+                    'device-1-0"><URLBase>http://127.0.0.1:%d/</URLBase>'
+                    '<device><friendlyName>Test Server</friendlyName>'
+                    '<UDN>uuid:test-1234</UDN><modelName>fake</modelName>'
+                    '<serviceList><service><serviceType>urn:schemas-upnp-org'
+                    ':service:ContentDirectory:1</serviceType><controlURL>'
+                    '/cds</controlURL></service></serviceList></device>'
+                    '</root>' % port).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                import re
+                from xml.sax.saxutils import escape
+                data = self.rfile.read(int(self.headers["Content-Length"]))
+                oid = re.search(rb"<ObjectID>(.*?)</ObjectID>", data).group(
+                    1).decode()
+                start = int(re.search(rb"<StartingIndex>(\d+)", data).group(1))
+                if oid in srv.fail:
+                    self.send_response(500)
+                    self.end_headers()
+                    return
+                kids = srv.tree.get(oid, [])
+                page = kids[start:start + 1]      # one per page: paging
+                port = self.server.server_address[1]
+                didl = ['<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0'
+                        '/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/'
+                        '1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0'
+                        '/upnp/">']
+                for k in page:
+                    if k[0] == "c":
+                        didl.append('<container id="%s" parentID="%s"><dc:'
+                                    'title>%s</dc:title><upnp:class>object.'
+                                    'container.storageFolder</upnp:class>'
+                                    '</container>' % (k[1], oid, k[2]))
+                    else:
+                        dur = ' duration="%s"' % k[4] if k[4] else ""
+                        didl.append(
+                            '<item id="%s" parentID="%s"><dc:title>%s</dc:'
+                            'title><upnp:class>object.item.videoItem</upnp:'
+                            'class><res protocolInfo="http-get:*:video/mp4:*"'
+                            ' size="%d"%s>http://127.0.0.1:%d/web/%s.mp4</res>'
+                            '</item>' % (k[1], oid, k[2], k[3], dur, port,
+                                         k[1]))
+                didl.append("</DIDL-Lite>")
+                body = (
+                    '<?xml version="1.0"?><s:Envelope xmlns:s="http://'
+                    'schemas.xmlsoap.org/soap/envelope/"><s:Body><u:Browse'
+                    'Response xmlns:u="urn:schemas-upnp-org:service:'
+                    'ContentDirectory:1"><Result>%s</Result><NumberReturned>'
+                    '%d</NumberReturned><TotalMatches>%d</TotalMatches>'
+                    '</u:BrowseResponse></s:Body></s:Envelope>' % (
+                        escape("".join(didl)), len(page), len(kids))).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.httpd = http.server.HTTPServer(("127.0.0.1", 0), H)
+        self.port = self.httpd.server_address[1]
+        self.t = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.t.start()
+        self.location = "http://127.0.0.1:%d/description.xml" % self.port
+
+    def stop(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+class Dlna(Base):
+    def setUp(self):
+        super().setUp()
+        self.srv = FakeMediaServer()
+        self.desc = mc.dlna_description(self.srv.location)
+
+    def tearDown(self):
+        self.srv.stop()
+        super().tearDown()
+
+    def dscan(self):
+        return mc.scan_many(self.db, [self.desc], quiet=True)[0][0]
+
+    def test_scan_incremental_and_safe(self):
+        self.assertEqual(self.desc["name"], "Test Server")
+        res = self.dscan()
+        self.assertEqual((res["found"], res["new"], res["errors"]),
+                         (3, 3, []))
+        rows = self.rows()
+        r = rows["Sunny Day Jane Doe 1on1.mp4"]
+        self.assertEqual(r["disk_id"], "dlna:uuid:test-1234")
+        self.assertEqual(r["studio"], "AcmeFilms")    # share folder skipped
+        self.assertEqual(r["duration"], 1200)
+        self.assertTrue(r["url"].endswith("/web/100.mp4"))
+        self.assertEqual(self.dscan()["new"], 0)
+        # one container fails: nothing marked missing
+        self.srv.fail.add("11")
+        res = self.dscan()
+        self.assertTrue(res["errors"])
+        self.assertEqual(res["missing"], 0)
+        self.srv.fail.clear()
+        # an item really gone: marked missing, not deleted
+        del self.srv.tree["11"][0]
+        self.assertEqual(self.dscan()["missing"], 1)
+        self.assertEqual(len(self.rows()), 3)
+
+    def test_online_play_url_and_dupes(self):
+        self.dscan()
+        on = mc.online_disks(self.db)
+        self.assertIn("dlna:uuid:test-1234", on)
+        r = self.rows()["Rainy Night Kim Lee.mp4"]
+        d = mc.row_dict(r, on, mc.labels_of(self.db))
+        self.assertTrue(d["online"] and d["network"])
+        self.assertTrue(d["path"].startswith("http://127.0.0.1:%d/"
+                                             % self.srv.port))
+        # the server came back on another port
+        self.assertEqual(mc.dlna_play_url(
+            "http://10.0.0.5:1111/web/1.mp4",
+            "http://10.0.0.5:2222/description.xml"),
+            "http://10.0.0.5:2222/web/1.mp4")
+        # the same file on a disk: same size and name
+        touch(os.path.join(self.root, "AcmeFilms", "Rainy Night Kim Lee.mp4"),
+              b"y" * 2000)
+        self.scan()
+        groups = mc.dupe_groups(self.db)
+        self.assertTrue(any(len(g) == 2 for g in groups))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
