@@ -86,7 +86,9 @@ GATE_ARCHIVE_URL=	\
 # OpenBSD driver (tested by hand: stages 1-2 OK, stage 3 ioctl timeout);
 # 23512.2: MSI enabled after chip reset and firmware start, bus master
 # re-set, Linux's order (buffers, mailbox mask, hostready), diagnostics
-PKG_VERSION=		$(OSNET_VERSION).2
+# 23512.3: PCIe2 registers through the BAR0 window and no host
+# capabilities (as Linux) for PCIe2 cores < rev 64; TCM ringinfo diag
+PKG_VERSION=		$(OSNET_VERSION).3
 REPO?=			$(HOME)/oi-local-repo
 GATE?=			$(HOME)/src/oi-userland/tools/oi-manifest-gate
 ARCHIVE_DIR?=		$(HOME)/src/oi-userland/archives

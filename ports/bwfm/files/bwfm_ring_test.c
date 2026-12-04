@@ -55,7 +55,7 @@ void
 test_reg_write4(caddr_t h, size_t o, uint32_t v)
 {
 	*(volatile uint32_t *)(h + o) = v;
-	if (h == (caddr_t)regs + 0x2000 &&
+	if (h == (caddr_t)regs &&
 	    (o == BWFM_PCI_PCIE2REG_H2D_MAILBOX_0 ||
 	    o == BWFM_PCI_64_PCIE2REG_H2D_MAILBOX_0))
 		doorbells++;
@@ -289,7 +289,7 @@ mk_softc(int dma_idx_sz)
 	sc->sc_tcm_ioh = (caddr_t)tcm;
 	sc->sc_tcm_ios = TCM_SIZE;
 	sc->sc_reg_ioh = (caddr_t)regs;
-	sc->sc_pcie_ioh = (caddr_t)regs + 0x2000;
+	sc->sc_pcie_ioh = (caddr_t)regs;	/* window (rev < 64) */
 	mutex_init(&sc->sc_sc.sc_mtx, NULL, MUTEX_DRIVER, NULL);
 	cv_init(&sc->sc_sc.sc_ioctl_cv, NULL, CV_DRIVER, NULL);
 	TAILQ_INIT(&sc->sc_ioctlq);

@@ -125,7 +125,13 @@ bwfm_pci_attach(dev_info_t *dip)
 	    &sc->sc_tcm_ioh, &sc->sc_tcm_ios) != 0)
 		goto fail;
 	sc->sc_pcie_iot = sc->sc_reg_iot;
-	sc->sc_pcie_ioh = sc->sc_reg_ioh + 0x2000;
+	/*
+	 * The PCIe2 core's registers: through the BAR0 window with the
+	 * PCIe2 core selected, as Linux (brcmf_pcie_read/write_reg32);
+	 * OpenBSD's 0x2000 enumeration-space alias only for cores of
+	 * rev >= 64 (bwfm_pci_buscore_reset), the chips it was made for.
+	 */
+	sc->sc_pcie_ioh = sc->sc_reg_ioh;
 
 	if (bwfm_illumos_intr_setup(dip, bwfm_pci_intr, (caddr_t)sc,
 	    &sc->sc_intrh, &sc->sc_intr_pri, &sc->sc_intr_cap) != 0)
@@ -738,6 +744,53 @@ bwfm_pci_diag(struct bwfm_pci_softc *sc, const char *when)
 	    sc->sc_tcm_ioh, sc->sc_htod_mb_data_addr) : 0,
 	    sc->sc_dtoh_mb_data_addr ? bus_space_read_4(sc->sc_tcm_iot,
 	    sc->sc_tcm_ioh, sc->sc_dtoh_mb_data_addr) : 0);
+	{
+		struct bwfm_pci_ringinfo ri;
+		uint32_t rm;
+
+		bus_space_read_region_1(sc->sc_tcm_iot, sc->sc_tcm_ioh,
+		    sc->sc_ring_info_addr, (void *)&ri, sizeof(ri));
+		rm = letoh32(ri.ringmem);
+		printf("%s: diag %s: TCM ringinfo at 0x%x: ringmem 0x%x "
+		    "h2d w 0x%x:%08x r 0x%x:%08x d2h w 0x%x:%08x r 0x%x:%08x "
+		    "(idx buf 0x%llx), max sub %u flow %u compl %u, "
+		    "host_cap 0x%x\\n", DEVNAME(sc), when,
+		    sc->sc_ring_info_addr, rm,
+		    letoh32(ri.h2d_w_idx_hostaddr_high),
+		    letoh32(ri.h2d_w_idx_hostaddr_low),
+		    letoh32(ri.h2d_r_idx_hostaddr_high),
+		    letoh32(ri.h2d_r_idx_hostaddr_low),
+		    letoh32(ri.d2h_w_idx_hostaddr_high),
+		    letoh32(ri.d2h_w_idx_hostaddr_low),
+		    letoh32(ri.d2h_r_idx_hostaddr_high),
+		    letoh32(ri.d2h_r_idx_hostaddr_low),
+		    sc->sc_dma_idx_buf ? (unsigned long long)
+		    BWFM_PCI_DMA_DVA(sc->sc_dma_idx_buf) : 0ULL,
+		    letoh16(ri.max_submissionrings),
+		    letoh16(ri.max_flowrings),
+		    letoh16(ri.max_completionrings),
+		    bus_space_read_4(sc->sc_tcm_iot, sc->sc_tcm_ioh,
+		    sc->sc_shared_address + BWFM_SHARED_HOST_CAP));
+		printf("%s: diag %s: TCM ctrl submit ring 0x%x:%08x max %u "
+		    "len %u (host 0x%llx), ctrl complete 0x%x:%08x, "
+		    "ring_info_addr in shared 0x%x\\n", DEVNAME(sc), when,
+		    bus_space_read_4(sc->sc_tcm_iot, sc->sc_tcm_ioh,
+		    rm + BWFM_RING_MEM_BASE_ADDR_HIGH),
+		    bus_space_read_4(sc->sc_tcm_iot, sc->sc_tcm_ioh,
+		    rm + BWFM_RING_MEM_BASE_ADDR_LOW),
+		    bus_space_read_2(sc->sc_tcm_iot, sc->sc_tcm_ioh,
+		    rm + BWFM_RING_MAX_ITEM),
+		    bus_space_read_2(sc->sc_tcm_iot, sc->sc_tcm_ioh,
+		    rm + BWFM_RING_LEN_ITEMS),
+		    (unsigned long long)BWFM_PCI_DMA_DVA(
+		    sc->sc_ctrl_submit.ring),
+		    bus_space_read_4(sc->sc_tcm_iot, sc->sc_tcm_ioh,
+		    rm + 2 * BWFM_RING_MEM_SZ + BWFM_RING_MEM_BASE_ADDR_HIGH),
+		    bus_space_read_4(sc->sc_tcm_iot, sc->sc_tcm_ioh,
+		    rm + 2 * BWFM_RING_MEM_SZ + BWFM_RING_MEM_BASE_ADDR_LOW),
+		    bus_space_read_4(sc->sc_tcm_iot, sc->sc_tcm_ioh,
+		    sc->sc_shared_address + BWFM_SHARED_RING_INFO_ADDR));
+	}
 }
 
 uint_t
@@ -957,6 +1010,52 @@ e.rep("""		m->m_len = m->m_pkthdr.len = letoh16(event->event_data_len);""",
 e.rep("""		m->m_len = m->m_pkthdr.len = letoh16(rx->data_len);""",
       """		m->m_len = m->m_pkthdr.len = min(letoh16(rx->data_len),
 		    bwfm_mbuf_avail(m));""")
+
+# illumos: rev >= 64 PCIe2 cores use the 0x2000 alias (see the attach)
+e.rep("""	if (core->co_rev >= 64)
+		sc->sc_pcireg64 = 1;
+""", """	if (core->co_rev >= 64) {
+		sc->sc_pcireg64 = 1;
+		sc->sc_pcie_ioh = sc->sc_reg_ioh + 0x2000;
+	}
+""")
+
+# illumos: no host capabilities, as Linux's brcmf_pcie_init_share_ram_info
+# (which works on the 4364 with shared v7): with HOST_CAP written, the
+# firmware announces "hostready:Y" and processed nothing (16,1 test).
+e.rep("""		host_cap = sc->sc_shared_version;
+		if (sc->sc_shared_flags & BWFM_SHARED_INFO_HOSTRDY_DB1)
+			host_cap |= BWFM_SHARED_HOST_CAP_H2D_ENABLE_HOSTRDY;
+		if (sc->sc_shared_flags & BWFM_SHARED_INFO_SHARED_DAR)
+			host_cap |= BWFM_SHARED_HOST_CAP_H2D_DAR;
+		host_cap |= BWFM_SHARED_HOST_CAP_DS_NO_OOB_DW;
+
+		bus_space_write_4(sc->sc_tcm_iot, sc->sc_tcm_ioh,
+		    sc->sc_shared_address + BWFM_SHARED_HOST_CAP, host_cap);
+		bus_space_write_4(sc->sc_tcm_iot, sc->sc_tcm_ioh,
+		    sc->sc_shared_address + BWFM_SHARED_HOST_CAP2, 0);
+	}""", """		/*
+		 * illumos: Linux's brcmf_pcie_init_share_ram_info writes
+		 * no host capabilities and works on the 4364 (shared v7);
+		 * written as OpenBSD does, the 4364 firmware took nothing
+		 * from the rings.  Only the newer chips OpenBSD was made
+		 * for (PCIe2 rev >= 64) get them.
+		 */
+		host_cap = sc->sc_shared_version;
+		if (sc->sc_shared_flags & BWFM_SHARED_INFO_HOSTRDY_DB1)
+			host_cap |= BWFM_SHARED_HOST_CAP_H2D_ENABLE_HOSTRDY;
+		if (sc->sc_shared_flags & BWFM_SHARED_INFO_SHARED_DAR)
+			host_cap |= BWFM_SHARED_HOST_CAP_H2D_DAR;
+		host_cap |= BWFM_SHARED_HOST_CAP_DS_NO_OOB_DW;
+
+		if (sc->sc_pcireg64) {
+			bus_space_write_4(sc->sc_tcm_iot, sc->sc_tcm_ioh,
+			    sc->sc_shared_address + BWFM_SHARED_HOST_CAP,
+			    host_cap);
+			bus_space_write_4(sc->sc_tcm_iot, sc->sc_tcm_ioh,
+			    sc->sc_shared_address + BWFM_SHARED_HOST_CAP2, 0);
+		}
+	}""")
 
 e.s = re.sub(r"(?<![_a-zA-Z])delay\(", "DELAY(", e.s)
 e.save()
