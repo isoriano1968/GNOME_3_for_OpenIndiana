@@ -23,7 +23,7 @@
 include ../../../make-rules/shared-macros.mk
 
 COMPONENT_NAME=		moviecat
-COMPONENT_VERSION=	1.0
+COMPONENT_VERSION=	1.1
 COMPONENT_SUMMARY=	Private catalog of the movies on your disks
 COMPONENT_FMRI=		media/moviecat
 COMPONENT_CLASSIFICATION=	Applications/Sound and Video
@@ -53,7 +53,10 @@ build:: $(BUILD_DIR)/.prep
 
 install: $(BUILD_DIR)/.prep
 
-test: $(NO_TESTS)
+# unit tests (synthetic names only): scan safety, disk identity, studio
+# aliases, re-release similarity
+test: $(BUILD_DIR)/.prep
+	/usr/bin/python3.9 $(COMPONENT_DIR)/tests/test_moviecat.py
 
 REQUIRED_PACKAGES += runtime/python-39
 REQUIRED_PACKAGES += library/python/pygobject-39

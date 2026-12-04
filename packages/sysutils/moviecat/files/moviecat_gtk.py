@@ -25,6 +25,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import moviecat as core  # noqa: E402
@@ -187,6 +188,21 @@ class Window(Adw.ApplicationWindow):
                              tooltip_text="Add a movie by hand")
         man_btn.connect("clicked", self.on_add_manual)
         hb.pack_start(man_btn)
+        menu = Gio.Menu()
+        menu.append("Possible re-releases…", "win.reloads")
+        menu.append("Look-alike studio names…", "win.suggest")
+        menu.append("Purge missing entries…", "win.purge")
+        menu.append("Scan log", "win.scanlog")
+        hb.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic",
+                                   menu_model=menu, primary=True,
+                                   tooltip_text="Menu"))
+        for name, fn in (("reloads", self.show_reloads),
+                         ("suggest", self.show_suggestions),
+                         ("purge", self.purge_missing),
+                         ("scanlog", lambda *_: self._open_log())):
+            act = Gio.SimpleAction.new(name, None)
+            act.connect("activate", lambda *_a, fn=fn: fn())
+            self.add_action(act)
         self.spinner = Gtk.Spinner()
         hb.pack_end(self.spinner)
         tv.add_top_bar(hb)
@@ -229,6 +245,11 @@ class Window(Adw.ApplicationWindow):
                              lambda *_: [lb.invalidate_filter() for lb in
                                          self.side_lists.values()])
         sbox.append(self.sfilter)
+        self.sugg_btn = Gtk.Button(margin_start=6, margin_end=6,
+                                   margin_bottom=4, visible=False)
+        self.sugg_btn.add_css_class("flat")
+        self.sugg_btn.connect("clicked", lambda *_: self.show_suggestions())
+        sbox.append(self.sugg_btn)
         self.side_lists = {}
         for kind, title, icon in (("studio", "Studios", "video-x-generic-symbolic"),
                                   ("performer", "Performers",
@@ -256,6 +277,11 @@ class Window(Adw.ApplicationWindow):
         self.fuzzy = Gtk.CheckButton(label="Fuzzy")
         self.fuzzy.connect("toggled", lambda *_: self.refresh_results())
         top.append(self.fuzzy)
+        self.move_btn = Gtk.Button(label="Move to studio…", sensitive=False,
+                                   tooltip_text="Put the selected movies "
+                                   "under another studio")
+        self.move_btn.connect("clicked", lambda *_: self.move_selected())
+        top.append(self.move_btn)
         center.append(top)
         self.chips = Gtk.Box(spacing=6)
         center.append(self.chips)
@@ -269,8 +295,9 @@ class Window(Adw.ApplicationWindow):
             ("Studio", lambda d: d["studio"] + (" / " + d["site"]
                                                 if d["site"] else ""), False, 150),
             ("Performers", lambda d: d["performers"], False, 150),
-            ("Disk", lambda d: ("● " if d["online"] else "○ ")
-             + d["disk"], False, 120),
+            ("Disk", lambda d: ("✕ " if d["missing"] else
+                                "● " if d["online"] else "○ ") + d["disk"]
+             + (" (missing)" if d["missing"] else ""), False, 120),
             ("Size", lambda d: core.human(d["size"]) if d["size"] else "",
              False, 75),
             ("Duration", lambda d: fmt_dur(d["duration"]), False, 70),
@@ -291,8 +318,8 @@ class Window(Adw.ApplicationWindow):
             if title == "Duration":
                 self.dur_col = c
         sm = Gtk.SortListModel(model=self.store, sorter=self.cv.get_sorter())
-        self.sel = Gtk.SingleSelection(model=sm, autoselect=False)
-        self.sel.connect("notify::selected-item", self.on_selected)
+        self.sel = Gtk.MultiSelection(model=sm)
+        self.sel.connect("selection-changed", self.on_selected)
         self.cv.set_model(self.sel)
         self.cv.connect("activate", self.on_activate)
         scr = Gtk.ScrolledWindow(child=self.cv, vexpand=True, hexpand=True)
@@ -353,7 +380,12 @@ class Window(Adw.ApplicationWindow):
             "SELECT d.id, d.label, (SELECT count(*) FROM files f WHERE "
             "f.disk_id=d.id) n FROM disks d ORDER BY d.label").fetchall()
         self._fill(self.side_lists["studio"],
-                   [(r["studio"], r["studio"], r["n"], None) for r in studios])
+                   [(r["studio"], r["studio"], r["n"], None) for r in studios],
+                   studio=True)
+        ns = len(core.studio_suggestions(self.db))
+        self.sugg_btn.set_label("%d look-alike studio name%s: merge?" % (
+            ns, "" if ns == 1 else "s"))
+        self.sugg_btn.set_visible(ns > 0)
         self._fill(self.side_lists["performer"],
                    [(k, k, v, None) for k, v in
                     sorted(perf.items(), key=lambda kv: kv[0].lower())])
@@ -363,7 +395,7 @@ class Window(Adw.ApplicationWindow):
                      ("by hand" if r["id"] == core.MANUAL else "offline"))
                     for r in disks])
 
-    def _fill(self, lb, items):
+    def _fill(self, lb, items, studio=False):
         while (row := lb.get_row_at_index(0)) is not None:
             lb.remove(row)
         for value, label, n, state in items:
@@ -387,7 +419,46 @@ class Window(Adw.ApplicationWindow):
             box.append(c)
             row = Gtk.ListBoxRow(child=box)
             row.value, row.label = value, label
+            if studio:
+                self._studio_row_actions(row)
             lb.append(row)
+
+    def _studio_row_actions(self, row):
+        click = Gtk.GestureClick(button=3)
+        click.connect("pressed", lambda g, n, x, y, row=row:
+                      self._studio_menu(row, x, y))
+        row.add_controller(click)
+        src = Gtk.DragSource(actions=Gdk.DragAction.MOVE)
+        src.connect("prepare", lambda *_a, v=row.value:
+                    Gdk.ContentProvider.new_for_value(v))
+        row.add_controller(src)
+        dst = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)
+        def dropped(_t, value, _x, _y, row=row):
+            if value and value != row.value:
+                # open the dialog after the drag has finished
+                GLib.idle_add(lambda: self.merge_studio(value, row.value)
+                              and False)
+            return True
+        dst.connect("drop", dropped)
+        row.add_controller(dst)
+
+    def _studio_menu(self, row, x, y):
+        pop = Gtk.Popover()
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        for label, fn in (("Rename…", lambda: self.merge_studio(
+                row.value, rename=True)),
+                ("Merge into…", lambda: self.merge_studio(row.value))):
+            b = Gtk.Button(label=label)
+            b.add_css_class("flat")
+            b.connect("clicked", lambda *_a, fn=fn: (pop.popdown(), fn()))
+            box.append(b)
+        pop.set_child(box)
+        pop.set_parent(row)
+        r = Gdk.Rectangle()
+        r.x, r.y, r.width, r.height = int(x), int(y), 1, 1
+        pop.set_pointing_to(r)
+        pop.connect("closed", lambda p: GLib.idle_add(p.unparent))
+        pop.popup()
 
     def _side_filter(self, row):
         t = core.norm(self.sfilter.get_text())
@@ -395,7 +466,11 @@ class Window(Adw.ApplicationWindow):
 
     def query(self):
         text = self.search.get_text().strip()
-        if text:
+        if "similar" in self.filters:
+            ids = list(self.filters["similar"][0])
+            rows = self.db.execute("SELECT * FROM files WHERE id IN (%s)" %
+                                   ",".join("?" * len(ids)), ids).fetchall()
+        elif text:
             rows = [r for _s, r in core.find(
                 self.db, text, 20000, True if self.fuzzy.get_active() else None)]
         else:
@@ -427,8 +502,9 @@ class Window(Adw.ApplicationWindow):
             m = self.sel.get_model()
             for i in range(m.get_n_items()):
                 if m.get_item(i).d["id"] == keep_id:
-                    self.sel.set_selected(i)
+                    self.sel.select_item(i, True)
                     break
+        self.on_selected()
 
     # ---- cells
 
@@ -442,7 +518,9 @@ class Window(Adw.ApplicationWindow):
         lab.set_tooltip_text(d["path"] if is_disk else None)
         for c in ("success", "dim-label"):
             lab.remove_css_class(c)
-        if is_disk:
+        if d["missing"]:
+            lab.add_css_class("dim-label")
+        elif is_disk:
             lab.add_css_class("success" if d["online"] else "dim-label")
 
     # ---- events
@@ -485,6 +563,10 @@ class Window(Adw.ApplicationWindow):
             self.answer.set_label("Maybe: %d similar, e.g. %s" % (
                 len(rows), rows[0][1]["title"][:40]))
             self.answer.add_css_class("maybe")
+        elif sim := core.similar(self.db, text, 3, 0.5):
+            self.answer.set_label("Similar: %s (%d%%)" % (
+                sim[0][2]["title"][:40], round(sim[0][0] * 100)))
+            self.answer.add_css_class("maybe")
         else:
             self.answer.set_label("No, not in the catalog")
             self.answer.add_css_class("no")
@@ -502,7 +584,8 @@ class Window(Adw.ApplicationWindow):
     def update_chips(self):
         while (c := self.chips.get_first_child()) is not None:
             self.chips.remove(c)
-        names = {"studio": "Studio", "performer": "Performer", "disk": "Disk"}
+        names = {"studio": "Studio", "performer": "Performer", "disk": "Disk",
+                 "similar": "Similar to"}
         for kind, (_v, shown) in self.filters.items():
             b = Gtk.Button()
             box = Gtk.Box(spacing=4)
@@ -520,12 +603,22 @@ class Window(Adw.ApplicationWindow):
         self.update_chips()
         self.refresh_results()
 
+    def selected_all(self):
+        bs = self.sel.get_selection()
+        m = self.sel.get_model()
+        return [m.get_item(bs.get_nth(i)).d for i in range(bs.get_size())]
+
     def selected(self):
-        it = self.sel.get_selected_item()
-        return it.d if it else None
+        s = self.selected_all()
+        return s[0] if len(s) == 1 else None
 
     def on_selected(self, *_):
-        self.show_details(self.selected())
+        sel = self.selected_all()
+        self.move_btn.set_sensitive(bool(sel))
+        if len(sel) > 1:
+            self.show_many(sel)
+        else:
+            self.show_details(sel[0] if sel else None)
 
     def on_activate(self, _cv, _pos):
         d = self.selected()
@@ -564,6 +657,14 @@ class Window(Adw.ApplicationWindow):
         for b in (play, fold, edit, forget):
             btns.append(b)
         self.details.append(btns)
+        btns2 = Gtk.Box(spacing=6)
+        fs = Gtk.Button(label="Find similar")
+        fs.connect("clicked", lambda *_: self.find_similar(d))
+        mv = Gtk.Button(label="Move to studio…")
+        mv.connect("clicked", lambda *_: self.move_selected([d]))
+        btns2.append(fs)
+        btns2.append(mv)
+        self.details.append(btns2)
 
         grp = Adw.PreferencesGroup()
         rows = [
@@ -580,6 +681,9 @@ class Window(Adw.ApplicationWindow):
             ("Path" if not d["manual"] else "Location", d["path"]),
             ("File", d["name"] if not d["manual"] else ""),
             ("Notes", d["notes"]),
+            ("Missing", time.strftime(
+                "not found by the scan of %Y-%m-%d %H:%M", time.localtime(
+                    d["missing_since"])) if d["missing"] else ""),
         ]
         for k, v in rows:
             if not v:
@@ -619,6 +723,331 @@ class Window(Adw.ApplicationWindow):
                 ar.add_suffix(pb)
             cg.add(ar)
         self.details.append(cg)
+        if full is not None:
+            self._similar_panel(full)
+
+    def _similar_panel(self, full):
+        grp = core.same_group(self.db, full["id"])
+        if grp:
+            g = Adw.PreferencesGroup(title="Marked as the same movie")
+            for r, best in grp:
+                if r["id"] == full["id"]:
+                    continue
+                cd = core.row_dict(r, self.online, self.labels)
+                g.add(Adw.ActionRow(
+                    title=GLib.markup_escape_text(cd["title"]),
+                    subtitle=GLib.markup_escape_text(
+                        "%s  %s  %s%s" % (cd["disk"], cd["resolution"],
+                                          core.human(cd["size"]),
+                                          "  · keep this copy" if best
+                                          else ""))))
+            self.details.append(g)
+        sim = core.similar(self.db, full, 5)
+        g = Adw.PreferencesGroup(
+            title="Similar",
+            description="re-releases, other versions" if sim
+            else "nothing similar in the catalog")
+        for score, why, r in sim:
+            cd = core.row_dict(r, self.online, self.labels)
+            ar = Adw.ActionRow(
+                title=GLib.markup_escape_text(
+                    "%d%%  %s" % (round(score * 100), cd["title"])),
+                subtitle=GLib.markup_escape_text(
+                    ", ".join(why) + "\n%s  %s" % (cd["disk"],
+                                                   cd["resolution"])))
+            ar.set_activatable(True)
+            ar.connect("activated", lambda *_a, i=r["id"]: self.goto(i))
+            same = Gtk.Button(label="Same", valign=Gtk.Align.CENTER,
+                              tooltip_text="Mark as the same movie")
+            same.add_css_class("flat")
+            same.connect("clicked", lambda *_a, a=full["id"], b=r["id"]:
+                         self.mark_same([a, b]))
+            diff = Gtk.Button(label="Different", valign=Gtk.Align.CENTER,
+                              tooltip_text="Never suggest this pair again")
+            diff.add_css_class("flat")
+            diff.connect("clicked", lambda *_a, a=full["id"], b=r["id"]:
+                         self.mark_different([a, b]))
+            ar.add_suffix(same)
+            ar.add_suffix(diff)
+            g.add(ar)
+        self.details.append(g)
+
+    def show_many(self, sel):
+        while (c := self.details.get_first_child()) is not None:
+            self.details.remove(c)
+        t = Gtk.Label(label="%d movies selected" % len(sel), xalign=0)
+        t.add_css_class("title-2")
+        self.details.append(t)
+        studios = sorted({d["studio"] or "(none)" for d in sel})
+        self.details.append(Gtk.Label(
+            label="Studios: " + ", ".join(studios)[:300], xalign=0,
+            wrap=True))
+        b = Gtk.Button(label="Move to studio…", halign=Gtk.Align.START)
+        b.add_css_class("suggested-action")
+        b.connect("clicked", lambda *_: self.move_selected(sel))
+        self.details.append(b)
+        b2 = Gtk.Button(label="Mark as the same movie",
+                        halign=Gtk.Align.START)
+        b2.connect("clicked", lambda *_: self.mark_same(
+            [d["id"] for d in sel]))
+        self.details.append(b2)
+
+    def goto(self, fid):
+        self.filters.pop("similar", None)
+        self.search.set_text("")
+        self.filters = {}
+        self.update_chips()
+        self.refresh_results(keep_id=fid)
+
+    def find_similar(self, d):
+        full = self.db.execute("SELECT * FROM files WHERE id=?",
+                               (d["id"],)).fetchone()
+        sim = core.similar(self.db, full, 200)
+        self.filters = {"similar": ({d["id"]} | {r["id"] for _s, _w, r in
+                                                 sim}, d["title"][:40])}
+        self.update_chips()
+        self.refresh_results(keep_id=d["id"])
+        self.toast("%d similar" % len(sim))
+
+    def mark_same(self, ids):
+        g = core.mark_same(self.db, ids)
+        keep = [r for r, b in core.same_group(self.db, g) if b] if g else []
+        self.on_selected()
+        if keep:
+            self.toast("Marked as the same movie; keep: %s %s" % (
+                self.labels.get(keep[0]["disk_id"], ""),
+                keep[0]["resolution"]))
+
+    def mark_different(self, ids):
+        for i, a in enumerate(ids):
+            for b in ids[i + 1:]:
+                core.mark_different(self.db, a, b)
+        self.on_selected()
+        self.toast("Will not be suggested again")
+
+    # ---- studios
+
+    def _studio_picker(self, heading, body, initial, ok_label, on_ok,
+                       check_label=None):
+        dlg = Adw.AlertDialog(heading=heading, body=body)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        entry = Gtk.Entry(text=initial, placeholder_text="studio name",
+                          activates_default=True)
+        box.append(entry)
+        lb = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lb.add_css_class("boxed-list")
+        studios = [r[0] for r in self.db.execute(
+            "SELECT studio FROM files WHERE studio != '' GROUP BY studio "
+            "ORDER BY count(*) DESC")]
+        for st in studios:
+            row = Gtk.ListBoxRow(child=Gtk.Label(label=st, xalign=0,
+                                                 margin_start=8, margin_top=4,
+                                                 margin_bottom=4))
+            row.value = st
+            lb.append(row)
+        lb.set_filter_func(lambda r: not entry.get_text().strip() or
+                           core.norm(entry.get_text()) in core.norm(r.value)
+                           or r.value == initial)
+        entry.connect("changed", lambda *_: lb.invalidate_filter())
+        lb.connect("row-activated", lambda _l, r: entry.set_text(r.value))
+        box.append(Gtk.ScrolledWindow(child=lb, min_content_height=180,
+                                      max_content_height=240,
+                                      propagate_natural_height=True))
+        chk = None
+        if check_label:
+            chk = Gtk.CheckButton(label=check_label, active=False)
+            box.append(chk)
+        dlg.set_extra_child(box)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("ok", ok_label)
+        dlg.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_default_response("ok")
+
+        def done(dl, res):
+            if dl.choose_finish(res) == "ok" and entry.get_text().strip():
+                on_ok(entry.get_text().strip(),
+                      chk.get_active() if chk else False)
+        dlg.choose(self, None, done)
+
+    def move_selected(self, sel=None):
+        sel = sel or self.selected_all()
+        if not sel:
+            return
+        cur = sel[0]["studio"] if len({d["studio"] for d in sel}) == 1 else ""
+
+        def ok(studio, _chk):
+            n = core.studio_move(self.db, [d["id"] for d in sel], studio)
+            self.refresh_all()
+            self.toast("%d movie(s) moved to %s" % (n, studio))
+        self._studio_picker(
+            "Move %d movie(s) to studio" % len(sel),
+            "Pick a studio or type a new name. These movies keep it in "
+            "later scans.", cur, "Move", ok)
+
+    def merge_studio(self, src, dst=None, rename=False):
+        n = core.studio_count(self.db, src)
+        verb = "Rename" if rename else "Merge"
+
+        def ok(target, also_folders):
+            if target == src:
+                return
+            if also_folders:
+                self._confirm_folders(src, target, n)
+            else:
+                m = core.studio_merge(self.db, src, target)
+                self.refresh_all()
+                self.toast("%d movie(s): %s → %s" % (m, src, target))
+        self._studio_picker(
+            "%s studio “%s”" % (verb, src),
+            "%d movie(s) of “%s” go to the studio below, now and in every "
+            "later scan of any disk (folders named “%s” included)."
+            % (n, src, src), dst or (src if rename else ""), verb, ok,
+            "Also rename the folder “%s” on the mounted disks" % src)
+
+    def _confirm_folders(self, src, dst, n):
+        plan = core.plan_folder_renames(self.db, src, dst, self.online)
+        lines = []
+        for did, o, nw, a, b, prob in plan:
+            lines.append("%s → %s%s" % (a or "%s: %s" % (
+                self.labels.get(did, did), o), os.path.basename(b or nw),
+                "   (skipped: %s)" % prob if prob else ""))
+        doable = [t for t in plan if not t[5]]
+        dlg = Adw.AlertDialog(
+            heading="Rename folders on the disk?",
+            body=("These folders would be renamed:\n\n" + "\n".join(lines)
+                  if lines else "No folder named “%s” on the mounted disks."
+                  % src) + "\n\nThe %d movie(s) are merged into “%s” "
+            "either way." % (n, dst))
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("merge", "Merge only")
+        if doable:
+            dlg.add_response("rename", "Rename %d folder(s)" % len(doable))
+            dlg.set_response_appearance("rename",
+                                        Adw.ResponseAppearance.DESTRUCTIVE)
+
+        def done(dl, res):
+            r = dl.choose_finish(res)
+            if r in ("merge", "rename"):
+                core.studio_merge(self.db, src, dst)
+                msg = "%s → %s" % (src, dst)
+                if r == "rename":
+                    try:
+                        k = core.rename_folders(self.db, plan, src, dst)
+                        msg += ", %d folder(s) renamed" % k
+                    except OSError as e:
+                        msg += ", rename failed: %s" % e.strerror
+                self.refresh_all()
+                self.toast(msg)
+        dlg.choose(self, None, done)
+
+    def show_suggestions(self):
+        sug = core.studio_suggestions(self.db)
+        dlg = Adw.Dialog(title="Look-alike studio names",
+                         content_width=560, content_height=480)
+        tv = Adw.ToolbarView()
+        tv.add_top_bar(Adw.HeaderBar())
+        page = Adw.PreferencesPage()
+        g = Adw.PreferencesGroup(
+            description="Probably the same studio, spelled differently. "
+            "Merging keeps working for later scans." if sug else
+            "No studio names look alike.")
+        for x, nx, y, ny, sc in sug:
+            ar = Adw.ActionRow(
+                title=GLib.markup_escape_text("%s (%d)  ↔  %s (%d)" % (
+                    x, nx, y, ny)),
+                subtitle="%d%% alike" % round(sc * 100))
+            for a, b in ((x, y), (y, x)):
+                btn = Gtk.Button(label="→ %s" % b[:24],
+                                 valign=Gtk.Align.CENTER,
+                                 tooltip_text="Merge %s into %s" % (a, b))
+                btn.add_css_class("flat")
+                btn.connect("clicked", lambda *_x, a=a, b=b: (
+                    dlg.close(), self.merge_studio(a, b)))
+                ar.add_suffix(btn)
+            g.add(ar)
+        page.add(g)
+        tv.set_content(page)
+        dlg.set_child(tv)
+        dlg.present(self)
+
+    def show_reloads(self):
+        groups = core.rereleases(self.db)
+        dlg = Adw.Dialog(title="Possible re-releases",
+                         content_width=760, content_height=640)
+        tv = Adw.ToolbarView()
+        tv.add_top_bar(Adw.HeaderBar())
+        page = Adw.PreferencesPage()
+        if not groups:
+            page.add(Adw.PreferencesGroup(
+                description="No probable re-releases found."))
+        for gi_, grp in enumerate(groups[:300]):
+            ids = [r["id"] for r in grp["rows"]]
+            g = Adw.PreferencesGroup(
+                title=GLib.markup_escape_text("%d%%  %s" % (
+                    round(grp["score"] * 100), grp["rows"][0]["title"][:60])),
+                description=GLib.markup_escape_text(
+                    ", ".join(grp["why"]) +
+                    ("  · marked as the same" if grp["confirmed"] else "")))
+            hdr = Gtk.Box(spacing=4)
+            for label, fn in (("Show", lambda ids=ids, t=grp["rows"][0][
+                    "title"]: (dlg.close(), self._show_ids(ids, t))),
+                    ("Same", lambda ids=ids: self.mark_same(ids)),
+                    ("Different", lambda ids=ids: self.mark_different(ids))):
+                b = Gtk.Button(label=label)
+                b.add_css_class("flat")
+                b.connect("clicked", lambda *_x, fn=fn: fn())
+                hdr.append(b)
+            g.set_header_suffix(hdr)
+            best = core.best_copy(grp["rows"])["id"]
+            for r in grp["rows"]:
+                cd = core.row_dict(r, self.online, self.labels)
+                g.add(Adw.ActionRow(
+                    title=GLib.markup_escape_text(cd["title"]),
+                    subtitle=GLib.markup_escape_text(
+                        "#%d  %s  %s  %s%s" % (
+                            cd["id"], cd["disk"], cd["resolution"] or "?",
+                            core.human(cd["size"]),
+                            "  · best copy" if r["id"] == best else ""))))
+            page.add(g)
+        tv.set_content(page)
+        dlg.set_child(tv)
+        dlg.present(self)
+
+    def _show_ids(self, ids, title):
+        self.filters = {"similar": (set(ids), title[:40])}
+        self.update_chips()
+        self.refresh_results()
+
+    def purge_missing(self):
+        n = self.db.execute("SELECT count(*) FROM files WHERE missing_since "
+                            "IS NOT NULL").fetchone()[0]
+        if not n:
+            self.toast("No entries are marked missing")
+            return
+        dlg = Adw.AlertDialog(
+            heading="Delete %d missing entr%s?" % (n, "y" if n == 1
+                                                   else "ies"),
+            body="These files were not found by the last error-free scan "
+            "of their disk. Only the catalog entries are deleted; this "
+            "cannot be undone (a later scan adds files that are back).")
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("purge", "Delete entries")
+        dlg.set_response_appearance("purge",
+                                    Adw.ResponseAppearance.DESTRUCTIVE)
+
+        def done(dl, res):
+            if dl.choose_finish(res) == "purge":
+                k = core.purge_missing(self.db)
+                self.refresh_all()
+                self.toast("%d entries deleted" % k)
+        dlg.choose(self, None, done)
+
+    def _open_log(self):
+        p = core.log_path(self.db)
+        if os.path.exists(p):
+            self._launch(p)
+        else:
+            self.toast("No scan log yet")
 
     def _launch(self, path):
         try:
@@ -728,6 +1157,14 @@ class Window(Adw.ApplicationWindow):
         bad = [e for e in err if not e.startswith("...")]
         if rc == 0:
             self.toast("Scan done: " + ("; ".join(msg) or "nothing new"))
+        elif rc == 3:
+            t = Adw.Toast(title=GLib.markup_escape_text(
+                "Scan done with errors, nothing was removed: " +
+                "; ".join(msg)), timeout=0, button_label="Scan log")
+            t.connect("button-clicked", lambda *_: self._open_log())
+            self.toasts.add_toast(t)
+        elif rc == 75:
+            self.toast("Another scan of the catalog is running")
         else:
             self.toast("Scan failed: " + (bad[-1] if bad else "rc %d" % rc))
         return False

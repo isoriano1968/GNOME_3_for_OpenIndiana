@@ -19,13 +19,26 @@
 Everything stays on this machine: no network access except the optional
 search page, which listens on 127.0.0.1 only.  Python 3.9+ stdlib only.
 
-  moviecat scan [ROOT...]      catalog ROOTs (no ROOT: re-scan known roots)
+  moviecat scan [ROOT...]      catalog ROOTs (no ROOT: the mounted known
+                               roots); never deletes, see purge-missing
   moviecat find WORDS...       fuzzy search (case/punctuation/typos)
   moviecat studio NAME         list a studio's / site's movies
+  moviecat studio-move IDS S   put movies (ids or a search) under studio S
+  moviecat studio-merge A B    studio A becomes B, now and in later scans
+  moviecat studio-rename A B   the same; --rename-folders also renames
+                               the folder on the disk (asks first)
+  moviecat studio-suggest      studio names that look alike
   moviecat dupes [--similar]   same file on several disks (or same scene)
+  moviecat similar ID|TEXT     movies like this one (re-releases etc.)
+  moviecat reloads             groups of probable re-releases
+  moviecat same ID ID...       mark as the same movie (--keep ID)
+  moviecat different ID ID     never suggest this pair again
+  moviecat purge-missing       delete entries a scan marked missing
   moviecat stats               counts, sizes, top studios
   moviecat disks               known disks, online or not, plus new mounts
   moviecat serve [--open]      search page on http://127.0.0.1:8765/
+
+Scans write a log: scan.log next to the database.
 """
 
 import argparse
@@ -42,7 +55,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-VERSION = "1.0"
+VERSION = "1.1"
 VIDEO_EXT = {".mp4", ".mkv", ".avi", ".wmv", ".mov", ".m4v", ".webm",
              ".mpg", ".mpeg", ".flv", ".ts"}
 CHUNK = 1 << 20
@@ -163,13 +176,42 @@ def _linux_uuid(special):
     return None
 
 
-def volume_info(path, mounts=None):
-    """A stable id and a label for the volume that holds PATH.
+MEDIA_DIRS = ("/media/", "/mnt/", "/run/media/", "/Volumes/")
 
-    ZFS: the dataset GUID.  Linux: the filesystem UUID.  Otherwise
-    (pcfs/exfat/ntfs/hfs mounted under /media/<LABEL>): label plus size,
-    which stays the same from one mount to the next.  Nothing is written
-    to the disk.
+
+def _run(cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True,
+                              timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def _hal_uuid(mp):
+    """volume.uuid that HAL read from the disk (NTFS serial, FAT/exFAT
+    volume id), looked up by mount point; no root needed."""
+    for d in ("/usr/sbin", "/usr/bin"):
+        find = os.path.join(d, "hal-find-by-property")
+        get = os.path.join(d, "hal-get-property")
+        if os.access(find, os.X_OK) and os.access(get, os.X_OK):
+            for udi in _run([find, "--key", "volume.mount_point",
+                             "--string", mp]).split():
+                u = _run([get, "--udi", udi, "--key", "volume.uuid"])
+                if u:
+                    return u
+            return None
+    return None
+
+
+def volume_info(path, mounts=None):
+    """Identity and label of the volume that holds PATH.
+
+    uuid: ZFS dataset GUID, the filesystem UUID (Linux) or the volume
+    serial HAL read (illumos removable media), None if nothing is known.
+    The catalog id of a new disk is built from it; label plus size is the
+    fallback only.  resolve_disk() maps this to the id the catalog already
+    uses for the disk, so one disk never gets two ids.  Nothing is
+    written to the disk.
     """
     special, mp, fstype = mount_of(path, mounts)
     try:
@@ -177,26 +219,48 @@ def volume_info(path, mounts=None):
         total = st.f_blocks * st.f_frsize
     except OSError:
         total = 0
-    vid = None
+    uuid = None
     label = os.path.basename(mp.rstrip("/")) or mp
     if fstype == "zfs":
         label = special
-        try:
-            guid = subprocess.run(
-                ["zfs", "get", "-Hp", "-o", "value", "guid", special],
-                capture_output=True, text=True, timeout=10).stdout.strip()
-            if guid and guid != "-":
-                vid = "zfs:" + guid
-        except (OSError, subprocess.SubprocessError):
-            pass
-    elif special.startswith("/dev/"):
+        guid = _run(["zfs", "get", "-Hp", "-o", "value", "guid", special])
+        if guid and guid != "-":
+            uuid = "zfs:" + guid
+    elif special.startswith("/dev/") and os.path.isdir("/dev/disk/by-uuid"):
         u = _linux_uuid(special)
         if u:
-            vid = "uuid:" + u
-    if not vid:
-        vid = "vol:%s:%dG" % (label, round(total / 1e9))
-    return {"id": vid, "label": label, "mountpoint": mp, "fstype": fstype,
-            "special": special, "total": total}
+            uuid = "uuid:" + u
+    elif mp.startswith(MEDIA_DIRS):
+        u = _hal_uuid(mp)
+        if u:
+            uuid = "uuid:" + u
+    vid = uuid or "vol:%s:%dG" % (label, round(total / 1e9))
+    return {"id": vid, "uuid": uuid, "label": label, "mountpoint": mp,
+            "fstype": fstype, "special": special, "total": total}
+
+
+def resolve_disk(db, vol):
+    """The catalog id for VOL: the disk with the same uuid, else the same
+    id, else (fallback for disks seen before their uuid was known) the
+    same label and filesystem with a size within 1 %, unless that disk
+    has a different uuid.  None if the disk is new."""
+    rows = db.execute("SELECT id, label, fstype, total, uuid FROM disks "
+                      "WHERE id != ?", (MANUAL,)).fetchall()
+    if vol["uuid"]:
+        for r in rows:
+            if r["uuid"] == vol["uuid"]:
+                return r["id"]
+    for r in rows:
+        if r["id"] == vol["id"]:
+            return r["id"]
+    for r in rows:
+        if r["label"] == vol["label"] and r["fstype"] == vol["fstype"] and \
+                r["id"].startswith("vol:") and \
+                (not r["uuid"] or r["uuid"] == vol["uuid"]) and \
+                abs((r["total"] or 0) - vol["total"]) <= 0.01 * max(
+                    vol["total"], 1):
+            return r["id"]
+    return None
 
 
 # --------------------------------------------------------------- parsing
@@ -234,12 +298,17 @@ def parse_name(relpath, root_rel):
 
     # "[Studio] Title"
     m = re.match(r"^\s*\[([^\]]+)\]\s*(.*)$", stem)
-    if m:
+    folder_names = {_squash(studio), _squash(site)} - {""}
+    if m and MARKER_RE.fullmatch(m.group(1).strip()):
+        title = m.group(2)          # "[RELOAD] Title": no studio
+    elif m:
         fn_studio, title = m.group(1).strip(), m.group(2)
     else:
-        # "Studio - Title" or "Studio - Performer - Title"
+        # "Studio - Title" or "Studio - Performer - Title"; below a studio
+        # folder only when the first part is that studio
         segs = [s.strip() for s in re.split(r"\s+-\s+", stem) if s.strip()]
-        if len(segs) >= 2:
+        if len(segs) >= 2 and (not folder_names or
+                               _squash(segs[0]) in folder_names):
             fn_studio, title = segs[0], " - ".join(segs[1:])
             if len(segs) >= 3 and looks_like_names(segs[1]):
                 raw_perf.append(segs[1])
@@ -292,10 +361,16 @@ def parse_name(relpath, root_rel):
     elif fn_studio and norm(fn_studio) not in (norm(studio), norm(site)):
         site = site or fn_studio
 
+    # the folder the studio name came from (for renaming it on the disk)
+    studio_dir = ""
+    if dirs and studio == dirs[0]:
+        studio_dir = "/".join(parts[:parts.index(dirs[0], root_depth) + 1])
+
     clean_title = RES_WORDS.sub(" ", title.replace("_", " ").replace(".", " "))
     clean_title = " ".join(clean_title.split()) or stem
     return {
-        "studio": studio, "site": site, "title": clean_title,
+        "studio": studio, "studio_dir": studio_dir, "site": site,
+        "title": clean_title,
         "performers": performers, "performers_raw": raw_perf,
         "resolution": resolution, "code": code,
     }
@@ -348,7 +423,29 @@ CREATE TABLE IF NOT EXISTS files (
 CREATE INDEX IF NOT EXISTS files_fp ON files (fingerprint);
 CREATE INDEX IF NOT EXISTS files_studio ON files (studio);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS studio_alias (
+  raw TEXT PRIMARY KEY, canonical TEXT NOT NULL, created REAL);
+CREATE TABLE IF NOT EXISTS same_movie (
+  fid INTEGER PRIMARY KEY, grp INTEGER NOT NULL, best INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS not_same (
+  a INTEGER, b INTEGER, PRIMARY KEY (a, b));
 """
+# columns added after 1.0: (table, column, declaration)
+MIGRATIONS = [
+    ("files", "tags", "TEXT DEFAULT ''"),
+    ("files", "notes", "TEXT DEFAULT ''"),
+    ("files", "rating", "INTEGER DEFAULT 0"),
+    ("files", "edited", "INTEGER DEFAULT 0"),
+    # 1.1: files that a safe re-scan did not find are kept, marked
+    ("files", "missing_since", "REAL"),
+    # 1.1: studio as parsed (folder/file name) and the folder it came from
+    ("files", "studio_raw", "TEXT DEFAULT ''"),
+    ("files", "studio_dir", "TEXT DEFAULT ''"),
+    ("disks", "uuid", "TEXT"),
+    ("roots", "last_scan", "REAL"),
+    ("roots", "last_found", "INTEGER"),
+    ("roots", "last_errors", "INTEGER"),
+]
 
 
 def open_db(path):
@@ -358,12 +455,15 @@ def open_db(path):
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA journal_mode=WAL")
     db.executescript(SCHEMA)
-    cols = {r[1] for r in db.execute("PRAGMA table_info(files)")}
-    for col, decl in (("tags", "TEXT DEFAULT ''"), ("notes", "TEXT DEFAULT ''"),
-                      ("rating", "INTEGER DEFAULT 0"),
-                      ("edited", "INTEGER DEFAULT 0")):
+    for table, col, decl in MIGRATIONS:
+        cols = {r[1] for r in db.execute("PRAGMA table_info(%s)" % table)}
         if col not in cols:
-            db.execute("ALTER TABLE files ADD COLUMN %s %s" % (col, decl))
+            db.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, col, decl))
+            if (table, col) == ("files", "studio_raw"):
+                # 1.0 catalogs: what is there now is what was parsed
+                db.execute("UPDATE files SET studio_raw=studio "
+                           "WHERE edited=0")
+    db.commit()
     try:
         os.chmod(path, 0o600)
     except OSError:
@@ -475,105 +575,249 @@ def res_from_height(h):
     return "SD"
 
 
+class ScanError(Exception):
+    pass
+
+
+def log_path(db):
+    """scan.log next to the database."""
+    f = db.execute("PRAGMA database_list").fetchone()[2]
+    return os.path.join(os.path.dirname(f) or ".", "scan.log")
+
+
+def write_log(db, lines):
+    try:
+        with open(log_path(db), "a") as f:
+            for line in lines:
+                f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + line + "\n")
+        os.chmod(log_path(db), 0o600)
+    except OSError:
+        pass
+
+
+class ScanLock:
+    """One scan at a time per catalog (CLI, GUI, cron)."""
+
+    def __init__(self, db):
+        import fcntl
+        self.fcntl = fcntl
+        p = os.path.join(os.path.dirname(log_path(db)), "scan.lock")
+        self.f = open(p, "a")
+        try:
+            fcntl.lockf(self.f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            self.f.close()
+            raise ScanError("another scan of this catalog is running")
+
+    def release(self):
+        self.fcntl.lockf(self.f, self.fcntl.LOCK_UN)
+        self.f.close()
+
+
+def check_root(db, root, vol):
+    """Refuse roots whose disk is not (really) mounted."""
+    if root.startswith(MEDIA_DIRS) and not vol["mountpoint"].startswith(
+            MEDIA_DIRS):
+        raise ScanError("%s: the disk is not mounted (the folder belongs "
+                        "to %s)" % (root, vol["mountpoint"]))
+    old = db.execute("SELECT r.disk_id, d.label FROM roots r JOIN disks d "
+                     "ON d.id=r.disk_id WHERE r.path=?", (root,)).fetchall()
+    did = resolve_disk(db, vol)
+    for r in old:
+        if did != r["disk_id"] and r["label"] != vol["label"]:
+            raise ScanError("%s was disk %s before, now %s is mounted "
+                            "there; not scanned" % (root, r["label"],
+                                                    vol["label"]))
+
+
 def scan_root(db, root, quiet=False):
+    """Catalog new and changed video files below ROOT.
+
+    Files a scan does not find are never deleted: they are marked missing
+    (missing_since), and only when the walk had no errors at all and found
+    files, so an unreadable folder, a disk that went away during the scan
+    or an empty mount point cannot wipe entries.  `moviecat purge-missing`
+    removes missing entries when the user wants that.  Returns a summary.
+    """
     root = os.path.realpath(root)
     if not os.path.isdir(root):
-        print("moviecat: %s: not a directory (disk not mounted?)" % root,
-              file=sys.stderr)
-        return
+        raise ScanError("%s: not a directory (disk not mounted?)" % root)
     vol = volume_info(root)
+    check_root(db, root, vol)
     mp = vol["mountpoint"]
     root_rel = os.path.relpath(root, mp) if root != mp else ""
     if root_rel == ".":
         root_rel = ""
     now = time.time()
-    db.execute("INSERT INTO disks VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO "
-               "UPDATE SET label=excluded.label, fstype=excluded.fstype, "
-               "mountpoint=excluded.mountpoint, total=excluded.total",
-               (vol["id"], vol["label"], vol["fstype"], mp, vol["total"],
-                now, None))
-    db.execute("INSERT OR REPLACE INTO roots VALUES (?,?,?)",
-               (vol["id"], root_rel, root))
+    did = resolve_disk(db, vol)
+    if did is None:
+        did = vol["id"]
+        db.execute("INSERT INTO disks (id, label, fstype, mountpoint, total, "
+                   "first_seen, uuid) VALUES (?,?,?,?,?,?,?)",
+                   (did, vol["label"], vol["fstype"], mp, vol["total"], now,
+                    vol["uuid"]))
+    else:
+        db.execute("UPDATE disks SET label=?, fstype=?, mountpoint=?, "
+                   "total=?, uuid=coalesce(?, uuid) WHERE id=?",
+                   (vol["label"], vol["fstype"], mp, vol["total"],
+                    vol["uuid"], did))
+    db.execute("INSERT OR IGNORE INTO roots (disk_id, rel, path) "
+               "VALUES (?,?,?)", (did, root_rel, root))
+    db.execute("UPDATE roots SET path=? WHERE disk_id=? AND rel=?",
+               (root, did, root_rel))
+    db.commit()
+    aliases = load_aliases(db)
     known = {r["relpath"]: r for r in db.execute(
-        "SELECT * FROM files WHERE disk_id=?",
-        (vol["id"],))}
+        "SELECT * FROM files WHERE disk_id=?", (did,))}
     prefix = root_rel + "/" if root_rel else ""
     seen = set()
-    new = changed = 0
-    for dirpath, dirnames, filenames in os.walk(root, onerror=lambda e: None):
+    errors = []
+    new = changed = back = 0
+
+    def onerror(e):
+        errors.append("%s: %s" % (e.filename, e.strerror or e))
+
+    for dirpath, dirnames, filenames in os.walk(root, onerror=onerror):
         dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
         for fn in filenames:
             if fn.startswith("._") or \
                     os.path.splitext(fn)[1].lower() not in VIDEO_EXT:
                 continue
             full = os.path.join(dirpath, fn)
+            rel = os.path.relpath(full, mp)
             try:
                 st = os.stat(full)
-            except OSError:
+            except OSError as e:
+                errors.append("%s: %s" % (full, e.strerror))
                 continue
-            rel = os.path.relpath(full, mp)
             seen.add(rel)
             old = known.get(rel)
+            if old and old["missing_since"]:
+                db.execute("UPDATE files SET missing_since=NULL WHERE id=?",
+                           (old["id"],))
+                back += 1
             if old and old["size"] == st.st_size and \
                     abs(old["mtime"] - st.st_mtime) < 1:
+                if not old["studio_dir"] and not old["edited"]:
+                    # entries from 1.0: fill in the studio folder
+                    meta = parse_name(rel, root_rel)
+                    if meta["studio_dir"]:
+                        db.execute("UPDATE files SET studio_raw=?, "
+                                   "studio_dir=? WHERE id=?",
+                                   (meta["studio"], meta["studio_dir"],
+                                    old["id"]))
                 continue
             try:
                 fp = fingerprint(full, st.st_size)
-            except OSError as e:
-                print("moviecat: %s: %s" % (full, e.strerror), file=sys.stderr)
+                meta = parse_name(rel, root_rel)
+                dur, w, h = probe(full)
+                if h and not meta["resolution"]:
+                    meta["resolution"] = res_from_height(h)
+                raw = meta["studio"]
+                meta["studio"] = canonical_studio(aliases, raw)
+                if old and old["edited"]:
+                    # keep what the user typed in
+                    for k in ("studio", "site", "title"):
+                        meta[k] = old[k]
+                    meta["performers"] = [
+                        p.strip() for p in old["performers"].split(";")
+                        if p.strip()]
+                f = dict(meta, relpath=rel,
+                         performers="; ".join(meta["performers"]),
+                         tags=old["tags"] if old else "",
+                         notes=old["notes"] if old else "")
+                text = search_text(f)
+                vals = (fn, st.st_size, st.st_mtime, fp, dur, w, h,
+                        meta["studio"], raw, meta["studio_dir"], meta["site"],
+                        meta["title"], "; ".join(meta["performers"]),
+                        "; ".join(meta["performers_raw"]),
+                        meta["resolution"], meta["code"], text)
+                if old:
+                    db.execute("UPDATE files SET name=?, size=?, mtime=?, "
+                               "fingerprint=?, duration=?, width=?, height=?, "
+                               "studio=?, studio_raw=?, studio_dir=?, site=?, "
+                               "title=?, performers=?, performers_raw=?, "
+                               "resolution=?, code=?, norm=?, "
+                               "missing_since=NULL WHERE id=?",
+                               vals + (old["id"],))
+                    fts_set(db, old["id"], old["norm"], text)
+                    changed += 1
+                else:
+                    cur = db.execute(
+                        "INSERT INTO files (disk_id, relpath, name, size, "
+                        "mtime, fingerprint, duration, width, height, studio, "
+                        "studio_raw, studio_dir, site, title, performers, "
+                        "performers_raw, resolution, code, norm, added) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (did, rel) + vals + (now,))
+                    fts_set(db, cur.lastrowid, None, text)
+                    new += 1
+            except (OSError, ValueError, sqlite3.Error) as e:
+                errors.append("%s: %s" % (full, getattr(e, "strerror", None)
+                                          or e))
                 continue
-            meta = parse_name(rel, root_rel)
-            dur, w, h = probe(full)
-            if h and not meta["resolution"]:
-                meta["resolution"] = res_from_height(h)
-            if old and old["edited"]:
-                # keep what the user typed in
-                for k in ("studio", "site", "title"):
-                    meta[k] = old[k]
-                meta["performers"] = [p.strip() for p in
-                                      old["performers"].split(";") if p.strip()]
-            f = dict(meta, relpath=rel, performers="; ".join(meta["performers"]),
-                     tags=old["tags"] if old else "",
-                     notes=old["notes"] if old else "")
-            text = search_text(f)
-            vals = (fn, st.st_size, st.st_mtime, fp, dur, w, h, meta["studio"],
-                    meta["site"], meta["title"],
-                    "; ".join(meta["performers"]),
-                    "; ".join(meta["performers_raw"]), meta["resolution"],
-                    meta["code"], text)
-            if old:
-                db.execute("UPDATE files SET name=?, size=?, mtime=?, "
-                           "fingerprint=?, duration=?, width=?, height=?, "
-                           "studio=?, site=?, title=?, performers=?, "
-                           "performers_raw=?, resolution=?, code=?, norm=? "
-                           "WHERE id=?", vals + (old["id"],))
-                fts_set(db, old["id"], old["norm"], text)
-                changed += 1
-            else:
-                cur = db.execute(
-                    "INSERT INTO files (disk_id, relpath, name, size, mtime, "
-                    "fingerprint, duration, width, height, studio, site, "
-                    "title, performers, performers_raw, resolution, code, "
-                    "norm, added) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (vol["id"], rel) + vals + (now,))
-                fts_set(db, cur.lastrowid, None, text)
-                new += 1
             if (new + changed) % 200 == 0:
                 db.commit()
                 if not quiet:
                     print("  ... %d files" % (new + changed), file=sys.stderr)
-    gone = 0
-    for rel, r in known.items():
-        if rel.startswith(prefix) and rel not in seen and not r["edited"]:
-            fts_set(db, r["id"], r["norm"], None)
-            db.execute("DELETE FROM files WHERE id=?", (r["id"],))
-            gone += 1
-    db.execute("UPDATE disks SET last_scan=? WHERE id=?", (now, vol["id"]))
     db.commit()
+
+    # files not found this time: mark missing, but only after a clean walk
+    gone = [r for rel, r in known.items()
+            if rel.startswith(prefix) and rel not in seen
+            and not r["missing_since"]]
+    note = ""
+    if gone and errors:
+        note = ("%d not found, NOT marked missing: %d read error(s)"
+                % (len(gone), len(errors)))
+        gone = []
+    elif gone and not seen:
+        note = ("%d not found, NOT marked missing: no video files at all "
+                "below the root (not mounted or unreadable?)" % len(gone))
+        gone = []
+    for r in gone:
+        db.execute("UPDATE files SET missing_since=? WHERE id=?",
+                   (now, r["id"]))
+    if gone and len(gone) > 0.25 * max(len(seen), 1):
+        note = "%d marked missing (many: check the disk)" % len(gone)
+    db.execute("UPDATE disks SET last_scan=? WHERE id=?", (now, did))
+    db.execute("UPDATE roots SET last_scan=?, last_found=?, last_errors=? "
+               "WHERE disk_id=? AND rel=?",
+               (now, len(seen), len(errors), did, root_rel))
+    db.commit()
+    res = {"root": root, "disk": did, "label": vol["label"],
+           "found": len(seen), "new": new, "changed": changed, "back": back,
+           "missing": len(gone), "errors": errors, "note": note}
+    line = ("%s [%s]: %d found, %d new, %d changed, %d back, %d missing, "
+            "%d errors" % (root, vol["label"], len(seen), new, changed, back,
+                           len(gone), len(errors)))
+    write_log(db, ["scan " + line + " disk=" + did]
+              + (["  " + note] if note else [])
+              + ["  error: " + e for e in errors[:200]]
+              + (["  ... %d more errors" % (len(errors) - 200)]
+                 if len(errors) > 200 else []))
     if not quiet:
-        print("%s [%s]: %d new, %d changed, %d removed, %d unchanged"
-              % (root, vol["label"], new, changed, gone,
-                 len(seen) - new - changed))
+        print(line + ("; " + note if note else ""))
+        for e in errors[:10]:
+            print("  error: " + e, file=sys.stderr)
+    return res
+
+
+def purge_missing(db, disk_id=None):
+    """Delete the entries marked missing (the user's decision)."""
+    q = "SELECT id, norm FROM files WHERE missing_since IS NOT NULL"
+    args = ()
+    if disk_id:
+        q += " AND disk_id=?"
+        args = (disk_id,)
+    rows = db.execute(q, args).fetchall()
+    for r in rows:
+        fts_set(db, r["id"], r["norm"], None)
+        db.execute("DELETE FROM files WHERE id=?", (r["id"],))
+        db.execute("DELETE FROM same_movie WHERE fid=?", (r["id"],))
+    db.commit()
+    write_log(db, ["purge-missing: %d entries removed" % len(rows)])
+    return len(rows)
 
 
 def learn_studios(db):
@@ -585,8 +829,8 @@ def learn_studios(db):
         p = re.match(r"[A-Z]+", r["code"]).group(0)
         votes.setdefault(p, {}).setdefault(r["studio"], 0)
         votes[p][r["studio"]] += 1
-    for r in db.execute("SELECT * FROM files "
-                        "WHERE code != '' AND studio = ''").fetchall():
+    for r in db.execute("SELECT * FROM files WHERE code != '' AND studio = '' "
+                        "AND edited = 0").fetchall():
         p = re.match(r"[A-Z]+", r["code"]).group(0)
         if p in votes:
             st = max(votes[p].items(), key=lambda kv: kv[1])[0]
@@ -595,6 +839,173 @@ def learn_studios(db):
                        (st, text, r["id"]))
             fts_set(db, r["id"], r["norm"], text)
     db.commit()
+
+
+# --------------------------------------------------------------- studios
+
+def load_aliases(db):
+    return {r["raw"]: r["canonical"] for r in
+            db.execute("SELECT raw, canonical FROM studio_alias")}
+
+
+def canonical_studio(aliases, raw):
+    seen = set()
+    s = raw
+    while s in aliases and s not in seen:
+        seen.add(s)
+        s = aliases[s]
+    return s
+
+
+def _set_studio(db, r, studio, edited=None):
+    text = search_text(dict(dict(r), studio=studio))
+    db.execute("UPDATE files SET studio=?, norm=?, edited=coalesce(?, edited) "
+               "WHERE id=?", (studio, text, edited, r["id"]))
+    fts_set(db, r["id"], r["norm"], text)
+
+
+def apply_aliases(db):
+    """Re-derive the studio of every file the user did not edit from its
+    parsed studio and the alias table."""
+    aliases = load_aliases(db)
+    n = 0
+    for r in db.execute("SELECT * FROM files WHERE edited=0 "
+                        "AND studio_raw != ''").fetchall():
+        st = canonical_studio(aliases, r["studio_raw"])
+        if st != r["studio"]:
+            _set_studio(db, r, st)
+            n += 1
+    db.commit()
+    return n
+
+
+def studio_count(db, name):
+    return db.execute("SELECT count(*) FROM files WHERE studio=?",
+                      (name,)).fetchone()[0]
+
+
+def studio_merge(db, src, dst):
+    """All movies of studio SRC go to DST, now and in every later scan
+    (also files in a folder named SRC on any disk).  Rename = merge into
+    a new name.  Returns the number of movies moved."""
+    src, dst = src.strip(), dst.strip()
+    if not src or not dst or src == dst:
+        return 0
+    now = time.time()
+    db.execute("DELETE FROM studio_alias WHERE raw=?", (dst,))
+    db.execute("UPDATE studio_alias SET canonical=? WHERE canonical=?",
+               (dst, src))
+    db.execute("INSERT OR REPLACE INTO studio_alias VALUES (?,?,?)",
+               (src, dst, now))
+    n = 0
+    for r in db.execute("SELECT * FROM files WHERE studio=?",
+                        (src,)).fetchall():
+        _set_studio(db, r, dst)
+        n += 1
+    db.commit()
+    apply_aliases(db)
+    write_log(db, ["studio-merge %r -> %r: %d movies" % (src, dst, n)])
+    return n
+
+
+def studio_move(db, ids, studio):
+    """Per-file studio (kept by later scans: the entries become edited)."""
+    n = 0
+    for fid in ids:
+        r = db.execute("SELECT * FROM files WHERE id=?", (fid,)).fetchone()
+        if r is not None:
+            _set_studio(db, r, studio.strip(), 1)
+            n += 1
+    db.commit()
+    return n
+
+
+def _squash(s):
+    return norm(s).replace(" ", "")
+
+
+def studio_suggestions(db, threshold=0.85):
+    """Pairs of studio names that are probably the same studio:
+    [(a, count_a, b, count_b, score)], the bigger one second."""
+    studios = db.execute("SELECT studio, count(*) n FROM files WHERE "
+                         "studio != '' GROUP BY studio").fetchall()
+    out = []
+    for i, a in enumerate(studios):
+        sa = _squash(a["studio"])
+        for b in studios[i + 1:]:
+            sb = _squash(b["studio"])
+            if not sa or not sb:
+                continue
+            if sa == sb:
+                score = 1.0
+            else:
+                if min(len(sa), len(sb)) < 4:
+                    continue
+                # "StudioX"/"StudioY", "Site1"/"Site2": numbered series
+                if sa[:-1] == sb[:-1]:
+                    continue
+                sm = difflib.SequenceMatcher(None, sa, sb)
+                if sm.quick_ratio() < threshold:
+                    continue
+                score = sm.ratio()
+                if score < threshold:
+                    continue
+            x, y = (a, b) if a["n"] <= b["n"] else (b, a)
+            out.append((x["studio"], x["n"], y["studio"], y["n"], score))
+    out.sort(key=lambda t: -t[4])
+    return out
+
+
+def plan_folder_renames(db, src, dst, online):
+    """What renaming the studio folder SRC to DST on the mounted disks
+    would do: [(disk_id, old_dir_rel, new_dir_rel, old_abs, new_abs,
+    problem or '')].  Nothing is changed."""
+    if "/" in dst or dst in (".", "..") or not dst.strip():
+        return []
+    plan = []
+    for r in db.execute("SELECT DISTINCT disk_id, studio_dir FROM files "
+                        "WHERE studio_dir != '' AND studio_raw=?", (src,)):
+        if os.path.basename(r["studio_dir"]) != src:
+            continue
+        mp = online.get(r["disk_id"])
+        new_rel = os.path.join(os.path.dirname(r["studio_dir"]), dst)
+        if not mp:
+            plan.append((r["disk_id"], r["studio_dir"], new_rel, None, None,
+                         "disk not mounted"))
+            continue
+        a = os.path.join(mp, r["studio_dir"])
+        b = os.path.join(mp, new_rel)
+        prob = ""
+        if not os.path.isdir(a):
+            prob = "folder not found"
+        elif os.path.exists(b):
+            prob = "target exists (merge the folders by hand)"
+        plan.append((r["disk_id"], r["studio_dir"], new_rel, a, b, prob))
+    return plan
+
+
+def rename_folders(db, plan, src, dst):
+    """Carry out the renames of a plan (only rows without a problem) and
+    move the catalog entries with them.  Returns the folders renamed."""
+    done = 0
+    for did, old_rel, new_rel, a, b, prob in plan:
+        if prob or not a:
+            continue
+        os.rename(a, b)
+        done += 1
+        for r in db.execute("SELECT * FROM files WHERE disk_id=? AND "
+                            "relpath LIKE ?", (did, old_rel + "/%")).fetchall():
+            rel = new_rel + r["relpath"][len(old_rel):]
+            f = dict(r)
+            f["relpath"] = rel
+            text = search_text(f)
+            db.execute("UPDATE files SET relpath=?, studio_dir=?, "
+                       "studio_raw=?, norm=? WHERE id=?",
+                       (rel, new_rel, dst, text, r["id"]))
+            fts_set(db, r["id"], r["norm"], text)
+        write_log(db, ["renamed folder %s -> %s" % (a, b)])
+    db.commit()
+    return done
 
 
 # ----------------------------------------------------------------- edits
@@ -650,6 +1061,7 @@ def delete_entry(db, fid):
     if r:
         fts_set(db, fid, r["norm"], None)
         db.execute("DELETE FROM files WHERE id=?", (fid,))
+        db.execute("DELETE FROM same_movie WHERE fid=?", (fid,))
         db.commit()
 
 
@@ -665,21 +1077,300 @@ def copies_of(db, row):
     return out
 
 
+# ------------------------------------------------------------ similarity
+
+# re-release markers: removed before comparing, remembered as a reason
+MARKER_RE = re.compile(
+    r"(?i)(?<![a-z0-9])(reload(?:ed)?|re-?upload(?:ed)?|remaster(?:ed)?|"
+    r"re-?release[d]?|repost(?:ed)?|repack|proper|fixed|uncut|extended|"
+    r"v\d{1,2}|version\s*\d{1,2})(?![a-z0-9])")
+FILLER = {
+    "the", "a", "an", "and", "with", "in", "on", "of", "to", "for", "at",
+    "her", "his", "goes", "gets", "takes", "xxx", "scene", "full", "new",
+    "video", "movie", "clip", "hd", "uhd", "fhd", "sd", "mp4", "by",
+}
+RES_RANK = {"4K": 5, "1440p": 4, "1080p": 3, "720p": 2, "SD": 1, "": 0}
+
+
+def _trigrams(s):
+    s = " %s " % s
+    return {s[i:i + 3] for i in range(len(s) - 2)}
+
+
+_FEAT_CACHE = {}
+
+
+def sim_features_cached(r):
+    key = (r["id"], r["norm"], r["studio"], r["performers"], r["code"])
+    hit = _FEAT_CACHE.get(r["id"])
+    if hit and hit[0] == key:
+        return hit[1]
+    f = sim_features(r)
+    _FEAT_CACHE[r["id"]] = (key, f)
+    return f
+
+
+def sim_features(r):
+    """What a movie is compared by: its title words without release
+    markers, quality tags, scene code, studio/site words and fillers."""
+    g = (lambda k: (r[k] if k in r.keys() and r[k] else ""))
+    title = g("title") or os.path.splitext(g("name"))[0]
+    marker = bool(MARKER_RE.search(title) or MARKER_RE.search(g("name")))
+    t = MARKER_RE.sub(" ", title.replace("_", " ").replace(".", " "))
+    t = RES_WORDS.sub(" ", t)
+    t = CODE_RE.sub(" ", t)
+    drop = set(norm(g("studio")).split()) | set(norm(g("site")).split()) | \
+        set(norm(g("studio_raw")).split())
+    drop |= {_squash(g("studio")), _squash(g("site"))}
+    words = [w for w in norm(t).split()
+             if w not in FILLER and w not in drop and not
+             re.match(r"^\d{3,4}p$", w)]
+    perf = {norm(p) for p in g("performers").split(";") if norm(p)}
+    joined = " ".join(sorted(set(words)))
+    return {"id": r["id"] if "id" in r.keys() else None, "words": set(words),
+            "joined": joined, "tri": _trigrams(joined), "perf": perf,
+            "code": g("code"), "marker": marker,
+            "dur": r["duration"] if "duration" in r.keys() else None,
+            "fp": g("fingerprint")}
+
+
+def _word_match(a, b):
+    if a == b:
+        return True
+    if min(len(a), len(b)) < 4 or abs(len(a) - len(b)) > 2:
+        return False
+    return difflib.SequenceMatcher(None, a, b).ratio() >= 0.85
+
+
+def title_score(fa, fb):
+    A, B = fa["words"], fb["words"]
+    if not A or not B:
+        return 0.0
+    common = 0
+    rest = set(B)
+    for w in A:
+        if w in rest:
+            rest.discard(w)
+            common += 1
+        else:
+            m = next((x for x in rest if _word_match(w, x)), None)
+            if m:
+                rest.discard(m)
+                common += 1
+    dice = 2.0 * common / (len(A) + len(B))
+    tri = len(fa["tri"] & fb["tri"]) / float(len(fa["tri"] | fb["tri"]) or 1)
+    return max(dice, tri)
+
+
+def sim_score(fa, fb):
+    """(score 0..1, reasons) for two movies."""
+    ts = title_score(fa, fb)
+    why = ["title %d%%" % round(ts * 100)]
+    if fa["perf"] and fb["perf"]:
+        ps = len(fa["perf"] & fb["perf"]) / float(len(fa["perf"] | fb["perf"]))
+        s = 0.7 * ts + 0.3 * ps
+        if ps == 1.0:
+            why.append("same performers")
+        elif ps > 0:
+            why.append("performers in common")
+        else:
+            s *= 0.8
+            why.append("other performers")
+    else:
+        s = ts
+    if fa["code"] and fb["code"]:
+        if fa["code"] == fb["code"]:
+            s = min(1.0, s + 0.25)
+            why.append("same scene code %s" % fa["code"])
+        else:
+            s *= 0.7
+            why.append("other scene code")
+    if fa["dur"] and fb["dur"]:
+        d = abs(fa["dur"] - fb["dur"]) / max(fa["dur"], fb["dur"])
+        if d < 0.03:
+            s = min(1.0, s + 0.05)
+            why.append("same length")
+        elif d > 0.2:
+            s *= 0.8
+            why.append("other length")
+    if fa["marker"] != fb["marker"]:
+        why.append("RELOAD/re-release marker")
+    return s, why
+
+
+def _not_same(db):
+    return {(r[0], r[1]) for r in db.execute("SELECT a, b FROM not_same")}
+
+
+def _groups(db):
+    return {r["fid"]: r["grp"] for r in db.execute("SELECT * FROM same_movie")}
+
+
+def similar(db, target, limit=10, threshold=0.6):
+    """Movies like TARGET (a files row, or a query text).
+    [(score, reasons, row)], best first; identical files excluded."""
+    if isinstance(target, str):
+        fake = {"id": None, "title": target, "name": target, "studio": "",
+                "site": "", "studio_raw": "", "performers": "", "code": "",
+                "duration": None, "fingerprint": ""}
+        m = CODE_RE.search(target)
+        if m:
+            fake["code"] = (m.group(1) + m.group(2)).upper()
+        ft = sim_features(fake)
+        # names typed in the query count as performers
+        ft["perf"] = set()
+    else:
+        ft = sim_features(target)
+    ns = _not_same(db)
+    out = []
+    for r in db.execute("SELECT * FROM files"):
+        if ft["id"] is not None and r["id"] == ft["id"]:
+            continue
+        if ft["fp"] and r["fingerprint"] == ft["fp"]:
+            continue
+        if ft["id"] is not None and \
+                (min(ft["id"], r["id"]), max(ft["id"], r["id"])) in ns:
+            continue
+        fr = sim_features_cached(r)
+        if not (ft["words"] & fr["words"] or ft["perf"] & fr["perf"]
+                or (ft["code"] and ft["code"] == fr["code"])
+                or (ft["id"] is None and len(ft["tri"] & fr["tri"]) > 4)):
+            continue
+        s, why = sim_score(ft, fr)
+        if s >= threshold:
+            out.append((s, why, r))
+    out.sort(key=lambda t: -t[0])
+    return out[:limit]
+
+
+def rereleases(db, threshold=0.75):
+    """Groups of entries that look like the same movie released more than
+    once (RELOAD, other resolution, re-upload ...).  Identical files are
+    `dupes`, not listed here; pairs marked different are skipped.
+    [{"rows": [...], "score": best pair score, "why": [...],
+      "confirmed": bool}]"""
+    rows = db.execute("SELECT * FROM files").fetchall()
+    feats = {r["id"]: sim_features_cached(r) for r in rows}
+    byid = {r["id"]: r for r in rows}
+    index = {}
+    for fid, f in feats.items():
+        keys = set(f["perf"]) | ({"#" + f["code"]} if f["code"] else set())
+        # rare-ish title words make candidates too
+        keys |= {"w:" + w for w in f["words"] if len(w) >= 4}
+        for k in keys:
+            index.setdefault(k, []).append(fid)
+    ns = _not_same(db)
+    parent = {}
+
+    def find_root(x):
+        while parent.get(x, x) != x:
+            x = parent[x]
+        return x
+
+    best = {}
+    checked = set()
+    for k, ids in index.items():
+        if len(ids) < 2 or len(ids) > 200:
+            continue
+        for i, a in enumerate(ids):
+            for b in ids[i + 1:]:
+                p = (min(a, b), max(a, b))
+                if p in checked or p in ns:
+                    continue
+                checked.add(p)
+                fa, fb = feats[a], feats[b]
+                if fa["fp"] and fa["fp"] == fb["fp"]:
+                    continue
+                s, why = sim_score(fa, fb)
+                if s >= threshold:
+                    ra, rb = find_root(a), find_root(b)
+                    if ra != rb:
+                        parent[ra] = rb
+                    best[p] = (s, why)
+    groups = {}
+    for (a, b), sw in best.items():
+        groups.setdefault(find_root(a), set()).update((a, b))
+    marked = _groups(db)
+    out = []
+    for root, ids in groups.items():
+        pairs = [best[p] for p in best if p[0] in ids]
+        s, why = max(pairs, key=lambda t: t[0])
+        grps = {marked.get(i) for i in ids}
+        out.append({"rows": sorted((byid[i] for i in ids),
+                                   key=lambda r: (-RES_RANK.get(
+                                       r["resolution"] or "", 0),
+                                       -(r["size"] or 0))),
+                    "score": s, "why": why,
+                    "confirmed": None not in grps and len(grps) == 1})
+    out.sort(key=lambda g: (g["confirmed"], -g["score"]))
+    return out
+
+
+def best_copy(rows):
+    return max(rows, key=lambda r: (RES_RANK.get(r["resolution"] or "", 0),
+                                    r["size"] or 0))
+
+
+def mark_same(db, ids, best=None):
+    """Mark entries as the same movie (one group); BEST (default: highest
+    resolution, then biggest) is flagged as the copy to keep."""
+    ids = sorted(set(int(i) for i in ids))
+    if len(ids) < 2:
+        return None
+    old = {r["grp"] for r in db.execute(
+        "SELECT grp FROM same_movie WHERE fid IN (%s)" %
+        ",".join("?" * len(ids)), ids)}
+    for g in old:
+        ids = sorted(set(ids) | {r["fid"] for r in db.execute(
+            "SELECT fid FROM same_movie WHERE grp=?", (g,))})
+    grp = ids[0]
+    rows = db.execute("SELECT * FROM files WHERE id IN (%s)" %
+                      ",".join("?" * len(ids)), ids).fetchall()
+    keep = int(best) if best else best_copy(rows)["id"]
+    for i in ids:
+        db.execute("DELETE FROM not_same WHERE a=? OR b=?", (i, i))
+        db.execute("INSERT OR REPLACE INTO same_movie VALUES (?,?,?)",
+                   (i, grp, 1 if i == keep else 0))
+    db.commit()
+    return grp
+
+
+def mark_different(db, a, b):
+    a, b = sorted((int(a), int(b)))
+    db.execute("INSERT OR IGNORE INTO not_same VALUES (?,?)", (a, b))
+    db.commit()
+
+
+def same_group(db, fid):
+    """[(row, is_best)] of the group FID was marked into, or []."""
+    g = db.execute("SELECT grp FROM same_movie WHERE fid=?",
+                   (fid,)).fetchone()
+    if not g:
+        return []
+    return [(r, bool(r["best"])) for r in db.execute(
+        "SELECT f.*, s.best FROM same_movie s JOIN files f ON f.id=s.fid "
+        "WHERE s.grp=?", (g[0],))]
+
+
 # ----------------------------------------------------------------- query
 
 def online_disks(db):
     """{disk_id: current mountpoint} for the cataloged disks mounted now."""
     mounts = read_mounts()
     out = {}
-    media = [mp for _, mp, _ in mounts
-             if mp.startswith(("/media/", "/mnt/", "/run/media/", "/Volumes/"))]
+    media = [mp for _, mp, _ in mounts if mp.startswith(MEDIA_DIRS)]
+    for mp in media:
+        did = resolve_disk(db, volume_info(mp, mounts))
+        if did:
+            out[did] = mp
     for d in db.execute("SELECT id, mountpoint FROM disks WHERE id != ?",
                         (MANUAL,)):
-        cands = [d["mountpoint"]] + media
-        for mp in dict.fromkeys(cands):
-            if os.path.isdir(mp) and volume_info(mp, mounts)["id"] == d["id"]:
-                out[d["id"]] = mp
-                break
+        mp = d["mountpoint"]
+        if d["id"] in out or not mp or mp.startswith(MEDIA_DIRS):
+            continue
+        if os.path.isdir(mp) and \
+                resolve_disk(db, volume_info(mp, mounts)) == d["id"]:
+            out[d["id"]] = mp
     return out
 
 
@@ -697,6 +1388,8 @@ def row_dict(r, online, labels):
         "duration": r["duration"], "id": r["id"], "tags": r["tags"],
         "notes": r["notes"], "rating": r["rating"],
         "manual": r["disk_id"] == MANUAL,
+        "missing": bool(r["missing_since"]),
+        "missing_since": r["missing_since"],
     }
 
 
@@ -773,8 +1466,8 @@ def print_rows(rows, online, labels, long=False):
         return
     for score, r in rows:
         d = row_dict(r, online, labels)
-        mark = "on " if d["online"] else "off"
-        bits = [d["studio"] + ("/" + d["site"] if d["site"] else "")]
+        mark = "mis" if d["missing"] else "on " if d["online"] else "off"
+        bits = ["#%d" % d["id"], d["studio"] + ("/" + d["site"] if d["site"] else "")]
         if d["performers"]:
             bits.append(d["performers"])
         if d["resolution"]:
@@ -916,6 +1609,12 @@ def cmd_disks(db):
         print("%-3s %-28s %-6s %7d %9s %s" % (
             "on" if mp else "off", d["label"][:28], d["fstype"], d["n"],
             human(d["s"]), (mp + "  " if mp else "") + "scanned " + when))
+        for r in db.execute("SELECT * FROM roots WHERE disk_id=?",
+                            (d["id"],)):
+            print("      root %-30s %s found, %s errors" % (
+                r["rel"] or "/", "?" if r["last_found"] is None
+                else r["last_found"], "?" if r["last_errors"] is None
+                else r["last_errors"]))
     known = set(online.values())
     extra = [mp for sp, mp, fs in read_mounts()
              if (mp.startswith("/media/") or mp.startswith("/mnt/")
@@ -930,8 +1629,13 @@ def cmd_stats(db):
     nd = db.execute("SELECT count(*) FROM disks").fetchone()[0]
     nfp = db.execute("SELECT count(*) FROM (SELECT fingerprint FROM files "
                      "GROUP BY fingerprint HAVING count(*) > 1)").fetchone()[0]
+    nm = db.execute("SELECT count(*) FROM files WHERE missing_since IS NOT "
+                    "NULL").fetchone()[0]
     print("%d movies, %s, on %d disk(s); %d file(s) exist more than once"
           % (n, human(s), nd, nfp))
+    if nm:
+        print("%d entries marked missing (not found by the last scan of "
+              "their disk; moviecat purge-missing)" % nm)
     print("search: %s" % fts_mode(db))
     print("top studios:")
     for r in db.execute("SELECT CASE studio WHEN '' THEN '(unknown)' ELSE "
@@ -970,6 +1674,63 @@ def cmd_dupes(db, similar):
         print("no duplicates")
 
 
+def online_roots(db, online=None):
+    """Paths of the known scan roots whose disk is mounted now."""
+    online = online_disks(db) if online is None else online
+    out = []
+    for r in db.execute("SELECT disk_id, rel FROM roots ORDER BY disk_id, rel"):
+        mp = online.get(r["disk_id"])
+        if mp:
+            p = os.path.join(mp, r["rel"]) if r["rel"] else mp
+            if os.path.isdir(p):
+                out.append(p)
+    return out
+
+
+def scan_many(db, roots, quiet=False):
+    """Scan ROOTs under the scan lock.  Returns (results, failures)."""
+    lock = ScanLock(db)
+    results, failed = [], []
+    try:
+        for r in roots:
+            try:
+                results.append(scan_root(db, r, quiet))
+            except ScanError as e:
+                failed.append(str(e))
+                write_log(db, ["scan refused: %s" % e])
+                print("moviecat: %s" % e, file=sys.stderr)
+        learn_studios(db)
+        apply_aliases(db)
+    finally:
+        lock.release()
+    return results, failed
+
+
+def resolve_ids(db, spec):
+    """'12,15' or '12 15' -> ids; anything else is a search."""
+    if re.match(r"^[\d,\s]+$", spec):
+        return [int(x) for x in re.split(r"[,\s]+", spec) if x]
+    return [r["id"] for _s, r in find(db, spec, 100000)]
+
+
+def print_similar(res, online, labels):
+    if not res:
+        print("nothing similar")
+    for s, why, r in res:
+        d = row_dict(r, online, labels)
+        print("%3d%%  #%-6d %-50s [%s] %s" % (round(s * 100), d["id"],
+                                             d["title"][:50], d["disk"],
+                                             d["resolution"]))
+        print("       " + ", ".join(why))
+
+
+def confirm(question):
+    try:
+        return input(question + " [y/N] ").strip().lower() in ("y", "yes")
+    except EOFError:
+        return False
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="moviecat", description=__doc__.split(
         "\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -977,23 +1738,50 @@ def main(argv=None):
     ap.add_argument("--db", default=os.environ.get("MOVIECAT_DB", DEFAULT_DB))
     ap.add_argument("--version", action="version", version=VERSION)
     sub = ap.add_subparsers(dest="cmd")
-    p = sub.add_parser("scan")
+    p = sub.add_parser("scan", help="catalog folders/disks")
     p.add_argument("roots", nargs="*")
     p.add_argument("-q", "--quiet", action="store_true")
-    p = sub.add_parser("find")
+    p = sub.add_parser("find", help="fuzzy search")
     p.add_argument("words", nargs="+")
     p.add_argument("-f", "--fuzzy", action="store_true")
     p.add_argument("-n", "--limit", type=int, default=50)
     p.add_argument("-l", "--long", action="store_true", help="full paths")
-    p = sub.add_parser("studio")
+    p = sub.add_parser("studio", help="movies of a studio")
     p.add_argument("name", nargs="+")
     p.add_argument("-l", "--long", action="store_true")
-    p = sub.add_parser("dupes")
+    p = sub.add_parser("studio-move", help="set the studio of movies")
+    p.add_argument("ids", help="ids (12,15) or a search")
+    p.add_argument("studio")
+    for name in ("studio-merge", "studio-rename"):
+        p = sub.add_parser(name, help="all movies of OLD go to NEW, also "
+                           "in later scans")
+        p.add_argument("old")
+        p.add_argument("new")
+        p.add_argument("--rename-folders", action="store_true",
+                       help="also rename the folder OLD on the mounted "
+                       "disks (shows the plan, asks first)")
+    sub.add_parser("studio-suggest", help="studio names that look alike")
+    p = sub.add_parser("dupes", help="the same file more than once")
     p.add_argument("--similar", action="store_true",
                    help="same scene code/title, different files")
+    p = sub.add_parser("similar", help="movies like one entry or a text")
+    p.add_argument("what", nargs="+", help="an id or a search text")
+    p.add_argument("-n", "--limit", type=int, default=10)
+    p = sub.add_parser("reloads", help="probable re-releases (RELOAD, "
+                       "other resolution ...)")
+    p.add_argument("--min", type=float, default=0.75)
+    p = sub.add_parser("same", help="mark entries as the same movie")
+    p.add_argument("ids", nargs="+", type=int)
+    p.add_argument("--keep", type=int, help="the copy to keep")
+    p = sub.add_parser("different", help="never suggest A and B again")
+    p.add_argument("a", type=int)
+    p.add_argument("b", type=int)
+    p = sub.add_parser("purge-missing", help="delete entries marked missing")
+    p.add_argument("--disk")
+    p.add_argument("-y", "--yes", action="store_true")
     sub.add_parser("stats")
     sub.add_parser("disks")
-    p = sub.add_parser("serve")
+    p = sub.add_parser("serve", help="search page on 127.0.0.1")
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--open", action="store_true", help="open the browser")
     a = ap.parse_args(argv)
@@ -1005,37 +1793,124 @@ def main(argv=None):
         serve(a.db, a.port, a.open)
         return 0
     db = open_db(a.db)
+    rc = 0
+    online = lambda: online_disks(db)  # noqa: E731
     if a.cmd == "scan":
-        roots = a.roots
+        roots = a.roots or online_roots(db)
         if not roots:
-            roots = [r["path"] for r in db.execute("SELECT path FROM roots")
-                     if os.path.isdir(r["path"])]
-            if not roots:
-                print("moviecat: no known root is mounted; "
-                      "moviecat scan /media/<DISK>", file=sys.stderr)
-                return 1
-        for r in roots:
-            scan_root(db, r, a.quiet)
-        learn_studios(db)
+            print("moviecat: no known disk is mounted; "
+                  "moviecat scan /media/<DISK>", file=sys.stderr)
+            return 1
+        try:
+            results, failed = scan_many(db, roots, a.quiet)
+        except ScanError as e:
+            print("moviecat: %s" % e, file=sys.stderr)
+            return 75
+        if failed or any(r["errors"] for r in results):
+            print("moviecat: there were errors, see %s" % log_path(db),
+                  file=sys.stderr)
+            rc = 3
     elif a.cmd == "find":
         rows = find(db, " ".join(a.words), a.limit, True if a.fuzzy else None)
-        print_rows(rows, online_disks(db), labels_of(db), a.long)
+        print_rows(rows, online(), labels_of(db), a.long)
+        if not rows:
+            sim = similar(db, " ".join(a.words), 3, 0.5)
+            if sim:
+                print("similar:")
+                print_similar(sim, online(), labels_of(db))
     elif a.cmd == "studio":
-        w = "%" + norm(" ".join(a.name)) + "%"
+        w = norm(" ".join(a.name))
         rows = [(1.0, r) for r in db.execute(
             "SELECT * FROM files ORDER BY site, title")
-            if norm(r["studio"]).find(w.strip("%")) >= 0
-            or norm(r["site"]).find(w.strip("%")) >= 0]
-        print_rows(rows, online_disks(db), labels_of(db), a.long)
+            if w in norm(r["studio"]) or w in norm(r["site"])]
+        print_rows(rows, online(), labels_of(db), a.long)
         print("%d movie(s)" % len(rows))
+    elif a.cmd == "studio-move":
+        ids = resolve_ids(db, a.ids)
+        print("%d movie(s) moved to %s" % (studio_move(db, ids, a.studio),
+                                           a.studio))
+    elif a.cmd in ("studio-merge", "studio-rename"):
+        plan = plan_folder_renames(db, a.old, a.new, online()) \
+            if a.rename_folders else []
+        n = studio_merge(db, a.old, a.new)
+        print("%d movie(s): %s -> %s (kept for later scans)"
+              % (n, a.old, a.new))
+        if a.rename_folders:
+            if not plan:
+                print("no folder named %r on the mounted disks" % a.old)
+            for did, o, nw, src, dst, prob in plan:
+                print("  %s  %s -> %s%s" % (did, src or o, dst or nw,
+                                            "  [skip: %s]" % prob if prob
+                                            else ""))
+            if any(not t[5] for t in plan) and \
+                    confirm("Rename these folders on the disk(s)?"):
+                print("%d folder(s) renamed" %
+                      rename_folders(db, plan, a.old, a.new))
+    elif a.cmd == "studio-suggest":
+        sug = studio_suggestions(db)
+        for x, nx, y, ny, s in sug:
+            print("%3d%%  %s (%d)  ->  %s (%d)    moviecat studio-merge "
+                  "%s %s" % (round(s * 100), x, nx, y, ny,
+                             _shq(x), _shq(y)))
+        if not sug:
+            print("no studio names look alike")
     elif a.cmd == "dupes":
         cmd_dupes(db, a.similar)
+    elif a.cmd == "similar":
+        what = " ".join(a.what)
+        if what.isdigit():
+            r = db.execute("SELECT * FROM files WHERE id=?",
+                           (int(what),)).fetchone()
+            if r is None:
+                print("no entry #%s" % what)
+                return 1
+            print("like #%d %s:" % (r["id"], r["title"]))
+            res = similar(db, r, a.limit)
+        else:
+            res = similar(db, what, a.limit, 0.5)
+        print_similar(res, online(), labels_of(db))
+    elif a.cmd == "reloads":
+        on, labels = online(), labels_of(db)
+        groups = rereleases(db, a.min)
+        for g in groups:
+            print("== %d%% %s%s" % (round(g["score"] * 100),
+                                    ", ".join(g["why"]),
+                                    "  [marked same]" if g["confirmed"]
+                                    else ""))
+            for r in g["rows"]:
+                d = row_dict(r, on, labels)
+                print("   #%-6d %-55s %-5s %9s [%s]" % (
+                    d["id"], d["title"][:55], d["resolution"],
+                    human(d["size"]), d["disk"]))
+        print("%d group(s); mark with: moviecat same ID ID [--keep ID] | "
+              "moviecat different ID ID" % len(groups))
+    elif a.cmd == "same":
+        g = mark_same(db, a.ids, a.keep)
+        for r, b in same_group(db, g) if g else []:
+            print("  #%d %s%s" % (r["id"], r["title"], "  (keep)" if b
+                                  else ""))
+    elif a.cmd == "different":
+        mark_different(db, a.a, a.b)
+        print("#%d and #%d will not be suggested again" % (a.a, a.b))
+    elif a.cmd == "purge-missing":
+        n = db.execute("SELECT count(*) FROM files WHERE missing_since IS "
+                       "NOT NULL" + (" AND disk_id=?" if a.disk else ""),
+                       (a.disk,) if a.disk else ()).fetchone()[0]
+        if not n:
+            print("no missing entries")
+        elif a.yes or confirm("Delete %d missing entr%s from the catalog?"
+                              % (n, "y" if n == 1 else "ies")):
+            print("%d removed" % purge_missing(db, a.disk))
     elif a.cmd == "stats":
         cmd_stats(db)
     elif a.cmd == "disks":
         cmd_disks(db)
     db.close()
-    return 0
+    return rc
+
+
+def _shq(s):
+    return s if re.match(r"^[\w.-]+$", s) else "'%s'" % s.replace("'", "'\\''")
 
 
 if __name__ == "__main__":
