@@ -1,0 +1,277 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: isoriano1968 <81116077+isoriano1968@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 09:07:11 +0100
+Subject: [PATCH] NNNNN xhci loses a device whose port was reset after it was
+ addressed
+
+After hubd resets the port of a device that already has a child (a
+reconnect on the same port, cfgadm configure, usb_reset_device(), resume),
+it asks the host controller for the address again.  xhci returned at once
+because the slot was already addressed, but the port reset had put the
+device back into the Default state at address 0 while the slot kept the
+old address: every following transfer, control or interrupt, ended with a
+USB Transaction Error, hid attach failed or its polling stopped at once,
+and storage devices failed with "Connecting device on port N failed".
+
+Do what Linux does after a port reset of an existing device: a Reset
+Device command (xhci_discover_or_reset_device()), Address Device again
+(xhci_address_device()) and a Configure Endpoint command for the
+endpoints whose pipes are still open (usb_hcd_alloc_bandwidth() in
+usb_reset_and_verify_device()); closed endpoints are freed.
+---
+ .../uts/common/io/usb/hcd/xhci/xhci_command.c |  51 ++++++
+ .../uts/common/io/usb/hcd/xhci/xhci_usba.c    | 147 +++++++++++++++++-
+ usr/src/uts/common/sys/usb/hcd/xhci/xhci.h    |   3 +
+ 3 files changed, 194 insertions(+), 7 deletions(-)
+
+diff --git a/usr/src/uts/common/io/usb/hcd/xhci/xhci_command.c b/usr/src/uts/common/io/usb/hcd/xhci/xhci_command.c
+index cac31c6..df05c7a 100644
+--- a/usr/src/uts/common/io/usb/hcd/xhci/xhci_command.c
++++ b/usr/src/uts/common/io/usb/hcd/xhci/xhci_command.c
+@@ -580,6 +580,57 @@ done:
+ 	return (ret);
+ }
+ 
++/*
++ * Issue a Reset Device command (xHCI 1.2 / 4.6.11) after the device's port has
++ * been reset.  The slot goes back to the Default state with USB address 0 and
++ * every endpoint but the default control endpoint is disabled.  A slot that is
++ * already in the Default state (an Address Device after an earlier reset
++ * failed) reports a Context State Error, which is not an error here; Linux
++ * xhci_discover_or_reset_device() treats it the same way.
++ */
++int
++xhci_command_reset_device(xhci_t *xhcip, xhci_device_t *xd)
++{
++	int ret, code;
++	xhci_command_t co;
++
++	VERIFY(xhcip != NULL);
++	VERIFY(xd != NULL);
++
++	xhci_command_init(&co);
++	co.xco_req.trb_addr = LE_64(0);
++	co.xco_req.trb_status = LE_32(0);
++	co.xco_req.trb_flags = LE_32(XHCI_CMD_RESET_DEV |
++	    XHCI_TRB_SET_SLOT(xd->xd_slot));
++
++	ret = xhci_command_submit(xhcip, &co);
++	if (ret != 0)
++		goto done;
++	code = XHCI_TRB_GET_CODE(co.xco_res.trb_status);
++	switch (code) {
++	case XHCI_CODE_SUCCESS:
++	case XHCI_CODE_CONTEXT_STATE:
++		ret = USB_SUCCESS;
++		break;
++	case XHCI_CODE_CMD_ABORTED:
++		ret = USB_CR_TIMEOUT;
++		break;
++	case XHCI_CODE_SLOT_NOT_ON:
++		xhci_log(xhcip, "!failed to reset device in slot %d, "
++		    "slot not on, likely driver bug!", xd->xd_slot);
++		ret = USB_FAILURE;
++		break;
++	default:
++		ret = USB_HC_HARDWARE_ERROR;
++		xhci_log(xhcip, "!unexpected error when resetting device: "
++		    "%d", code);
++		break;
++	}
++done:
++	xhci_command_fini(&co);
++	return (ret);
++}
++
+ int
+ xhci_command_configure_endpoint(xhci_t *xhcip, xhci_device_t *xd)
+ {
+diff --git a/usr/src/uts/common/io/usb/hcd/xhci/xhci_usba.c b/usr/src/uts/common/io/usb/hcd/xhci/xhci_usba.c
+index 37f54f3..5a3de25 100644
+--- a/usr/src/uts/common/io/usb/hcd/xhci/xhci_usba.c
++++ b/usr/src/uts/common/io/usb/hcd/xhci/xhci_usba.c
+@@ -1849,6 +1849,141 @@ xhci_hcdi_device_fini(usba_device_t *ud, void *hcdp)
+ 	xhci_hcdi_device_free(xd);
+ }
+ 
++/*
++ * Address a device again whose slot has been addressed before.  USBA asks for
++ * that only after it has reset the device's port: hubd_setdevaddr() follows
++ * hubd_reset_port() when a device reconnects on a port that still has its
++ * child (a connect status change or a re-enumerating device), on cfgadm
++ * configure, on usb_reset_device() and on resume.  The port reset puts the
++ * device back into the Default state at USB address 0, while the slot still
++ * holds the old address, so the device ignores every following transaction
++ * and each transfer ends with a USB Transaction Error: the device is lost
++ * until it is unplugged and its child is torn down.
++ *
++ * Do what Linux does after a port reset of an existing device: a Reset Device
++ * command moves the slot to the Default state (hub_port_finish_reset() ->
++ * xhci_discover_or_reset_device()), an Address Device command assigns the
++ * address again (hub_port_init() -> xhci_address_device(), with the default
++ * endpoint's dequeue pointer taken from the ring as in
++ * xhci_copy_ep0_dequeue_into_input_ctx()), and a Configure Endpoint command
++ * adds back the endpoints whose pipes are still open
++ * (usb_reset_and_verify_device() -> usb_hcd_alloc_bandwidth()).  Closed
++ * endpoints, which the Reset Device command has disabled, are freed so that
++ * the next open sets them up from scratch.
++ */
++static int
++xhci_hcdi_device_readdress(xhci_t *xhcip, xhci_device_t *xd)
++{
++	int ret;
++	uint_t i, maxdci;
++	uint32_t add, info;
++	xhci_endpoint_t *xep;
++
++	/*
++	 * hubd closes the default pipe before it asks for an address and
++	 * clients have stopped polling, so no endpoint may have a transfer
++	 * outstanding.
++	 */
++	mutex_enter(&xhcip->xhci_lock);
++	for (i = 0; i < XHCI_NUM_ENDPOINTS; i++) {
++		xep = xd->xd_endpoints[i];
++		if (xep == NULL)
++			continue;
++		if (!list_is_empty(&xep->xep_transfers) ||
++		    (xep->xep_state & (XHCI_ENDPOINT_PERIODIC |
++		    XHCI_ENDPOINT_QUIESCE | XHCI_ENDPOINT_TIMED_OUT)) != 0 ||
++		    (i == XHCI_DEFAULT_ENDPOINT && xep->xep_pipe != NULL)) {
++			mutex_exit(&xhcip->xhci_lock);
++			xhci_log(xhcip, "!cannot address device in slot %d "
++			    "and port %d again: endpoint %u is busy",
++			    xd->xd_slot, xd->xd_port, i);
++			return (USB_FAILURE);
++		}
++	}
++	mutex_exit(&xhcip->xhci_lock);
++
++	if ((ret = xhci_command_reset_device(xhcip, xd)) != USB_SUCCESS)
++		return (ret);
++
++	mutex_enter(&xhcip->xhci_lock);
++	for (i = 1; i < XHCI_NUM_ENDPOINTS; i++) {
++		xep = xd->xd_endpoints[i];
++		if (xep != NULL && !(xep->xep_state & XHCI_ENDPOINT_OPEN))
++			xhci_endpoint_fini(xd, i);
++	}
++	mutex_enter(&xd->xd_imtx);
++	mutex_exit(&xhcip->xhci_lock);
++
++	/*
++	 * The slot context with one context entry and the default endpoint,
++	 * as for the first Address Device command (xhci_hcdi_device_init()).
++	 */
++	info = LE_32(xd->xd_slotin->xsc_info);
++	info &= ~XHCI_SCTX_DCI_MASK;
++	info |= XHCI_SCTX_SET_DCI(1);
++	xd->xd_slotin->xsc_info = LE_32(info);
++	xd->xd_input->xic_drop_flags = LE_32(0);
++	xd->xd_input->xic_add_flags = LE_32(XHCI_INCTX_MASK_DCI(0) |
++	    XHCI_INCTX_MASK_DCI(1));
++	if (xhci_endpoint_setup_default_context(xhcip, xd,
++	    xd->xd_endpoints[XHCI_DEFAULT_ENDPOINT]) != 0) {
++		mutex_exit(&xd->xd_imtx);
++		return (USB_HC_HARDWARE_ERROR);
++	}
++	ret = xhci_command_set_address(xhcip, xd, B_FALSE);
++	mutex_exit(&xd->xd_imtx);
++	if (ret != USB_SUCCESS)
++		return (ret);
++
++	/*
++	 * Add back the endpoints that are still open, each with a fresh
++	 * context whose dequeue pointer is the ring's current position.
++	 */
++	add = 0;
++	maxdci = 1;
++	mutex_enter(&xhcip->xhci_lock);
++	mutex_enter(&xd->xd_imtx);
++	for (i = 1; i < XHCI_NUM_ENDPOINTS; i++) {
++		xep = xd->xd_endpoints[i];
++		if (xep == NULL)
++			continue;
++		xep->xep_params.xepp_configured = B_FALSE;
++		if (xhci_endpoint_setup_context(xhcip, xd, xep) != 0) {
++			mutex_exit(&xd->xd_imtx);
++			mutex_exit(&xhcip->xhci_lock);
++			return (USB_HC_HARDWARE_ERROR);
++		}
++		xep->xep_state &= ~XHCI_ENDPOINT_HALTED;
++		add |= XHCI_INCTX_MASK_DCI(i + 1);
++		maxdci = i + 1;
++	}
++	mutex_exit(&xhcip->xhci_lock);
++
++	if (add != 0) {
++		info = LE_32(xd->xd_slotin->xsc_info);
++		info &= ~XHCI_SCTX_DCI_MASK;
++		info |= XHCI_SCTX_SET_DCI(maxdci);
++		xd->xd_slotin->xsc_info = LE_32(info);
++		xd->xd_input->xic_drop_flags = LE_32(0);
++		xd->xd_input->xic_add_flags = LE_32(XHCI_INCTX_MASK_DCI(0) |
++		    add);
++		XHCI_DMA_SYNC(xd->xd_ictx, DDI_DMA_SYNC_FORDEV);
++		if (xhci_check_dma_handle(xhcip, &xd->xd_ictx) != DDI_FM_OK) {
++			mutex_exit(&xd->xd_imtx);
++			return (USB_HC_HARDWARE_ERROR);
++		}
++		ret = xhci_command_configure_endpoint(xhcip, xd);
++		if (ret != USB_SUCCESS) {
++			xhci_log(xhcip, "!failed to configure the open "
++			    "endpoints of slot %d and port %d again: %d",
++			    xd->xd_slot, xd->xd_port, ret);
++		}
++	}
++	mutex_exit(&xd->xd_imtx);
++
++	return (ret);
++}
++
+ /*
+  * Synchronously attempt to set the device address. For xHCI this involves it
+  * deciding what address to use.
+@@ -1864,16 +1999,14 @@ xhci_hcdi_device_address(usba_device_t *ud)
+ 	mutex_enter(&xhcip->xhci_lock);
+ 
+ 	/*
+-	 * This device may already be addressed from the perspective of the xhci
+-	 * controller. For example, the device this represents may have been
+-	 * unconfigured, which does not actually remove the slot or other
+-	 * information, merely tears down all the active use of it and the child
+-	 * driver. In such cases, if we're already addressed, just return
+-	 * success. The actual USB address is a fiction for USBA anyways.
++	 * The slot has been addressed before, so USBA has reset the device's
++	 * port (see xhci_hcdi_device_readdress()) and the device answers at
++	 * address 0 again.  The slot stays marked as addressed even if this
++	 * fails: the next attempt starts again with a Reset Device command.
+ 	 */
+ 	if (xd->xd_addressed == B_TRUE) {
+ 		mutex_exit(&xhcip->xhci_lock);
+-		return (USB_SUCCESS);
++		return (xhci_hcdi_device_readdress(xhcip, xd));
+ 	}
+ 
+ 	ASSERT(xd->xd_addressed == B_FALSE);
+diff --git a/usr/src/uts/common/sys/usb/hcd/xhci/xhci.h b/usr/src/uts/common/sys/usb/hcd/xhci/xhci.h
+index 19964cd..9918023 100644
+--- a/usr/src/uts/common/sys/usb/hcd/xhci/xhci.h
++++ b/usr/src/uts/common/sys/usb/hcd/xhci/xhci.h
+@@ -786,6 +786,7 @@ extern void xhci_command_fini(xhci_command_t *);
+ extern int xhci_command_enable_slot(xhci_t *, uint8_t *);
+ extern int xhci_command_disable_slot(xhci_t *, uint8_t);
+ extern int xhci_command_set_address(xhci_t *, xhci_device_t *, boolean_t);
++extern int xhci_command_reset_device(xhci_t *, xhci_device_t *);
+ extern int xhci_command_configure_endpoint(xhci_t *, xhci_device_t *);
+ extern int xhci_command_evaluate_context(xhci_t *, xhci_device_t *);
+ extern int xhci_command_reset_endpoint(xhci_t *, xhci_device_t *,
+@@ -869,6 +870,8 @@ extern void xhci_endpoint_timeout_cancel(xhci_t *, xhci_endpoint_t *);
+ 
+ extern int xhci_endpoint_setup_default_context(xhci_t *, xhci_device_t *,
+     xhci_endpoint_t *);
++extern int xhci_endpoint_setup_context(xhci_t *, xhci_device_t *,
++    xhci_endpoint_t *);
+ 
+ extern uint_t xhci_endpoint_pipe_to_epid(usba_pipe_handle_data_t *);
+ extern boolean_t xhci_endpoint_is_periodic_in(xhci_endpoint_t *);

@@ -31,6 +31,10 @@
 #                                      0020       hid: polls with the
 #                                                 endpoint packet size and
 #                                                 again after transfer errors
+#                                      0021       xhci: address a device
+#                                                 again after its port was
+#                                                 reset (reconnects, cfgadm
+#                                                 configure, usb_reset)
 #   system/header/header-usb           0018       <sys/usb/clients/hid/hid.h>
 #                                                 with HIDIOCGRDESC
 #   driver/audio                       0019       audio: OSS SETFRAGMENT and
@@ -118,8 +122,10 @@ OSNET_BRANCH=		2026.0.0.23512
 # .4: patch 0018 (hid: HIDIOCGRDESC report descriptor ioctl) and
 # system/header/header-usb, which delivers its header;
 # .5: patch 0019 (audio: OSS fragment hints take effect) and driver/audio;
-# .6: patch 0020 (hid: input stopped after one interrupt transfer error)
-APPLE_REV=		6
+# .6: patch 0020 (hid: input stopped after one interrupt transfer error);
+# .7: patch 0021 (xhci: a device whose port was reset kept a stale slot
+# address, every transfer a USB Transaction Error)
+APPLE_REV=		7
 COMPONENT_ARCHIVE_HASH=	\
 	sha256:882534774f359f847769a4ed1eb5a49ddbf2c0ea0a09aa622dd0281dacdb774e
 OI_USERLAND_REV=	f0453fcac9c78997b37c7213123490ac423f58d4
