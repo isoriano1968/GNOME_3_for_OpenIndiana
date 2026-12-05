@@ -91,6 +91,20 @@ int	bwfm_eth_to_wifi(const uint8_t *, size_t, const uint8_t *, uint8_t *,
 int	bwfm_bss_to_beacon(const uint8_t *, size_t, uint8_t *, size_t, int *);
 #define	BWFM_BEACON_HDR		(24 + 12)	/* header + fixed fields */
 
+/*
+ * bwfm_srom.c: the board SROM (little-endian words as bytes).
+ * bwfm_srom_check: the revision if the CRC-8 in the last byte matches,
+ * else -1.  bwfm_srom11_nvram: a revision 11 SROM as NVRAM text
+ * ("name=value\n" lines, NUL-terminated) for the firmware, with the
+ * board's MAC address in mac; returns the text length, or -1 if the
+ * SROM is not a valid revision 11 one or the text does not fit.
+ */
+#define	BWFM_SROM11_BYTES	0x1d4		/* 234 words */
+#define	BWFM_SROM_NVRAM_MAX	8192
+int	bwfm_srom_check(const uint8_t *, size_t);
+int	bwfm_srom11_nvram(const uint8_t *, size_t, uint16_t, char *, size_t,
+	    uint8_t *);
+
 #ifdef __cplusplus
 }
 #endif

@@ -241,6 +241,8 @@ int bwfm_detach(struct bwfm_softc *sc, int f) { return (0); }
 int bwfm_loadfirmware(struct bwfm_softc *sc, const char *c, const char *b,
     u_char **u, size_t *s, u_char **n, size_t *ns, size_t *nl)
 	{ return (1); }
+int bwfm_nvram_convert(int node, u_char **b, size_t *s, size_t *n)
+	{ return (1); }
 void bwfm_mac_rx(struct bwfm_softc *sc, struct mbuf_list *ml) { }
 void bwfm_tx_update(struct bwfm_softc *sc) { }
 int bwfm_illumos_pci_setup(dev_info_t *d, ddi_acc_handle_t *a,

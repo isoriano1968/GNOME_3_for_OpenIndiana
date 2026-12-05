@@ -1057,5 +1057,162 @@ e.rep("""		host_cap = sc->sc_shared_version;
 		}
 	}""")
 
+# illumos: the BCM43602's board data from its SROM/OTP as the host NVRAM
+# (bwfm_srom.c), when no NVRAM file is installed
+e.rep("""int		 bwfm_pci_read_otp(struct bwfm_pci_softc *);
+""", """int		 bwfm_pci_read_otp(struct bwfm_pci_softc *);
+int		 bwfm_pci_srom_nvram(struct bwfm_pci_softc *, u_char **,
+		    size_t *, size_t *);
+""")
+e.rep("""	    &nvram, &nvsize, &nvlen) != 0)
+		return 1;
+""", """	    &nvram, &nvsize, &nvlen) != 0)
+		return 1;
+	if (nvram == NULL &&
+	    bwfm->sc_chip.ch_chip == BRCM_CC_43602_CHIP_ID &&
+	    bwfm_pci_srom_nvram(sc, &nvram, &nvsize, &nvlen) != 0)
+		printf("%s: no board data, firmware defaults\\n", DEVNAME(sc));
+""")
+# the random seed before the NVRAM: only for the chips Linux gives one
+# (WCC_SEED in brcmf_pcie_devid_table); the BCM43602 firmware has none
+e.rep("""	if (nvram) {
+		addr = bwfm->sc_chip.ch_rambase + bwfm->sc_chip.ch_ramsize -
+		    nvlen;
+		for (i = 0; i < nvlen; i++)
+			bus_space_write_1(sc->sc_tcm_iot, sc->sc_tcm_ioh,
+			    addr + i, nvram[i]);
+
+		footer.length""", """	if (nvram) {
+		addr = bwfm->sc_chip.ch_rambase + bwfm->sc_chip.ch_ramsize -
+		    nvlen;
+		for (i = 0; i < nvlen; i++)
+			bus_space_write_1(sc->sc_tcm_iot, sc->sc_tcm_ioh,
+			    addr + i, nvram[i]);
+	}
+
+	if (nvram && bwfm->sc_chip.ch_chip != BRCM_CC_43602_CHIP_ID) {
+		footer.length""")
+a = e.s.index("int\nbwfm_pci_read_otp(struct bwfm_pci_softc *sc)")
+e.s = e.s[:a] + """/*
+ * illumos: the BCM43602 of the 2016-2017 MacBook Pros keeps its board data
+ * (MAC address, antennas, PA and power tables) in the SROM, read by
+ * macOS's split-MAC driver; the FullMAC firmware does not read it and,
+ * without a host NVRAM, runs on its defaults (MAC 00:90:4c:0d:f4:3e).
+ * Read the SROM through the chipcommon shadow (an external SPROM, else
+ * the OTP's general-use region; bcma_sprom_get) and hand it to the
+ * firmware as NVRAM text (bwfm_srom.c), as Broadcom's host drivers do.
+ */
+#define	BWFM_CC_OTPS		0x0010
+#define	 BWFM_CC_OTPS_GU_PROG_HW	0x00000100
+#define	BWFM_CC_OTPL		0x001c
+#define	 BWFM_CC_OTPL_GURGN_OFFSET	0x00000fff
+#define	BWFM_CC_CAP_SPROM	0x40000000
+#define	BWFM_CC_SROMCTL_PRESENT	0x00000001
+#define	BWFM_CC_SPROM		0x0800
+#define	BWFM_BRCM_VENDOR	0x14e4	/* "vendid": the chip's, not Apple's */
+
+int
+bwfm_pci_srom_nvram(struct bwfm_pci_softc *sc, u_char **nvram,
+    size_t *nvsize, size_t *nvlen)
+{
+	struct bwfm_softc *bwfm = (void *)sc;
+	struct bwfm_core *core;
+	uint32_t cap, sromctl, otps, otpl, page, cur, base[2];
+	uint16_t w;
+	uint8_t *srom, mac[6];
+	char *txt;
+	int i, j, n, nbase = 0, rev = -1, otpsel = 0;
+
+	core = bwfm_chip_get_core(bwfm, BWFM_AGENT_CORE_CHIPCOMMON);
+	if (core == NULL)
+		return 1;
+	bwfm_pci_select_core(sc, BWFM_AGENT_CORE_CHIPCOMMON);
+	cap = bus_space_read_4(sc->sc_reg_iot, sc->sc_reg_ioh,
+	    BWFM_CHIP_REG_CAPABILITIES);
+	sromctl = bus_space_read_4(sc->sc_reg_iot, sc->sc_reg_ioh,
+	    BWFM_CHIP_REG_SROMCONTROL);
+	otps = bus_space_read_4(sc->sc_reg_iot, sc->sc_reg_ioh, BWFM_CC_OTPS);
+	otpl = bus_space_read_4(sc->sc_reg_iot, sc->sc_reg_ioh, BWFM_CC_OTPL);
+	printf("%s: SROM: chipcommon rev %u, capabilities 0x%08x, "
+	    "sromcontrol 0x%08x, OTP status 0x%08x, layout 0x%08x\\n",
+	    DEVNAME(sc), core->co_rev, cap, sromctl, otps, otpl);
+
+	if ((cap & BWFM_CC_CAP_SPROM) && (sromctl & BWFM_CC_SROMCTL_PRESENT)) {
+		base[nbase++] = BWFM_CC_SPROM;
+	} else if (sromctl & BWFM_CHIP_REG_SROMCONTROL_OTP_PRESENT) {
+		bus_space_write_4(sc->sc_reg_iot, sc->sc_reg_ioh,
+		    BWFM_CHIP_REG_SROMCONTROL,
+		    sromctl | BWFM_CHIP_REG_SROMCONTROL_OTPSEL);
+		otpsel = 1;
+		if (otps & BWFM_CC_OTPS_GU_PROG_HW)
+			base[nbase++] = BWFM_CC_SPROM +
+			    ((otpl & BWFM_CC_OTPL_GURGN_OFFSET) >> 3);
+		base[nbase++] = BWFM_CC_SPROM;
+	}
+	if (nbase == 0) {
+		printf("%s: SROM: neither SPROM nor OTP present\\n",
+		    DEVNAME(sc));
+		return 1;
+	}
+
+	srom = malloc(BWFM_SROM11_BYTES, M_TEMP, M_WAITOK);
+	for (j = 0; j < nbase && rev != 11; j++) {
+		cur = 0xffffffff;
+		for (i = 0; i < BWFM_SROM11_BYTES / 2; i++) {
+			page = (core->co_base + base[j] + 2 * i) &
+			    ~(BWFM_PCI_BAR0_REG_SIZE - 1);
+			if (page != cur) {
+				pci_conf_write(sc->sc_pc, sc->sc_tag,
+				    BWFM_PCI_BAR0_WINDOW, page);
+				cur = page;
+			}
+			w = bus_space_read_2(sc->sc_reg_iot, sc->sc_reg_ioh,
+			    (core->co_base + base[j] + 2 * i) &
+			    (BWFM_PCI_BAR0_REG_SIZE - 1));
+			srom[2 * i] = w & 0xff;
+			srom[2 * i + 1] = w >> 8;
+		}
+		rev = bwfm_srom_check(srom, BWFM_SROM11_BYTES);
+		printf("%s: SROM at chipcommon+0x%x: words %04x %04x %04x %04x,"
+		    " revision %u%s\\n", DEVNAME(sc), base[j],
+		    srom[0] | srom[1] << 8, srom[2] | srom[3] << 8,
+		    srom[4] | srom[5] << 8, srom[6] | srom[7] << 8,
+		    srom[BWFM_SROM11_BYTES - 2], rev < 0 ? ", bad CRC" : "");
+	}
+	if (otpsel) {
+		bwfm_pci_select_core(sc, BWFM_AGENT_CORE_CHIPCOMMON);
+		bus_space_write_4(sc->sc_reg_iot, sc->sc_reg_ioh,
+		    BWFM_CHIP_REG_SROMCONTROL, sromctl);
+	}
+	if (rev != 11) {
+		free(srom, M_TEMP, BWFM_SROM11_BYTES);
+		return 1;
+	}
+
+	txt = malloc(BWFM_SROM_NVRAM_MAX, M_TEMP, M_WAITOK);
+	n = bwfm_srom11_nvram(srom, BWFM_SROM11_BYTES,
+	    BWFM_BRCM_VENDOR, txt, BWFM_SROM_NVRAM_MAX, mac);
+	free(srom, M_TEMP, BWFM_SROM11_BYTES);
+	if (n <= 0) {
+		free(txt, M_TEMP, BWFM_SROM_NVRAM_MAX);
+		return 1;
+	}
+	*nvram = malloc(n, M_DEVBUF, M_WAITOK);
+	memcpy(*nvram, txt, n);
+	free(txt, M_TEMP, BWFM_SROM_NVRAM_MAX);
+	*nvsize = n;
+	if (bwfm_nvram_convert(0, nvram, nvsize, nvlen)) {
+		free(*nvram, M_DEVBUF, *nvsize);
+		*nvram = NULL;
+		return 1;
+	}
+	printf("%s: board data from the SROM: MAC %02x:%02x:%02x:%02x:%02x:%02x,"
+	    " %d bytes of NVRAM\\n", DEVNAME(sc), mac[0], mac[1], mac[2],
+	    mac[3], mac[4], mac[5], n);
+	return 0;
+}
+
+""" + e.s[a:]
+
 e.s = re.sub(r"(?<![_a-zA-Z])delay\(", "DELAY(", e.s)
 e.save()

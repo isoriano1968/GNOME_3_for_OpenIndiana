@@ -922,3 +922,32 @@ e.save()
 e = Ed(sys.argv[1])
 e.rep("struct bwfm_softc *sc = (struct bwfm_softc *)ic;", "struct bwfm_softc *sc = BWFM_IC2SC(ic);", 3)
 e.save()
+
+# stop: no empty SET_SSID.  newstate(INIT) above has already sent DISASSOC
+# when the link was associated (Linux's brcmf_link_down from
+# brcmf_cfg80211_down; Linux never sends an empty join).  On the BCM43602
+# (firmware 7.35.177.61) with the radio down by "mpc" (not associated),
+# the empty SET_SSID is taken from the control ring but never completed:
+# "ioctl 0x1a timed out" when NWAM unplumbed bwfm0 (MacBook Pro 14,3,
+# 2026-12-05), and the dongle answered no further ioctl.
+e = Ed(sys.argv[1])
+e.rep("""	ieee80211_new_state(ic, IEEE80211_S_INIT, -1);
+
+	memset(&join, 0, sizeof(join));
+	bwfm_fwvar_cmd_set_data(sc, BWFM_C_SET_SSID, &join, sizeof(join));
+	bwfm_fwvar_cmd_set_int(sc, BWFM_C_DOWN, 1);
+""", """	ieee80211_new_state(ic, IEEE80211_S_INIT, -1);
+
+	bwfm_fwvar_cmd_set_int(sc, BWFM_C_DOWN, 1);
+""")
+e.rep("""	struct ieee80211com *ic = &sc->sc_ic;
+	struct bwfm_join_params join;
+
+	sc->sc_tx_timer = 0;
+	sc->sc_running = 0;
+""", """	struct ieee80211com *ic = &sc->sc_ic;
+
+	sc->sc_tx_timer = 0;
+	sc->sc_running = 0;
+""")
+e.save()

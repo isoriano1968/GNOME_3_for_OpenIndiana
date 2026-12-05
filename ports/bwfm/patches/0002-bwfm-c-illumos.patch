@@ -158,7 +158,10 @@
 -	    IEEE80211_C_RSN | 		/* WPA/RSN */
 -	    IEEE80211_C_SCANALL |	/* device scans all channels at once */
 -	    IEEE80211_C_SCANALLBAND;	/* device scans all bands at once */
--
++	    IEEE80211_C_WPA |		/* WPA/RSN, 4-way handshake by wpad */
++	    IEEE80211_C_SHPREAMBLE |
++	    IEEE80211_C_SHSLOT;
+ 
 -	/* IBSS channel undefined for now. */
 -	ic->ic_ibss_chan = &ic->ic_channels[0];
 -
@@ -171,10 +174,7 @@
 -
 -	if_attach(ifp);
 -	ieee80211_ifattach(ifp);
-+	    IEEE80211_C_WPA |		/* WPA/RSN, 4-way handshake by wpad */
-+	    IEEE80211_C_SHPREAMBLE |
-+	    IEEE80211_C_SHSLOT;
- 
+-
 -	sc->sc_newstate = ic->ic_newstate;
 -	ic->ic_newstate = bwfm_newstate;
 -	ic->ic_send_mgmt = bwfm_send_mgmt;
@@ -348,7 +348,8 @@
 -
 -void
 -bwfm_start(struct ifnet *ifp)
--{
++bwfm_init(struct bwfm_softc *sc)
+ {
 -	struct bwfm_softc *sc = ifp->if_softc;
 -	struct ieee80211com *ic = &sc->sc_ic;
 -	struct mbuf *m;
@@ -391,8 +392,7 @@
 -
 -void
 -bwfm_init(struct ifnet *ifp)
-+bwfm_init(struct bwfm_softc *sc)
- {
+-{
 -	struct bwfm_softc *sc = ifp->if_softc;
  	struct ieee80211com *ic = &sc->sc_ic;
  	uint8_t evmask[BWFM_EVENT_MASK_LEN];
@@ -534,7 +534,7 @@
  	bwfm_fwvar_var_set_int(sc, "arp_ol", 0);
  	bwfm_fwvar_var_set_int(sc, "arpoe", 0);
  	bwfm_fwvar_var_set_int(sc, "ndoe", 0);
-@@ -564,29 +359,25 @@
+@@ -564,34 +359,27 @@
  	/*
  	 * The firmware supplicant can handle the WPA handshake for
  	 * us, but we honestly want to do this ourselves, so disable
@@ -560,7 +560,7 @@
  {
 -	struct bwfm_softc *sc = ifp->if_softc;
  	struct ieee80211com *ic = &sc->sc_ic;
- 	struct bwfm_join_params join;
+-	struct bwfm_join_params join;
  
  	sc->sc_tx_timer = 0;
 -	ifp->if_timer = 0;
@@ -570,7 +570,12 @@
  
  	ieee80211_new_state(ic, IEEE80211_S_INIT, -1);
  
-@@ -606,277 +397,30 @@
+-	memset(&join, 0, sizeof(join));
+-	bwfm_fwvar_cmd_set_data(sc, BWFM_C_SET_SSID, &join, sizeof(join));
+ 	bwfm_fwvar_cmd_set_int(sc, BWFM_C_DOWN, 1);
+ 	bwfm_fwvar_cmd_set_int(sc, BWFM_C_SET_AP, 0);
+ 	bwfm_fwvar_cmd_set_int(sc, BWFM_C_SET_INFRA, 0);
+@@ -606,277 +394,30 @@
  void
  bwfm_iff(struct bwfm_softc *sc)
  {
@@ -862,7 +867,7 @@
  /* Chip initialization (SDIO, PCIe) */
  int
  bwfm_chip_attach(struct bwfm_softc *sc)
-@@ -1078,7 +622,7 @@
+@@ -1078,7 +619,7 @@
  		sc->sc_buscore_ops->bc_write(sc,
  		    core->co_wrapbase + BWFM_AGENT_RESET_CTL,
  		    BWFM_AGENT_RESET_CTL_RESET);
@@ -871,7 +876,7 @@
  
  		for (i = 300; i > 0; i--) {
  			if (sc->sc_buscore_ops->bc_read(sc,
-@@ -1112,7 +656,7 @@
+@@ -1112,7 +653,7 @@
  			break;
  		sc->sc_buscore_ops->bc_write(sc,
  		    core->co_wrapbase + BWFM_AGENT_RESET_CTL, 0);
@@ -880,7 +885,7 @@
  	}
  	if (i == 0)
  		printf("%s: timeout on core reset\n", DEVNAME(sc));
-@@ -1612,176 +1156,6 @@
+@@ -1612,176 +1153,6 @@
  	}
  }
  
@@ -1057,7 +1062,7 @@
  /* FW Variable code */
  int
  bwfm_fwvar_cmd_get_data(struct bwfm_softc *sc, int cmd, void *data, size_t len)
-@@ -1873,7 +1247,7 @@
+@@ -1873,7 +1244,7 @@
  {
  	uint32_t chanspec;
  
@@ -1066,7 +1071,7 @@
  	chanspec |= BWFM_CHANSPEC_D11N_SB_N;
  	chanspec |= BWFM_CHANSPEC_D11N_BW_20;
  	if (IEEE80211_IS_CHAN_2GHZ(c))
-@@ -1889,7 +1263,7 @@
+@@ -1889,7 +1260,7 @@
  {
  	uint32_t chanspec;
  
@@ -1075,7 +1080,7 @@
  	chanspec |= BWFM_CHANSPEC_D11AC_SB_LLL;
  	chanspec |= BWFM_CHANSPEC_D11AC_BW_20;
  	if (IEEE80211_IS_CHAN_2GHZ(c))
-@@ -1986,65 +1360,52 @@
+@@ -1986,65 +1357,52 @@
  bwfm_connect(struct bwfm_softc *sc)
  {
  	struct ieee80211com *ic = &sc->sc_ic;
@@ -1167,7 +1172,7 @@
  		    sizeof(params->assoc.bssid));
  		params->scan.scan_type = -1;
  		params->scan.nprobes = htole32(-1);
-@@ -2054,10 +1415,9 @@
+@@ -2054,10 +1412,9 @@
  		if (bwfm_fwvar_var_set_data(sc, "join", params, sizeof(*params))) {
  			struct bwfm_join_params join;
  			memset(&join, 0, sizeof(join));
@@ -1181,7 +1186,7 @@
  			    sizeof(join.assoc.bssid));
  			bwfm_fwvar_cmd_set_data(sc, BWFM_C_SET_SSID, &join,
  			    sizeof(join));
-@@ -2323,33 +1683,11 @@
+@@ -2323,33 +1680,11 @@
  		bwfm_scan_abort_v2(sc);
  }
  
@@ -1215,7 +1220,7 @@
  	uint32_t datalen;
  	struct bwfm_event *e;
  
-@@ -2360,7 +1698,7 @@
+@@ -2360,7 +1695,7 @@
  		m0 = m_dup_pkt(m, ETHER_ALIGN, M_DONTWAIT);
  		m_freem(m);
  		if (m0 == NULL) {
@@ -1224,7 +1229,7 @@
  			return;
  		}
  		m = m0;
-@@ -2375,7 +1713,7 @@
+@@ -2375,7 +1710,7 @@
  		datalen = ntohl(e->msg.datalen);
  		if (datalen > m->m_len - sizeof(*e)) {
  			m_freem(m);
@@ -1233,7 +1238,7 @@
  			return;
  		}
  		bwfm_rx_event(sc, m);
-@@ -2389,7 +1727,7 @@
+@@ -2389,7 +1724,7 @@
  	 */
  	if (rx_type != BWFM_RX_ANY && rx_type != BWFM_RX_FRAME) {
  		m_freem(m);
@@ -1242,7 +1247,7 @@
  		return;
  	}
  
-@@ -2399,28 +1737,8 @@
+@@ -2399,28 +1734,8 @@
  		return;
  	}
  
@@ -1273,7 +1278,7 @@
  }
  
  #ifndef IEEE80211_STA_ONLY
-@@ -2576,44 +1894,19 @@
+@@ -2576,44 +1891,19 @@
  void
  bwfm_rx_event(struct bwfm_softc *sc, struct mbuf *m)
  {
@@ -1323,7 +1328,7 @@
  
  	task_add(sc->sc_taskq, &sc->sc_task);
  }
-@@ -2622,7 +1915,6 @@
+@@ -2622,7 +1912,6 @@
  bwfm_rx_event_cb(struct bwfm_softc *sc, struct mbuf *m)
  {
  	struct ieee80211com *ic = &sc->sc_ic;
@@ -1331,7 +1336,7 @@
  	struct bwfm_event *e = mtod(m, void *);
  	size_t len = m->m_len, remain;
  
-@@ -2658,7 +1950,8 @@
+@@ -2658,7 +1947,8 @@
  			break;
  		}
  		if (ntohl(e->msg.status) == BWFM_E_STATUS_SUCCESS) {
@@ -1341,7 +1346,7 @@
  			break;
  		}
  		len -= sizeof(*e);
-@@ -2720,25 +2013,41 @@
+@@ -2720,25 +2010,41 @@
  		free(this_bss, M_TEMP, BWFM_BSS_INFO_LENGTH_MAX);
  		break;
  	}
@@ -1391,7 +1396,7 @@
  		break;
  #ifndef IEEE80211_STA_ONLY
  	case BWFM_E_AUTH_IND:
-@@ -2772,53 +2081,28 @@
+@@ -2772,53 +2078,28 @@
  bwfm_scan_node(struct bwfm_softc *sc, struct bwfm_bss_info *bss, size_t len)
  {
  	struct ieee80211com *ic = &sc->sc_ic;
@@ -1462,7 +1467,7 @@
  }
  
  void
-@@ -2828,26 +2112,23 @@
+@@ -2828,26 +2109,23 @@
  	struct bwfm_host_cmd_ring *ring = &sc->sc_cmdq;
  	struct bwfm_host_cmd *cmd;
  	struct mbuf *m;
@@ -1495,7 +1500,7 @@
  }
  
  void
-@@ -2856,208 +2137,154 @@
+@@ -2856,208 +2134,154 @@
  {
  	struct bwfm_host_cmd_ring *ring = &sc->sc_cmdq;
  	struct bwfm_host_cmd *cmd;
@@ -1779,7 +1784,7 @@
  }
  
  int
-@@ -3189,136 +2416,74 @@
+@@ -3189,136 +2413,74 @@
  void
  bwfm_init_board_type(struct bwfm_softc *sc)
  {

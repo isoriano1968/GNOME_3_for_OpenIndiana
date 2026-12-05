@@ -447,6 +447,121 @@ test_beacon(void)
 	    -1, "small frame buffer");
 }
 
+/* the SROM (revision 11) as NVRAM text; values illustrative */
+static void
+srom_put16(uint8_t *s, int off, uint16_t v)
+{
+	s[off] = v & 0xff;
+	s[off + 1] = v >> 8;
+}
+
+static void
+srom_seal(uint8_t *s, size_t len)
+{
+	uint8_t crc = 0xff;
+	size_t i;
+	int b;
+
+	/* bcma_sprom_crc, bit by bit (its table is this polynomial) */
+	for (i = 0; i < len - 1; i++) {
+		crc ^= s[i];
+		for (b = 0; b < 8; b++)
+			crc = (crc & 1) ? (crc >> 1) ^ 0xab : crc >> 1;
+	}
+	s[len - 1] = crc ^ 0xff;
+}
+
+static int
+has_line(const char *txt, const char *line)
+{
+	size_t n = strlen(line);
+	const char *p = txt;
+
+	while ((p = strstr(p, line)) != NULL) {
+		if ((p == txt || p[-1] == '\n') && p[n] == '\n')
+			return (1);
+		p++;
+	}
+	return (0);
+}
+
+static void
+test_srom(void)
+{
+	/* a known vector: bytes 01 02, revision 11, CRC from bcma's table */
+	static const uint8_t vec[4] = { 0x01, 0x02, 0x0b, 0x57 };
+	uint8_t s[BWFM_SROM11_BYTES], mac[6];
+	static char txt[BWFM_SROM_NVRAM_MAX];
+	int n;
+
+	CHECK(bwfm_srom_check(vec, sizeof (vec)) == 11, "known CRC vector");
+	CHECK(bwfm_srom_check(vec, 3) == -1, "odd length");
+
+	(void) memset(s, 0, sizeof (s));
+	srom_put16(s, 0x004, 0x073e);			/* boardtype */
+	srom_put16(s, 0x080, 0x0634);			/* signature */
+	srom_put16(s, 0x082, 0x1101);			/* boardrev */
+	srom_put16(s, 0x084, 0x1200);			/* boardflags */
+	srom_put16(s, 0x086, 0x1000);
+	/* MAC 3c:22:fb:12:34:56 as big-endian words */
+	srom_put16(s, 0x090, 0x3c22);
+	srom_put16(s, 0x092, 0xfb12);
+	srom_put16(s, 0x094, 0x3456);
+	srom_put16(s, 0x096, ('U' << 8) | 'S');		/* ccode, high first */
+	s[0x098] = 3;					/* regrev */
+	s[0x0a8] = 0x77;				/* tx/rxchain */
+	srom_put16(s, 0x0da, 0xff3c);			/* pa2ga0 */
+	srom_put16(s, 0x0dc, 0x172c);
+	srom_put16(s, 0x0de, 0xfd20);
+	srom_put16(s, 0x154, 0x3200);			/* mcsbw202gpo */
+	srom_put16(s, 0x156, 0x8865);
+	srom_put16(s, 0x1be, 0x0ffe);			/* noiselvl5g*[0] */
+	s[0x1d2] = 11;					/* sromrev */
+	srom_seal(s, sizeof (s));
+
+	CHECK(bwfm_srom_check(s, sizeof (s)) == 11, "revision 11");
+	n = bwfm_srom11_nvram(s, sizeof (s), 0x14e4, txt, sizeof (txt), mac);
+	CHECK(n > 0 && n == (int)strlen(txt), "nvram length %d", n);
+	CHECK(memcmp(mac, "\x3c\x22\xfb\x12\x34\x56", 6) == 0, "mac");
+	CHECK(has_line(txt, "macaddr=3c:22:fb:12:34:56"), "macaddr line");
+	CHECK(has_line(txt, "vendid=0x14e4"), "vendid");
+	CHECK(has_line(txt, "ccode=US"), "ccode");
+	CHECK(has_line(txt, "regrev=0x3"), "regrev");
+	CHECK(has_line(txt, "boardtype=0x73e"), "boardtype");
+	CHECK(has_line(txt, "boardrev=0x1101"), "boardrev");
+	CHECK(has_line(txt, "boardflags=0x10001200"), "boardflags (u32)");
+	CHECK(has_line(txt, "txchain=0x7") && has_line(txt, "rxchain=0x7"),
+	    "chains");
+	CHECK(has_line(txt, "pa2ga0=0xff3c,0x172c,0xfd20"), "pa2ga0");
+	CHECK(has_line(txt, "pa5ga2=0x0,0x0,0x0,0x0,0x0,0x0,0x0,0x0,0x0,0x0,"
+	    "0x0,0x0"), "pa5ga2 (12)");
+	CHECK(has_line(txt, "mcsbw202gpo=0x88653200"), "mcsbw202gpo");
+	CHECK(has_line(txt, "noiselvl5ga0=0x1e,0x0,0x0,0x0"), "noiselvl5ga0");
+	CHECK(has_line(txt, "noiselvl5ga1=0x1f,0x0,0x0,0x0"), "noiselvl5ga1");
+	CHECK(has_line(txt, "noiselvl5ga2=0x3,0x0,0x0,0x0"), "noiselvl5ga2");
+	CHECK(has_line(txt, "sromrev=0xb"), "sromrev");
+	CHECK(strstr(txt, "pa5gbw40a0=") == NULL &&
+	    strstr(txt, "pa2gccka0=") == NULL, "no aliases (paparambwver 0)");
+
+	s[0x191] = 0x10;				/* paparambwver 1 */
+	srom_seal(s, sizeof (s));
+	n = bwfm_srom11_nvram(s, sizeof (s), 0x14e4, txt, sizeof (txt), mac);
+	CHECK(n > 0 && strstr(txt, "\npa5gbw40a0=") != NULL &&
+	    strstr(txt, "\npa2gccka0=") != NULL, "aliases (paparambwver 1)");
+
+	CHECK(bwfm_srom11_nvram(s, sizeof (s), 0x14e4, txt, 200, mac) == -1,
+	    "small buffer");
+	s[0x0da] ^= 1;					/* CRC now wrong */
+	CHECK(bwfm_srom_check(s, sizeof (s)) == -1, "bad CRC");
+	CHECK(bwfm_srom11_nvram(s, sizeof (s), 0x14e4, txt, sizeof (txt),
+	    mac) == -1, "bad CRC refused");
+	s[0x0da] ^= 1;
+	srom_put16(s, 0x080, 0x5372);			/* not the rev 11 sig */
+	srom_seal(s, sizeof (s));
+	CHECK(bwfm_srom11_nvram(s, sizeof (s), 0x14e4, txt, sizeof (txt),
+	    mac) == -1, "wrong signature refused");
+}
+
 int
 main(void)
 {
@@ -456,6 +571,7 @@ main(void)
 	test_prio();
 	test_framing();
 	test_beacon();
+	test_srom();
 
 	(void) printf("bwfm_util_test: %d checks, %d failed\n", checks,
 	    failures);
