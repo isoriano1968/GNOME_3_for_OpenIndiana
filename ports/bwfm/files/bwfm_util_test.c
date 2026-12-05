@@ -671,6 +671,69 @@ test_cis(void)
 	    "multicast MAC dropped");
 }
 
+/* revision 12: the MacBook Pro 14,3 image (MAC address replaced) */
+#include "bwfm_srom12_mbp143.h"
+
+static void
+test_srom12(void)
+{
+	static char txt[BWFM_SROM_NVRAM_MAX];
+	uint8_t s[BWFM_SROM12_BYTES], mac[6];
+	int i, n;
+
+	for (i = 0; i < 512; i++)
+		srom_put16(s, 2 * i, srom12_mbp143[i]);
+	CHECK(bwfm_srom_check(s, BWFM_SROM11_BYTES) != 11, "not revision 11");
+	CHECK(bwfm_srom12_check(s, sizeof (s)) == 0, "revision 12, no CRC");
+	n = bwfm_srom12_nvram(s, sizeof (s), 0x14e4, txt, sizeof (txt), mac);
+	CHECK(n > 0 && n == (int)strlen(txt), "revision 12 converted");
+	CHECK(mac[0] == 0x00 && mac[1] == 0x00 && mac[2] == 0x5e &&
+	    mac[3] == 0x00 && mac[4] == 0x53 && mac[5] == 0x01, "MAC");
+	CHECK(has_line(txt, "macaddr=00:00:5e:00:53:01"), "macaddr");
+	CHECK(has_line(txt, "sromrev=12"), "sromrev");
+	CHECK(has_line(txt, "vendid=0x14e4"), "vendid");
+	CHECK(has_line(txt, "boardtype=0x157"), "boardtype");
+	CHECK(has_line(txt, "subvid=0x106b"), "subvid");
+	CHECK(has_line(txt, "boardrev=0x1108"), "boardrev");
+	CHECK(has_line(txt, "boardflags=0x10401001"), "boardflags");
+	CHECK(has_line(txt, "boardflags2=0x800002"), "boardflags2");
+	CHECK(has_line(txt, "ccode=X3"), "ccode");
+	CHECK(has_line(txt, "regrev=245"), "regrev");
+	CHECK(has_line(txt, "aa2g=7") && has_line(txt, "aa5g=7"), "aa");
+	CHECK(has_line(txt, "txchain=7") && has_line(txt, "rxchain=7") &&
+	    has_line(txt, "antswitch=0"), "chains");
+	CHECK(has_line(txt, "maxp2ga0=80") && has_line(txt, "maxp5gb4a0=72"),
+	    "maxp path 0");
+	CHECK(has_line(txt, "pa2ga0=0x1bed,0xd061,0x0,0x1350"), "pa2ga0");
+	CHECK(has_line(txt, "maxp2ga1=80") && has_line(txt, "maxp2ga2=80"),
+	    "maxp paths 1, 2");
+	CHECK(strstr(txt, "\npa5ga0=0x") != NULL &&
+	    strstr(txt, "\npa5ga2=0x") != NULL &&
+	    strstr(txt, "\npa5g80a1=0x") != NULL, "pa5g tables");
+	CHECK(strstr(txt, "\nrxgains5ghtrisoa0=") != NULL, "rxgains");
+	CHECK(has_line(txt, "tempthresh=120") &&
+	    has_line(txt, "xtalfreq=40000"), "tempthresh, xtalfreq");
+	CHECK(has_line(txt, "pa5ga0=0x1a03,0xe1b7,0xf634,0x293f,0x1a02,0xe2de,"
+	    "0xf5a4,0x28b5,0x19c2,0xe58b,0xf42d,0x23e7,0x19cd,0xe51a,0xf4a8,"
+	    "0x274e,0x19b8,0xe4eb,0xf4fd,0x28ed"), "pa5ga0 (path 0, 5 bands)");
+	CHECK(has_line(txt, "pa2ga2=0x1d63,0xccef,0x0,0x1125"), "pa2ga2");
+	CHECK(has_line(txt, "rxgainerr5ga0=50,50,50,52"), "array, decimal");
+
+	s[2 * 64] = 0x77;
+	CHECK(bwfm_srom12_check(s, sizeof (s)) == -1, "wrong signature");
+	srom_put16(s, 2 * 64, 0x9999);
+	s[sizeof (s) - 1] = 0x5a;
+	CHECK(bwfm_srom12_check(s, sizeof (s)) == -1, "bad CRC");
+	srom_seal(s, sizeof (s));
+	CHECK(bwfm_srom12_check(s, sizeof (s)) == 1, "good CRC");
+	CHECK(bwfm_srom12_nvram(s, sizeof (s), 0x14e4, txt, 2000, mac) == -1,
+	    "small buffer");
+	srom_put16(s, 2 * 72, 0x0100);			/* multicast */
+	srom_seal(s, sizeof (s));
+	CHECK(bwfm_srom12_nvram(s, sizeof (s), 0x14e4, txt, sizeof (txt),
+	    mac) == -1, "multicast MAC refused");
+}
+
 int
 main(void)
 {
@@ -682,6 +745,7 @@ main(void)
 	test_beacon();
 	test_srom();
 	test_cis();
+	test_srom12();
 
 	(void) printf("bwfm_util_test: %d checks, %d failed\n", checks,
 	    failures);

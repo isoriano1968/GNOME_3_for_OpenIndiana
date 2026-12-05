@@ -2,9 +2,11 @@ bwfm: Broadcom FullMAC PCIe Wi-Fi driver for illumos
 
 The driver is OpenBSD's bwfm(4) (sys/dev/ic/bwfm.c, bwfmvar.h,
 bwfmreg.h, sys/dev/pci/if_bwfm_pci.c, if_bwfm_pci.h) with patches, under
-the ISC licence below, and an illumos attachment (src/bwfm_illumos.c,
-src/bwfm_compat.h, src/bwfm_util.c, src/bwfm_util.h, the tests in files/
-and the bwfm-firmware tool) under the CDDL 1.0.
+the ISC licence below, the revision 12 SROM tables (src/bwfm_srom12_tbl.h)
+under Broadcom's BSD-2-Clause licence below, and an illumos attachment
+(src/bwfm_illumos.c, src/bwfm_compat.h, src/bwfm_util.c, src/bwfm_util.h,
+src/bwfm_srom.c, the tests in files/ and the bwfm-firmware tool) under the
+CDDL 1.0.
 
 ------------------------------------------------------------------------
 ISC licence (OpenBSD bwfm(4), and the patches to those files)
@@ -24,6 +26,35 @@ ISC licence (OpenBSD bwfm(4), and the patches to those files)
   WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
   ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
   OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+------------------------------------------------------------------------
+BSD-2-Clause (src/bwfm_srom12_tbl.h, generated from Broadcom's
+bcmsrom_tbl.h and bcmsrom_fmt.h)
+
+  Copyright 1999-2016, Broadcom Corporation
+  All rights reserved,
+
+  Redistribution and use in source and binary forms, with or without
+  modification, are permitted provided that the following conditions are
+  met:
+     1. Redistributions of source code must retain the above copyright
+        notice, this list of conditions and the following disclaimer.
+     2. Redistributions in binary form must reproduce the above copyright
+        notice, this list of conditions and the following disclaimer in
+        the documentation and/or other materials provided with the
+        distribution.
+
+  This software is provided by the copyright holder "as is" and any
+  express or implied warranties, including, but not limited to, the
+  implied warranties of merchantability and fitness for a particular
+  purpose are disclaimed. In no event shall copyright holder be liable
+  for any direct, indirect, incidental, special, exemplary, or
+  consequential damages (including, but not limited to, procurement of
+  substitute goods or services; loss of use, data, or profits; or
+  business interruption) however caused and on any theory of liability,
+  whether in contract, strict liability, or tort (including negligence
+  or otherwise) arising in any way out of the use of this software, even
+  if advised of the possibility of such damage
 
 ------------------------------------------------------------------------
 CDDL 1.0 (the illumos attachment)

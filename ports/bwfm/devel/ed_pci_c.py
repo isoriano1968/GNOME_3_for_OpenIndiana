@@ -1100,10 +1100,12 @@ e.s = e.s[:a] + """/*
  * it and, without a host NVRAM, runs on its defaults (MAC
  * 00:90:4c:0d:f4:3e).  Read the chipcommon SROM/OTP shadow and hand
  * the board data to the firmware as NVRAM text (bwfm_srom.c), as
- * Broadcom's host drivers do: a revision 11 SROM image (sprom_read_pci,
- * otp_read_pci: the OTP's hardware region), else a CIS (srom_parsecis:
- * the OTP's software region).  Only reads; SROMCONTROL's OTP select
- * bit is set for the OTP view and put back.
+ * Broadcom's host drivers do: a revision 12 or 11 SROM image
+ * (sprom_read_pci, otp_read_pci: the OTP's hardware region), else a CIS
+ * (srom_parsecis: the OTP's software region).  Only reads; SROMCONTROL's
+ * OTP select bit is set for the OTP view and put back.  The MacBook Pro
+ * 14,3 has a revision 12 image (Apple's signature, no CRC) in the SROM
+ * view; its OTP holds only Apple's module string.
  *
  * The OTP layout (bcmotp.c, _ipxotp_init): the general-use region
  * header (HSB: hardware region end, SFB: software region end, in bits)
@@ -1111,9 +1113,9 @@ e.s = e.s[:a] + """/*
  * offset (in bits) on newer chipcommons, at word 24 on older ones; the
  * software region follows the hardware one.
  *
- * bwfm_srom_dump (default on; "set bwfm:bwfm_srom_dump = 0" in
- * /etc/system) logs both views of the shadow, for the layout of boards
- * whose data is in neither form yet.
+ * bwfm_srom_dump (default off; "set bwfm:bwfm_srom_dump = 1" in
+ * /etc/system) logs both views of the shadow and each attempt, for the
+ * layout of boards whose data is in none of these forms.
  */
 #define	BWFM_CC_OTPS		0x0010
 #define	BWFM_CC_OTPL		0x001c
@@ -1125,7 +1127,7 @@ e.s = e.s[:a] + """/*
 #define	BWFM_OTPGU_OLD		20		/* REVB8_OTPGU_BASE */
 #define	BWFM_BRCM_VENDOR	0x14e4	/* "vendid": the chip's, not Apple's */
 
-int bwfm_srom_dump = 1;
+int bwfm_srom_dump = 0;
 
 static void
 bwfm_pci_shadow_read(struct bwfm_pci_softc *sc, struct bwfm_core *core,
@@ -1256,12 +1258,13 @@ bwfm_pci_srom_nvram(struct bwfm_pci_softc *sc, u_char **nvram,
 		b = sh + j * 2 * BWFM_SHADOW_WORDS;
 		for (k = 0; k < ngu; k++) {
 			sw = bwfm_shadow_word(b, gu[k]) / 16;
-			printf("%s: %s: general-use header at word %d: "
-			    "%04x %04x %04x %04x\\n", DEVNAME(sc), viewname[j],
-			    gu[k], bwfm_shadow_word(b, gu[k]),
-			    bwfm_shadow_word(b, gu[k] + 1),
-			    bwfm_shadow_word(b, gu[k] + 2),
-			    bwfm_shadow_word(b, gu[k] + 3));
+			if (bwfm_srom_dump)
+				printf("%s: %s: general-use header at word "
+				    "%d: %04x %04x %04x %04x\\n", DEVNAME(sc),
+				    viewname[j], gu[k], bwfm_shadow_word(b, gu[k]),
+				    bwfm_shadow_word(b, gu[k] + 1),
+				    bwfm_shadow_word(b, gu[k] + 2),
+				    bwfm_shadow_word(b, gu[k] + 3));
 			for (i = 0; i < nstart && start[i] != sw; i++)
 				;
 			if (sw > gu[k] + 4 && sw < BWFM_SHADOW_WORDS &&
@@ -1271,6 +1274,22 @@ bwfm_pci_srom_nvram(struct bwfm_pci_softc *sc, u_char **nvram,
 	}
 
 	txt = malloc(BWFM_SROM_NVRAM_MAX, M_TEMP, M_WAITOK);
+	/* a revision 12 SROM image: the whole shadow */
+	for (j = 0; j < nview && n <= 0; j++) {
+		b = sh + j * 2 * BWFM_SHADOW_WORDS;
+		rev = bwfm_srom12_check(b, BWFM_SROM12_BYTES);
+		if (bwfm_srom_dump)
+			printf("%s: %s: SROM revision 12 %s\\n", DEVNAME(sc),
+			    viewname[j], rev < 0 ? "not found" :
+			    rev == 0 ? "found, no CRC" : "found");
+		if (rev >= 0)
+			n = bwfm_srom12_nvram(b, BWFM_SROM12_BYTES,
+			    BWFM_BRCM_VENDOR, txt, BWFM_SROM_NVRAM_MAX, mac);
+		if (n > 0)
+			printf("%s: board data from the %s revision 12 "
+			    "SROM image%s\\n", DEVNAME(sc), viewname[j],
+			    rev == 0 ? " (no CRC)" : "");
+	}
 	/* a revision 11 SROM image */
 	for (j = 0; j < nview && n <= 0; j++) {
 		b = sh + j * 2 * BWFM_SHADOW_WORDS;
@@ -1281,10 +1300,11 @@ bwfm_pci_srom_nvram(struct bwfm_pci_softc *sc, u_char **nvram,
 				continue;
 			rev = bwfm_srom_check(b + start[i] * 2,
 			    BWFM_SROM11_BYTES);
-			printf("%s: %s word %d: SROM revision %u%s\\n",
-			    DEVNAME(sc), viewname[j], start[i],
-			    b[start[i] * 2 + BWFM_SROM11_BYTES - 2],
-			    rev < 0 ? ", bad CRC" : "");
+			if (bwfm_srom_dump)
+				printf("%s: %s word %d: SROM revision %u%s\\n",
+				    DEVNAME(sc), viewname[j], start[i],
+				    b[start[i] * 2 + BWFM_SROM11_BYTES - 2],
+				    rev < 0 ? ", bad CRC" : "");
 			if (rev == 11)
 				n = bwfm_srom11_nvram(b + start[i] * 2,
 				    BWFM_SROM11_BYTES, BWFM_BRCM_VENDOR, txt,
@@ -1305,12 +1325,14 @@ bwfm_pci_srom_nvram(struct bwfm_pci_softc *sc, u_char **nvram,
 			    2 * (BWFM_SHADOW_WORDS - start[i]),
 			    BWFM_BRCM_VENDOR, txt, BWFM_SROM_NVRAM_MAX, mac,
 			    &ci);
-			printf("%s: %s word %d: CIS %s, %d board variable "
-			    "tuples, %d others (%02x %02x %02x %02x), "
-			    "%d bytes\\n", DEVNAME(sc), viewname[j], start[i],
-			    n > 0 ? "found" : "not found", ci.ci_known,
-			    ci.ci_unknown, ci.ci_unk[0], ci.ci_unk[1],
-			    ci.ci_unk[2], ci.ci_unk[3], (int)ci.ci_end);
+			if (bwfm_srom_dump)
+				printf("%s: %s word %d: CIS %s, %d board "
+				    "variable tuples, %d others (%02x %02x %02x "
+				    "%02x), %d bytes\\n", DEVNAME(sc),
+				    viewname[j], start[i],
+				    n > 0 ? "found" : "not found", ci.ci_known,
+				    ci.ci_unknown, ci.ci_unk[0], ci.ci_unk[1],
+				    ci.ci_unk[2], ci.ci_unk[3], (int)ci.ci_end);
 		}
 	}
 	free(sh, M_TEMP, 2 * 2 * BWFM_SHADOW_WORDS);

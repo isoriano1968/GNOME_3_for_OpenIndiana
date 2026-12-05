@@ -106,6 +106,19 @@ int	bwfm_srom11_nvram(const uint8_t *, size_t, uint16_t, char *, size_t,
 	    uint8_t *);
 
 /*
+ * Revision 12 (512 words; signature 0x8888, Apple's 0x9999).
+ * bwfm_srom12_check: 1 with a good CRC-8, 0 for Apple's images without
+ * one (CRC byte 0), -1 if not a revision 12 SROM.  bwfm_srom12_nvram:
+ * as bwfm_srom11_nvram; -1 also for a null or multicast MAC address.
+ */
+#define	BWFM_SROM12_BYTES	1024
+#define	BWFM_SROM12_SIG_APPLE	0x9999
+#define	BWFM_SROM12_MACADDR	72		/* word */
+int	bwfm_srom12_check(const uint8_t *, size_t);
+int	bwfm_srom12_nvram(const uint8_t *, size_t, uint16_t, char *, size_t,
+	    uint8_t *);
+
+/*
  * bwfm_cis_nvram: a Broadcom CIS (PCMCIA-style tuples with the
  * CISTPL_BRCM_HNBU board variables, as kept in the OTP's software
  * region) as NVRAM text, as bwfm_srom11_nvram.  mac gets the MAC

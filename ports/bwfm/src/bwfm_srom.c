@@ -45,6 +45,25 @@
 
 #include "bwfm_util.h"
 
+/* Broadcom's SROM table entry (sromvar_t) and flags, for revision 12 */
+struct bwfm_sromvar {
+	const char	*name;
+	uint16_t	flags;
+	uint16_t	off;		/* word */
+	uint16_t	mask;
+};
+#define	SRFL_MORE	0x001	/* the value goes on in the next entry */
+#define	SRFL_NOFFS	0x002	/* all ones: no value */
+#define	SRFL_PRHEX	0x004
+#define	SRFL_PRSIGN	0x008
+#define	SRFL_CCODE	0x010
+#define	SRFL_ETHADDR	0x020	/* three words */
+#define	SRFL_LEDDC	0x040
+#define	SRFL_NOVAR	0x080
+#define	SRFL_ARRAY	0x100	/* an element, not the array's last */
+
+#include "bwfm_srom12_tbl.h"
+
 #define	B8	1
 #define	B16	2
 #define	B32	4
@@ -805,5 +824,168 @@ bwfm_cis_nvram(const uint8_t *cis, size_t len, uint16_t vendid, char *buf,
 		if (nv_add(buf, size, &pos, tmp) != 0)
 			return (-1);
 	}
+	return ((int)pos);
+}
+
+/*
+ * Revision 12 (512 words, the BCM43602 of the 2016-2017 MacBook Pros):
+ * Broadcom's table-driven conversion (_initvars_srom_pci) over the
+ * tables of bwfm_srom12_tbl.h: the board variables, then the per-path
+ * ones (name and path number) for the three paths.
+ */
+static int
+srv_shift(uint16_t m)
+{
+	int i;
+
+	for (i = 0; i < 16 && (m & (1 << i)) == 0; i++)
+		;
+	return (i);
+}
+
+static int
+srv_width(uint16_t m)
+{
+	int i;
+
+	for (i = 15; i >= 0 && (m & (1 << i)) == 0; i--)
+		;
+	return (i < 0 ? 0 : i - srv_shift(m) + 1);
+}
+
+static uint16_t
+srom_word(const uint8_t *s, int w)
+{
+	return (s[2 * w] | s[2 * w + 1] << 8);
+}
+
+static int
+srom_table(const uint8_t *s, const struct bwfm_sromvar *t, int base,
+    int path, char *buf, size_t size, size_t *pos)
+{
+	const struct bwfm_sromvar *v;
+	char tmp[96], name[48];
+	uint32_t val, w32;
+	int width, flags, in_array = 0;
+
+	for (v = t; v->name != NULL; v++) {
+		flags = v->flags;
+		if (path < 0)
+			(void) snprintf(name, sizeof (name), "%s", v->name);
+		else
+			(void) snprintf(name, sizeof (name), "%s%d", v->name,
+			    path);
+		if (flags & SRFL_ETHADDR) {
+			(void) snprintf(tmp, sizeof (tmp),
+			    "%s=%02x:%02x:%02x:%02x:%02x:%02x\n", name,
+			    srom_word(s, base + v->off) >> 8,
+			    srom_word(s, base + v->off) & 0xff,
+			    srom_word(s, base + v->off + 1) >> 8,
+			    srom_word(s, base + v->off + 1) & 0xff,
+			    srom_word(s, base + v->off + 2) >> 8,
+			    srom_word(s, base + v->off + 2) & 0xff);
+			if (nv_add(buf, size, pos, tmp) != 0)
+				return (-1);
+			continue;
+		}
+		val = (srom_word(s, base + v->off) & v->mask) >>
+		    srv_shift(v->mask);
+		width = srv_width(v->mask);
+		while (v->flags & SRFL_MORE) {
+			v++;
+			val += (uint32_t)((srom_word(s, base + v->off) &
+			    v->mask) >> srv_shift(v->mask)) << width;
+			width += srv_width(v->mask);
+		}
+		if ((flags & SRFL_NOFFS) && width < 32 &&
+		    val == (1U << width) - 1)
+			continue;
+		if ((flags & SRFL_PRSIGN) && width < 32 &&
+		    (val & (1U << (width - 1))) != 0)
+			val |= ~0U << width;
+
+		if ((flags & SRFL_ARRAY) || in_array) {
+			if (!in_array) {
+				(void) snprintf(tmp, sizeof (tmp), "%s=", name);
+				if (nv_add(buf, size, pos, tmp) != 0)
+					return (-1);
+				in_array = 1;
+			}
+			(void) snprintf(tmp, sizeof (tmp),
+			    (flags & SRFL_PRHEX) ? "0x%x%s" :
+			    (flags & SRFL_PRSIGN) ? "%d%s" : "%u%s", val,
+			    (flags & SRFL_ARRAY) ? "," : "\n");
+			if (!(flags & SRFL_ARRAY))
+				in_array = 0;
+		} else if (flags & SRFL_CCODE) {
+			if (val == 0)
+				(void) snprintf(tmp, sizeof (tmp), "ccode=\n");
+			else
+				(void) snprintf(tmp, sizeof (tmp),
+				    "ccode=%c%c\n", (val >> 8) & 0xff,
+				    val & 0xff);
+		} else if (flags & SRFL_LEDDC) {
+			/* (oncount << 24) | (offcount << 8) */
+			w32 = ((val >> 8) & 0xff) << 24 | (val & 0xff) << 8;
+			(void) snprintf(tmp, sizeof (tmp), "leddc=%d\n",
+			    (int)w32);
+		} else if (flags & SRFL_PRHEX) {
+			(void) snprintf(tmp, sizeof (tmp), "%s=0x%x\n", name,
+			    val);
+		} else if (flags & SRFL_PRSIGN) {
+			(void) snprintf(tmp, sizeof (tmp), "%s=%d\n", name,
+			    (int)val);
+		} else {
+			(void) snprintf(tmp, sizeof (tmp), "%s=%u\n", name,
+			    val);
+		}
+		if (nv_add(buf, size, pos, tmp) != 0)
+			return (-1);
+	}
+	return (in_array ? -1 : 0);
+}
+
+int
+bwfm_srom12_check(const uint8_t *s, size_t len)
+{
+	uint16_t sig;
+
+	if (len != BWFM_SROM12_BYTES ||
+	    (srom_word(s, SROM12_CRCREV) & 0xff) != 12)
+		return (-1);
+	sig = srom_word(s, SROM12_SIGN);
+	if (sig != SROM12_SIGNATURE && sig != BWFM_SROM12_SIG_APPLE)
+		return (-1);
+	if (srom_crc8(s, len - 1) == s[len - 1])
+		return (1);
+	/* Apple's: no CRC (0x00) */
+	return (s[len - 1] == 0 ? 0 : -1);
+}
+
+int
+bwfm_srom12_nvram(const uint8_t *s, size_t len, uint16_t vendid,
+    char *buf, size_t size, uint8_t *mac)
+{
+	char tmp[64];
+	size_t pos = 0;
+	int i, p;
+
+	if (bwfm_srom12_check(s, len) < 0)
+		return (-1);
+	for (i = 0; i < 6; i++)
+		mac[i] = s[2 * BWFM_SROM12_MACADDR + (i ^ 1)];
+	if ((mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]) == 0 ||
+	    (mac[0] & 1) != 0)
+		return (-1);
+	(void) snprintf(tmp, sizeof (tmp), "sromrev=12\nvendid=0x%x\n",
+	    vendid);
+	if (nv_add(buf, size, &pos, tmp) != 0 ||
+	    srom_table(s, bwfm_srom12_vars, 0, -1, buf, size, &pos) != 0)
+		return (-1);
+	for (p = 0; p < SROM12_NPATH; p++)
+		if (srom_table(s, bwfm_srom12_pathvars, SROM12_PATH0 +
+		    p * (SROM12_PATH1 - SROM12_PATH0), p, buf, size,
+		    &pos) != 0)
+			return (-1);
 	return ((int)pos);
 }
