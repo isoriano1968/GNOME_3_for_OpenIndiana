@@ -562,6 +562,115 @@ test_srom(void)
 	    mac) == -1, "wrong signature refused");
 }
 
+/* a Broadcom CIS as NVRAM text; values illustrative */
+static void
+test_cis(void)
+{
+	static const uint8_t cis[] = {
+		0x20, 0x04, 0xe4, 0x14, 0xba, 0x43,	/* MANFID */
+		0x22, 0x08, 0x04, 0x06,			/* FUNCE LAN_NID */
+		    0x00, 0x90, 0x4c, 0x0d, 0xf4, 0x3e,
+		0x80, 0x02, 0x00, 0x0b,			/* SROMREV 11 */
+		0x80, 0x0b, 0x01, 0xe4, 0x14, 0xba, 0x43,	/* CHIPID */
+		    0x01, 0x00, 0x6b, 0x10, 0x73, 0x01,
+		0x80, 0x07, 0x19, 0x3c, 0x22, 0xfb, 0x12, 0x34, 0x56, /* MAC */
+		0x80, 0x0d, 0x08, 0x00, 0x12, 0x00, 0x10,	/* BOARDFLAGS */
+		    0x02, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0x80, 0x04, 0x0a, 'U', 'S', 0x00,	/* CCODE */
+		0x80, 0x05, 0x58, 0x93, 0xf9, 0x92, 0x01,	/* FEM_CFG */
+		0x80, 0x05, 0x67, 0x9b, 0x0c, 0x2d, 0xbe,	/* ACRXGAINS_C0 */
+		0x80, 0x07, 0x3a, 0x7d, 0x1a, 0xfe, 0x28, 0x29, 0x0f, /* TEMP */
+		0x80, 0x03, 0x6c, 0x21, 0x83,		/* PDOFF_2G */
+		0x80, 0x02, 0x1d, 0x00,			/* HNBUCIS */
+		0xff,					/* end of standard */
+		0x05, 0x21, 0x07, 0x07, 0x00, 0x00,	/* CHAINSWITCH */
+		0x0d, 0x59, 0x03, 0x00, 0x4c, 0x00,	/* ACPA_C0, short */
+		    0x3c, 0xff, 0x2c, 0x17, 0x20, 0xfd, 0x48, 0x48,
+		0x02, 0x7e, 0x01,			/* unknown */
+		0xff
+	};
+	static char txt[BWFM_SROM_NVRAM_MAX];
+	struct bwfm_cis_info ci;
+	uint8_t buf[sizeof (cis)], mac[6];
+	int n;
+
+	n = bwfm_cis_nvram(cis, sizeof (cis), 0x14e4, txt, sizeof (txt), mac,
+	    &ci);
+	CHECK(n > 0 && n == (int)strlen(txt), "CIS converted");
+	CHECK(ci.ci_end == sizeof (cis), "CIS end");
+	CHECK(ci.ci_unknown == 1 && ci.ci_unk[0] == 0x7e, "unknown tuple");
+	CHECK(mac[0] == 0x3c && mac[5] == 0x56, "HNBU MAC over LAN_NID");
+	CHECK(has_line(txt, "macaddr=3c:22:fb:12:34:56"), "macaddr");
+	CHECK(has_line(txt, "sromrev=0xb"), "sromrev");
+	CHECK(has_line(txt, "vendid=0x14e4"), "vendid");
+	CHECK(has_line(txt, "devid=0x43ba"), "devid");
+	CHECK(has_line(txt, "subvendid=0x106b"), "subvendid");
+	CHECK(has_line(txt, "boardtype=0x173"), "boardtype from subdevid");
+	CHECK(has_line(txt, "boardflags=0x10001200"), "boardflags");
+	CHECK(has_line(txt, "boardflags2=0x802"), "boardflags2");
+	CHECK(has_line(txt, "boardflags3=0x0"), "boardflags3");
+	CHECK(has_line(txt, "ccode=US") && has_line(txt, "cctl=0x0"),
+	    "ccode");
+	/* fem_cfg1 0xf993, fem_cfg2 0x0192 */
+	CHECK(has_line(txt, "tssiposslope2g=0x1"), "tssiposslope2g");
+	CHECK(has_line(txt, "epagain2g=0x1"), "epagain2g");
+	CHECK(has_line(txt, "pdgain2g=0x19"), "pdgain2g");
+	CHECK(has_line(txt, "femctrl=0x1f"), "femctrl");
+	CHECK(has_line(txt, "pdgain5g=0x19") &&
+	    has_line(txt, "tssiposslope5g=0x0"), "fem_cfg2");
+	/* rxgains 0x0c9b: 2g 0x9b, 5g 0x0c; rxgains1 0xbe2d: 5gm, 5gh */
+	CHECK(has_line(txt, "rxgains2gtrelnabypa0=0x1") &&
+	    has_line(txt, "rxgains2gtrisoa0=0x3") &&
+	    has_line(txt, "rxgains2gelnagaina0=0x3"), "rxgains2g");
+	CHECK(has_line(txt, "rxgains5gtrisoa0=0x1") &&
+	    has_line(txt, "rxgains5gelnagaina0=0x4"), "rxgains5g");
+	CHECK(has_line(txt, "rxgains5gmtrisoa0=0x5") &&
+	    has_line(txt, "rxgains5ghtrelnabypa0=0x1") &&
+	    has_line(txt, "rxgains5ghtrisoa0=0x7"), "rxgains1");
+	CHECK(has_line(txt, "tempthresh=0x7d") &&
+	    has_line(txt, "temps_period=0xa") &&
+	    has_line(txt, "temps_hysteresis=0x1") &&
+	    has_line(txt, "tempoffset=0xfe") &&
+	    has_line(txt, "tempsense_slope=0x28") &&
+	    has_line(txt, "tempcorrx=0xa") &&
+	    has_line(txt, "tempsense_option=0x1") &&
+	    has_line(txt, "phycal_tempdelta=0xf"), "tempthresh");
+	CHECK(has_line(txt, "pdoffset2g40ma0=0x1") &&
+	    has_line(txt, "pdoffset2g40ma1=0x2") &&
+	    has_line(txt, "pdoffset2g40ma2=0x3") &&
+	    has_line(txt, "pdoffset2g40mvalid=0x1"), "pdoffset2g40m");
+	CHECK(has_line(txt, "txchain=0x7") && has_line(txt, "rxchain=0x7") &&
+	    has_line(txt, "antswitch=0x0"), "chainswitch after HNBUCIS");
+	CHECK(has_line(txt, "subband5gver=0x3") &&
+	    has_line(txt, "maxp2ga0=0x4c") &&
+	    has_line(txt, "pa2ga0=0xff3c,0x172c,0xfd20"), "ACPA_C0 values");
+	CHECK(strstr(txt, "maxp5ga0") == NULL &&
+	    strstr(txt, "pa5ga0") == NULL, "short ACPA_C0 stops");
+
+	/* not a CIS */
+	(void) memset(buf, 0xff, sizeof (buf));
+	CHECK(bwfm_cis_nvram(buf, sizeof (buf), 0x14e4, txt, sizeof (txt),
+	    mac, &ci) == -1, "blank OTP refused");
+	(void) memset(buf, 0, sizeof (buf));
+	CHECK(bwfm_cis_nvram(buf, sizeof (buf), 0x14e4, txt, sizeof (txt),
+	    mac, &ci) == -1, "zeros refused");
+	CHECK(bwfm_cis_nvram(cis, 40, 0x14e4, txt, sizeof (txt), mac,
+	    &ci) == -1, "truncated refused");
+	(void) memcpy(buf, cis, sizeof (cis));
+	buf[sizeof (cis) - 1] = 0x00;
+	CHECK(bwfm_cis_nvram(buf, sizeof (buf), 0x14e4, txt, sizeof (txt),
+	    mac, &ci) == -1, "no CISTPL_END refused");
+	CHECK(bwfm_cis_nvram(cis, sizeof (cis), 0x14e4, txt, 64, mac,
+	    &ci) == -1, "small buffer");
+	/* multicast MAC address dropped */
+	(void) memcpy(buf, cis, sizeof (cis));
+	buf[36] = 0x01;
+	n = bwfm_cis_nvram(buf, sizeof (buf), 0x14e4, txt, sizeof (txt), mac,
+	    NULL);
+	CHECK(n > 0 && strstr(txt, "macaddr") == NULL && mac[0] == 0,
+	    "multicast MAC dropped");
+}
+
 int
 main(void)
 {
@@ -572,6 +681,7 @@ main(void)
 	test_framing();
 	test_beacon();
 	test_srom();
+	test_cis();
 
 	(void) printf("bwfm_util_test: %d checks, %d failed\n", checks,
 	    failures);

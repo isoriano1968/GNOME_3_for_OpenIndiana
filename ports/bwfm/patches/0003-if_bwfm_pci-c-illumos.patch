@@ -484,9 +484,9 @@
  	if_rxr_init(&sc->sc_ioctl_ring, 8, 8);
  	if_rxr_init(&sc->sc_event_ring, 8, 8);
 -	bwfm_pci_fill_rx_rings(sc);
- 
--	TAILQ_INIT(&sc->sc_ioctlq);
 -
+-	TAILQ_INIT(&sc->sc_ioctlq);
+ 
 -#ifdef BWFM_DEBUG
 -	sc->sc_console_readidx = 0;
 -	bwfm_pci_debug_console(sc);
@@ -553,50 +553,21 @@
  		shared = bus_space_read_4(sc->sc_tcm_iot, sc->sc_tcm_ioh,
  		    bwfm->sc_chip.ch_rambase + bwfm->sc_chip.ch_ramsize - 4);
  		if (shared != written)
-@@ -888,118 +986,214 @@
+@@ -888,118 +986,336 @@
  	return 0;
  }
  
 -int
 -bwfm_pci_detach(struct device *self, int flags)
--{
++void
++bwfm_pci_cleanup(struct bwfm_pci_softc *sc)
+ {
 -	struct bwfm_pci_softc *sc = (struct bwfm_pci_softc *)self;
--
++	struct bwfm_softc *bwfm = (void *)sc;
++	int i;
+ 
 -	bwfm_detach(&sc->sc_sc, flags);
 -	bwfm_pci_cleanup(sc);
--
--	return 0;
--}
--
- void
- bwfm_pci_cleanup(struct bwfm_pci_softc *sc)
- {
-+	struct bwfm_softc *bwfm = (void *)sc;
- 	int i;
- 
--	for (i = 0; i < BWFM_NUM_RX_PKTIDS; i++) {
--		bus_dmamap_destroy(sc->sc_dmat, sc->sc_rx_pkts.pkts[i].bb_map);
--		if (sc->sc_rx_pkts.pkts[i].bb_m)
--			m_freem(sc->sc_rx_pkts.pkts[i].bb_m);
--	}
--	free(sc->sc_rx_pkts.pkts, M_DEVBUF, BWFM_NUM_RX_PKTIDS *
--	    sizeof(struct bwfm_pci_buf));
--
--	for (i = 0; i < BWFM_NUM_TX_PKTIDS; i++) {
--		bus_dmamap_destroy(sc->sc_dmat, sc->sc_tx_pkts.pkts[i].bb_map);
--		if (sc->sc_tx_pkts.pkts[i].bb_m)
--			m_freem(sc->sc_tx_pkts.pkts[i].bb_m);
--	}
--	free(sc->sc_tx_pkts.pkts, M_DEVBUF, BWFM_NUM_TX_PKTIDS *
--	    sizeof(struct bwfm_pci_buf));
--
--	for (i = 0; i < BWFM_NUM_IOCTL_PKTIDS; i++) {
--		bus_dmamap_destroy(sc->sc_dmat, sc->sc_ioctl_pkts.pkts[i].bb_map);
--		if (sc->sc_ioctl_pkts.pkts[i].bb_m)
--			m_freem(sc->sc_ioctl_pkts.pkts[i].bb_m);
--	}
--	free(sc->sc_ioctl_pkts.pkts, M_DEVBUF, BWFM_NUM_IOCTL_PKTIDS *
--	    sizeof(struct bwfm_pci_buf));
 +	/* illumos: also after a partial bwfm_pci_preinit */
 +	if (sc->sc_rx_pkts.pkts != NULL) {
 +		for (i = 0; i < BWFM_NUM_RX_PKTIDS; i++) {
@@ -662,24 +633,9 @@
 +	BWFM_PCI_DMAMEM_FREE(sc->sc_dma_idx_buf);
 +#undef	BWFM_PCI_DMAMEM_FREE
  
--	for (i = 0; i < sc->sc_max_flowrings; i++) {
--		if (sc->sc_flowrings[i].status >= RING_OPEN)
--			bwfm_pci_dmamem_free(sc, sc->sc_flowrings[i].ring);
--	}
--	free(sc->sc_flowrings, M_DEVBUF, sc->sc_max_flowrings *
--	    sizeof(struct bwfm_pci_msgring));
+-	return 0;
 +	sc->sc_initialized = 0;
- 
--	bwfm_pci_dmamem_free(sc, sc->sc_ringupd_buf);
--	bwfm_pci_dmamem_free(sc, sc->sc_scratch_buf);
--	bwfm_pci_dmamem_free(sc, sc->sc_rx_complete.ring);
--	bwfm_pci_dmamem_free(sc, sc->sc_tx_complete.ring);
--	bwfm_pci_dmamem_free(sc, sc->sc_ctrl_complete.ring);
--	bwfm_pci_dmamem_free(sc, sc->sc_rxpost_submit.ring);
--	bwfm_pci_dmamem_free(sc, sc->sc_ctrl_submit.ring);
--	if (sc->sc_dma_idx_buf) {
--		bwfm_pci_dmamem_free(sc, sc->sc_dma_idx_buf);
--		sc->sc_dma_idx_buf = NULL;
++
 +	/* illumos: the attachment's own resources */
 +	if (sc->sc_dip != NULL && ddi_get_driver_private(sc->sc_dip) == sc) {
 +		bwfm_chip_detach(bwfm);
@@ -693,43 +649,163 @@
 +		    &sc->sc_tcm_iot);
 +		ddi_set_driver_private(sc->sc_dip, NULL);
 +		kmem_free(sc, sizeof(*sc));
- 	}
--
--	sc->sc_initialized = 0;
++	}
  }
  
+-void
+-bwfm_pci_cleanup(struct bwfm_pci_softc *sc)
 +/*
 + * illumos: the BCM43602 of the 2016-2017 MacBook Pros keeps its board data
-+ * (MAC address, antennas, PA and power tables) in the SROM, read by
-+ * macOS's split-MAC driver; the FullMAC firmware does not read it and,
-+ * without a host NVRAM, runs on its defaults (MAC 00:90:4c:0d:f4:3e).
-+ * Read the SROM through the chipcommon shadow (an external SPROM, else
-+ * the OTP's general-use region; bcma_sprom_get) and hand it to the
-+ * firmware as NVRAM text (bwfm_srom.c), as Broadcom's host drivers do.
++ * (MAC address, antennas, PA and power tables) in the chip's SROM/OTP,
++ * read by macOS's split-MAC driver; the FullMAC firmware does not read
++ * it and, without a host NVRAM, runs on its defaults (MAC
++ * 00:90:4c:0d:f4:3e).  Read the chipcommon SROM/OTP shadow and hand
++ * the board data to the firmware as NVRAM text (bwfm_srom.c), as
++ * Broadcom's host drivers do: a revision 11 SROM image (sprom_read_pci,
++ * otp_read_pci: the OTP's hardware region), else a CIS (srom_parsecis:
++ * the OTP's software region).  Only reads; SROMCONTROL's OTP select
++ * bit is set for the OTP view and put back.
++ *
++ * The OTP layout (bcmotp.c, _ipxotp_init): the general-use region
++ * header (HSB: hardware region end, SFB: software region end, in bits)
++ * is 4 words before the hardware region, which starts at OTPLAYOUT's
++ * offset (in bits) on newer chipcommons, at word 24 on older ones; the
++ * software region follows the hardware one.
++ *
++ * bwfm_srom_dump (default on; "set bwfm:bwfm_srom_dump = 0" in
++ * /etc/system) logs both views of the shadow, for the layout of boards
++ * whose data is in neither form yet.
 + */
 +#define	BWFM_CC_OTPS		0x0010
-+#define	 BWFM_CC_OTPS_GU_PROG_HW	0x00000100
 +#define	BWFM_CC_OTPL		0x001c
-+#define	 BWFM_CC_OTPL_GURGN_OFFSET	0x00000fff
++#define	 BWFM_CC_OTPL_HWRGN_OFF	0x00000fff	/* bits */
 +#define	BWFM_CC_CAP_SPROM	0x40000000
 +#define	BWFM_CC_SROMCTL_PRESENT	0x00000001
-+#define	BWFM_CC_SPROM		0x0800
++#define	BWFM_CC_SPROM		0x0800		/* the shadow: to 0xbff */
++#define	BWFM_SHADOW_WORDS	512
++#define	BWFM_OTPGU_OLD		20		/* REVB8_OTPGU_BASE */
 +#define	BWFM_BRCM_VENDOR	0x14e4	/* "vendid": the chip's, not Apple's */
 +
++int bwfm_srom_dump = 1;
++
++static void
++bwfm_pci_shadow_read(struct bwfm_pci_softc *sc, struct bwfm_core *core,
++    uint8_t *buf)
+ {
++	uint32_t page, cur = 0xffffffff, a;
++	uint16_t w;
+ 	int i;
+ 
+-	for (i = 0; i < BWFM_NUM_RX_PKTIDS; i++) {
+-		bus_dmamap_destroy(sc->sc_dmat, sc->sc_rx_pkts.pkts[i].bb_map);
+-		if (sc->sc_rx_pkts.pkts[i].bb_m)
+-			m_freem(sc->sc_rx_pkts.pkts[i].bb_m);
+-	}
+-	free(sc->sc_rx_pkts.pkts, M_DEVBUF, BWFM_NUM_RX_PKTIDS *
+-	    sizeof(struct bwfm_pci_buf));
+-
+-	for (i = 0; i < BWFM_NUM_TX_PKTIDS; i++) {
+-		bus_dmamap_destroy(sc->sc_dmat, sc->sc_tx_pkts.pkts[i].bb_map);
+-		if (sc->sc_tx_pkts.pkts[i].bb_m)
+-			m_freem(sc->sc_tx_pkts.pkts[i].bb_m);
+-	}
+-	free(sc->sc_tx_pkts.pkts, M_DEVBUF, BWFM_NUM_TX_PKTIDS *
+-	    sizeof(struct bwfm_pci_buf));
+-
+-	for (i = 0; i < BWFM_NUM_IOCTL_PKTIDS; i++) {
+-		bus_dmamap_destroy(sc->sc_dmat, sc->sc_ioctl_pkts.pkts[i].bb_map);
+-		if (sc->sc_ioctl_pkts.pkts[i].bb_m)
+-			m_freem(sc->sc_ioctl_pkts.pkts[i].bb_m);
++	for (i = 0; i < BWFM_SHADOW_WORDS; i++) {
++		a = core->co_base + BWFM_CC_SPROM + 2 * i;
++		page = a & ~(BWFM_PCI_BAR0_REG_SIZE - 1);
++		if (page != cur) {
++			pci_conf_write(sc->sc_pc, sc->sc_tag,
++			    BWFM_PCI_BAR0_WINDOW, page);
++			cur = page;
++		}
++		w = bus_space_read_2(sc->sc_reg_iot, sc->sc_reg_ioh,
++		    a & (BWFM_PCI_BAR0_REG_SIZE - 1));
++		buf[2 * i] = w & 0xff;
++		buf[2 * i + 1] = w >> 8;
+ 	}
+-	free(sc->sc_ioctl_pkts.pkts, M_DEVBUF, BWFM_NUM_IOCTL_PKTIDS *
+-	    sizeof(struct bwfm_pci_buf));
++}
+ 
+-	for (i = 0; i < sc->sc_max_flowrings; i++) {
+-		if (sc->sc_flowrings[i].status >= RING_OPEN)
+-			bwfm_pci_dmamem_free(sc, sc->sc_flowrings[i].ring);
+-	}
+-	free(sc->sc_flowrings, M_DEVBUF, sc->sc_max_flowrings *
+-	    sizeof(struct bwfm_pci_msgring));
++static uint16_t
++bwfm_shadow_word(const uint8_t *b, int i)
++{
++	return (b[2 * i] | b[2 * i + 1] << 8);
++}
+ 
+-	bwfm_pci_dmamem_free(sc, sc->sc_ringupd_buf);
+-	bwfm_pci_dmamem_free(sc, sc->sc_scratch_buf);
+-	bwfm_pci_dmamem_free(sc, sc->sc_rx_complete.ring);
+-	bwfm_pci_dmamem_free(sc, sc->sc_tx_complete.ring);
+-	bwfm_pci_dmamem_free(sc, sc->sc_ctrl_complete.ring);
+-	bwfm_pci_dmamem_free(sc, sc->sc_rxpost_submit.ring);
+-	bwfm_pci_dmamem_free(sc, sc->sc_ctrl_submit.ring);
+-	if (sc->sc_dma_idx_buf) {
+-		bwfm_pci_dmamem_free(sc, sc->sc_dma_idx_buf);
+-		sc->sc_dma_idx_buf = NULL;
+-	}
++static void
++bwfm_pci_shadow_dump(struct bwfm_pci_softc *sc, const char *view,
++    const uint8_t *b)
++{
++	int i, j, blank = 0;
+ 
+-	sc->sc_initialized = 0;
++	for (i = 0; i < BWFM_SHADOW_WORDS; i += 16) {
++		for (j = 0; j < 32 && b[2 * i + j] == 0xff; j++)
++			;
++		if (j == 32) {
++			blank++;
++			continue;
++		}
++		if (blank > 0)
++			printf("%s: %s: %d lines of ffff\n", DEVNAME(sc), view,
++			    blank);
++		blank = 0;
++		printf("%s: %s %03x: %04x %04x %04x %04x %04x %04x %04x %04x "
++		    "%04x %04x %04x %04x %04x %04x %04x %04x\n", DEVNAME(sc),
++		    view, i,
++		    bwfm_shadow_word(b, i), bwfm_shadow_word(b, i + 1),
++		    bwfm_shadow_word(b, i + 2), bwfm_shadow_word(b, i + 3),
++		    bwfm_shadow_word(b, i + 4), bwfm_shadow_word(b, i + 5),
++		    bwfm_shadow_word(b, i + 6), bwfm_shadow_word(b, i + 7),
++		    bwfm_shadow_word(b, i + 8), bwfm_shadow_word(b, i + 9),
++		    bwfm_shadow_word(b, i + 10), bwfm_shadow_word(b, i + 11),
++		    bwfm_shadow_word(b, i + 12), bwfm_shadow_word(b, i + 13),
++		    bwfm_shadow_word(b, i + 14), bwfm_shadow_word(b, i + 15));
++	}
++	if (blank > 0)
++		printf("%s: %s: %d lines of ffff\n", DEVNAME(sc), view, blank);
+ }
+ 
  int
 -bwfm_pci_activate(struct device *self, int act)
 +bwfm_pci_srom_nvram(struct bwfm_pci_softc *sc, u_char **nvram,
 +    size_t *nvsize, size_t *nvlen)
  {
 -	struct bwfm_pci_softc *sc = (struct bwfm_pci_softc *)self;
++	static const char *viewname[2] = { "SROM shadow", "OTP shadow" };
  	struct bwfm_softc *bwfm = (void *)sc;
 -	int error = 0;
 +	struct bwfm_core *core;
-+	uint32_t cap, sromctl, otps, otpl, page, cur, base[2];
-+	uint16_t w;
-+	uint8_t *srom, mac[6];
++	struct bwfm_cis_info ci;
++	uint32_t cap, sromctl, otps, otpl;
++	uint8_t *sh, *b, mac[6];
++	int start[8], nstart = 0, gu[2], ngu = 0, hw, sw;
++	int i, j, k, n = -1, nview = 1, rev;
 +	char *txt;
-+	int i, j, n, nbase = 0, rev = -1, otpsel = 0;
  
 -	switch (act) {
 -	case DVACT_QUIESCE:
@@ -760,6 +836,14 @@
 -				bwfm_pci_select_core(sc, BWFM_AGENT_CORE_PCIE2);
 -				bwfm_pci_intr_enable(sc);
 -				bwfm_pci_hostready(sc);
+-			}
+-		}
+-		error = bwfm_activate(bwfm, act);
+-		if (error)
+-			return error;
+-		break;
+-	default:
+-		break;
 +	core = bwfm_chip_get_core(bwfm, BWFM_AGENT_CORE_CHIPCOMMON);
 +	if (core == NULL)
 +		return 1;
@@ -773,74 +857,109 @@
 +	printf("%s: SROM: chipcommon rev %u, capabilities 0x%08x, "
 +	    "sromcontrol 0x%08x, OTP status 0x%08x, layout 0x%08x\n",
 +	    DEVNAME(sc), core->co_rev, cap, sromctl, otps, otpl);
-+
-+	if ((cap & BWFM_CC_CAP_SPROM) && (sromctl & BWFM_CC_SROMCTL_PRESENT)) {
-+		base[nbase++] = BWFM_CC_SPROM;
-+	} else if (sromctl & BWFM_CHIP_REG_SROMCONTROL_OTP_PRESENT) {
-+		bus_space_write_4(sc->sc_reg_iot, sc->sc_reg_ioh,
-+		    BWFM_CHIP_REG_SROMCONTROL,
-+		    sromctl | BWFM_CHIP_REG_SROMCONTROL_OTPSEL);
-+		otpsel = 1;
-+		if (otps & BWFM_CC_OTPS_GU_PROG_HW)
-+			base[nbase++] = BWFM_CC_SPROM +
-+			    ((otpl & BWFM_CC_OTPL_GURGN_OFFSET) >> 3);
-+		base[nbase++] = BWFM_CC_SPROM;
-+	}
-+	if (nbase == 0) {
++	if ((sromctl & (BWFM_CC_SROMCTL_PRESENT |
++	    BWFM_CHIP_REG_SROMCONTROL_OTP_PRESENT)) == 0) {
 +		printf("%s: SROM: neither SPROM nor OTP present\n",
 +		    DEVNAME(sc));
 +		return 1;
 +	}
 +
-+	srom = malloc(BWFM_SROM11_BYTES, M_TEMP, M_WAITOK);
-+	for (j = 0; j < nbase && rev != 11; j++) {
-+		cur = 0xffffffff;
-+		for (i = 0; i < BWFM_SROM11_BYTES / 2; i++) {
-+			page = (core->co_base + base[j] + 2 * i) &
-+			    ~(BWFM_PCI_BAR0_REG_SIZE - 1);
-+			if (page != cur) {
-+				pci_conf_write(sc->sc_pc, sc->sc_tag,
-+				    BWFM_PCI_BAR0_WINDOW, page);
-+				cur = page;
- 			}
--		}
--		error = bwfm_activate(bwfm, act);
--		if (error)
--			return error;
--		break;
--	default:
--		break;
-+			w = bus_space_read_2(sc->sc_reg_iot, sc->sc_reg_ioh,
-+			    (core->co_base + base[j] + 2 * i) &
-+			    (BWFM_PCI_BAR0_REG_SIZE - 1));
-+			srom[2 * i] = w & 0xff;
-+			srom[2 * i + 1] = w >> 8;
-+		}
-+		rev = bwfm_srom_check(srom, BWFM_SROM11_BYTES);
-+		printf("%s: SROM at chipcommon+0x%x: words %04x %04x %04x %04x,"
-+		    " revision %u%s\n", DEVNAME(sc), base[j],
-+		    srom[0] | srom[1] << 8, srom[2] | srom[3] << 8,
-+		    srom[4] | srom[5] << 8, srom[6] | srom[7] << 8,
-+		    srom[BWFM_SROM11_BYTES - 2], rev < 0 ? ", bad CRC" : "");
-+	}
-+	if (otpsel) {
++	/* view 0: as the chip has it; view 1: with the OTP selected */
++	sh = malloc(2 * 2 * BWFM_SHADOW_WORDS, M_TEMP, M_WAITOK);
++	bwfm_pci_shadow_read(sc, core, sh);
++	if ((sromctl & BWFM_CHIP_REG_SROMCONTROL_OTP_PRESENT) &&
++	    !(sromctl & BWFM_CHIP_REG_SROMCONTROL_OTPSEL)) {
++		bwfm_pci_select_core(sc, BWFM_AGENT_CORE_CHIPCOMMON);
++		bus_space_write_4(sc->sc_reg_iot, sc->sc_reg_ioh,
++		    BWFM_CHIP_REG_SROMCONTROL,
++		    sromctl | BWFM_CHIP_REG_SROMCONTROL_OTPSEL);
++		bwfm_pci_shadow_read(sc, core, sh + 2 * BWFM_SHADOW_WORDS);
 +		bwfm_pci_select_core(sc, BWFM_AGENT_CORE_CHIPCOMMON);
 +		bus_space_write_4(sc->sc_reg_iot, sc->sc_reg_ioh,
 +		    BWFM_CHIP_REG_SROMCONTROL, sromctl);
++		nview = 2;
 +	}
-+	if (rev != 11) {
-+		free(srom, M_TEMP, BWFM_SROM11_BYTES);
-+		return 1;
- 	}
- 
++	if (bwfm_srom_dump)
++		for (j = 0; j < nview; j++)
++			bwfm_pci_shadow_dump(sc, viewname[j],
++			    sh + j * 2 * BWFM_SHADOW_WORDS);
++
++	/* where the OTP regions may start, in words */
++	hw = (otpl & BWFM_CC_OTPL_HWRGN_OFF) / 16;
++	if (hw >= 4 && hw < BWFM_SHADOW_WORDS)
++		gu[ngu++] = hw - 4;
++	if (hw != BWFM_OTPGU_OLD + 4)
++		gu[ngu++] = BWFM_OTPGU_OLD;
++	start[nstart++] = 0;
++	for (k = 0; k < ngu; k++)
++		start[nstart++] = gu[k] + 4;
++	for (j = 0; j < nview; j++) {
++		b = sh + j * 2 * BWFM_SHADOW_WORDS;
++		for (k = 0; k < ngu; k++) {
++			sw = bwfm_shadow_word(b, gu[k]) / 16;
++			printf("%s: %s: general-use header at word %d: "
++			    "%04x %04x %04x %04x\n", DEVNAME(sc), viewname[j],
++			    gu[k], bwfm_shadow_word(b, gu[k]),
++			    bwfm_shadow_word(b, gu[k] + 1),
++			    bwfm_shadow_word(b, gu[k] + 2),
++			    bwfm_shadow_word(b, gu[k] + 3));
++			for (i = 0; i < nstart && start[i] != sw; i++)
++				;
++			if (sw > gu[k] + 4 && sw < BWFM_SHADOW_WORDS &&
++			    i == nstart && nstart < 8)
++				start[nstart++] = sw;
++		}
++	}
++
 +	txt = malloc(BWFM_SROM_NVRAM_MAX, M_TEMP, M_WAITOK);
-+	n = bwfm_srom11_nvram(srom, BWFM_SROM11_BYTES,
-+	    BWFM_BRCM_VENDOR, txt, BWFM_SROM_NVRAM_MAX, mac);
-+	free(srom, M_TEMP, BWFM_SROM11_BYTES);
++	/* a revision 11 SROM image */
++	for (j = 0; j < nview && n <= 0; j++) {
++		b = sh + j * 2 * BWFM_SHADOW_WORDS;
++		for (i = 0; i < nstart && n <= 0; i++) {
++			if (start[i] * 2 + BWFM_SROM11_BYTES >
++			    2 * BWFM_SHADOW_WORDS ||
++			    bwfm_shadow_word(b, start[i]) == 0xffff)
++				continue;
++			rev = bwfm_srom_check(b + start[i] * 2,
++			    BWFM_SROM11_BYTES);
++			printf("%s: %s word %d: SROM revision %u%s\n",
++			    DEVNAME(sc), viewname[j], start[i],
++			    b[start[i] * 2 + BWFM_SROM11_BYTES - 2],
++			    rev < 0 ? ", bad CRC" : "");
++			if (rev == 11)
++				n = bwfm_srom11_nvram(b + start[i] * 2,
++				    BWFM_SROM11_BYTES, BWFM_BRCM_VENDOR, txt,
++				    BWFM_SROM_NVRAM_MAX, mac);
++			if (n > 0)
++				printf("%s: board data from the %s SROM image "
++				    "at word %d\n", DEVNAME(sc), viewname[j],
++				    start[i]);
++		}
++	}
++	/* a CIS */
++	for (j = 0; j < nview && n <= 0; j++) {
++		b = sh + j * 2 * BWFM_SHADOW_WORDS;
++		for (i = 0; i < nstart && n <= 0; i++) {
++			if (bwfm_shadow_word(b, start[i]) == 0xffff)
++				continue;
++			n = bwfm_cis_nvram(b + start[i] * 2,
++			    2 * (BWFM_SHADOW_WORDS - start[i]),
++			    BWFM_BRCM_VENDOR, txt, BWFM_SROM_NVRAM_MAX, mac,
++			    &ci);
++			printf("%s: %s word %d: CIS %s, %d board variable "
++			    "tuples, %d others (%02x %02x %02x %02x), "
++			    "%d bytes\n", DEVNAME(sc), viewname[j], start[i],
++			    n > 0 ? "found" : "not found", ci.ci_known,
++			    ci.ci_unknown, ci.ci_unk[0], ci.ci_unk[1],
++			    ci.ci_unk[2], ci.ci_unk[3], (int)ci.ci_end);
++		}
++	}
++	free(sh, M_TEMP, 2 * 2 * BWFM_SHADOW_WORDS);
 +	if (n <= 0) {
 +		free(txt, M_TEMP, BWFM_SROM_NVRAM_MAX);
 +		return 1;
-+	}
+ 	}
+ 
 +	*nvram = malloc(n, M_DEVBUF, M_WAITOK);
 +	memcpy(*nvram, txt, n);
 +	free(txt, M_TEMP, BWFM_SROM_NVRAM_MAX);
@@ -850,7 +969,7 @@
 +		*nvram = NULL;
 +		return 1;
 +	}
-+	printf("%s: board data from the SROM: MAC %02x:%02x:%02x:%02x:%02x:%02x,"
++	printf("%s: board data: MAC %02x:%02x:%02x:%02x:%02x:%02x,"
 +	    " %d bytes of NVRAM\n", DEVNAME(sc), mac[0], mac[1], mac[2],
 +	    mac[3], mac[4], mac[5], n);
  	return 0;
@@ -860,7 +979,7 @@
  int
  bwfm_pci_read_otp(struct bwfm_pci_softc *sc)
  {
-@@ -1071,156 +1265,35 @@
+@@ -1071,156 +1387,35 @@
  		    BWFM_CHIP_REG_SROMCONTROL, sromctl);
  	}
  
@@ -1032,7 +1151,7 @@
  }
  
  /*
-@@ -1312,9 +1385,9 @@
+@@ -1312,9 +1507,9 @@
  	struct mbuf *m;
  	uint32_t pktid;
  	paddr_t paddr;
@@ -1044,7 +1163,7 @@
  	for (slots = if_rxr_get(rxring, 8); slots > 0; slots--) {
  		if (bwfm_pci_pktid_avail(sc, &sc->sc_rx_pkts))
  			break;
-@@ -1341,7 +1414,6 @@
+@@ -1341,7 +1536,6 @@
  		bwfm_pci_ring_write_commit(sc, &sc->sc_ctrl_submit);
  	}
  	if_rxr_put(rxring, slots);
@@ -1052,7 +1171,7 @@
  }
  
  void
-@@ -1351,9 +1423,9 @@
+@@ -1351,9 +1545,9 @@
  	struct mbuf *m;
  	uint32_t pktid;
  	paddr_t paddr;
@@ -1064,7 +1183,7 @@
  	for (slots = if_rxr_get(&sc->sc_rxbuf_ring, sc->sc_max_rxbufpost);
  	    slots > 0; slots--) {
  		if (bwfm_pci_pktid_avail(sc, &sc->sc_rx_pkts))
-@@ -1381,7 +1453,6 @@
+@@ -1381,7 +1575,6 @@
  		bwfm_pci_ring_write_commit(sc, &sc->sc_rxpost_submit);
  	}
  	if_rxr_put(&sc->sc_rxbuf_ring, slots);
@@ -1072,7 +1191,7 @@
  }
  
  int
-@@ -1665,7 +1736,6 @@
+@@ -1665,7 +1858,6 @@
  void
  bwfm_pci_msg_rx(struct bwfm_pci_softc *sc, void *buf, struct mbuf_list *ml)
  {
@@ -1080,7 +1199,7 @@
  	struct msgbuf_ioctl_resp_hdr *resp;
  	struct msgbuf_tx_status *tx;
  	struct msgbuf_rx_complete *rx;
-@@ -1701,7 +1771,7 @@
+@@ -1701,7 +1893,7 @@
  				m_freem(ring->m);
  				ring->m = NULL;
  			}
@@ -1089,7 +1208,7 @@
  			break;
  		}
  		ring->status = RING_OPEN;
-@@ -1709,9 +1779,9 @@
+@@ -1709,9 +1901,9 @@
  			m = ring->m;
  			ring->m = NULL;
  			if (bwfm_pci_txdata(&sc->sc_sc, m))
@@ -1101,7 +1220,7 @@
  		break;
  	case MSGBUF_TYPE_FLOW_RING_DELETE_CMPLT:
  		fdr = (struct msgbuf_flowring_delete_resp *)buf;
-@@ -1753,7 +1823,8 @@
+@@ -1753,7 +1945,8 @@
  		if (m == NULL)
  			break;
  		m_adj(m, sc->sc_rx_dataoffset);
@@ -1111,7 +1230,7 @@
  		bwfm_rx(&sc->sc_sc, m, ml, BWFM_RX_FW_EVENT);
  		if_rxr_put(&sc->sc_event_ring, 1);
  		bwfm_pci_fill_rx_rings(sc);
-@@ -1767,7 +1838,7 @@
+@@ -1767,7 +1960,7 @@
  		m_freem(m);
  		if (sc->sc_tx_pkts_full) {
  			sc->sc_tx_pkts_full = 0;
@@ -1120,7 +1239,7 @@
  		}
  		break;
  	case MSGBUF_TYPE_RX_CMPLT:
-@@ -1780,7 +1851,8 @@
+@@ -1780,7 +1973,8 @@
  			m_adj(m, letoh16(rx->data_offset));
  		else if (sc->sc_rx_dataoffset)
  			m_adj(m, sc->sc_rx_dataoffset);
@@ -1130,7 +1249,7 @@
  		bwfm_rx(&sc->sc_sc, m, ml, BWFM_RX_FRAME);
  		if_rxr_put(&sc->sc_rxbuf_ring, 1);
  		bwfm_pci_fill_rx_rings(sc);
-@@ -1789,7 +1861,7 @@
+@@ -1789,7 +1983,7 @@
  		d2h = (struct msgbuf_d2h_mailbox_data *)buf;
  		if (d2h->data & BWFM_PCI_D2H_DEV_D3_ACK) {
  			sc->sc_mbdata_done = 1;
@@ -1139,7 +1258,7 @@
  		}
  		break;
  	default:
-@@ -1866,7 +1938,7 @@
+@@ -1866,7 +2060,7 @@
  	bwfm_pci_select_core(sc, BWFM_AGENT_CORE_CHIPCOMMON);
  	bus_space_write_4(sc->sc_reg_iot, sc->sc_reg_ioh,
  	    BWFM_CHIP_REG_WATCHDOG, 4);
@@ -1148,7 +1267,7 @@
  
  	bwfm_pci_select_core(sc, BWFM_AGENT_CORE_PCIE2);
  	pci_conf_write(sc->sc_pc, sc->sc_tag,
-@@ -1899,8 +1971,10 @@
+@@ -1899,8 +2093,10 @@
  			    BWFM_PCI_PCIE2REG_CONFIGDATA, reg);
  		}
  	}
@@ -1160,7 +1279,7 @@
  
  	reg = bwfm_pci_intr_status(sc);
  	if (reg != 0xffffffff)
-@@ -1937,7 +2011,7 @@
+@@ -1937,7 +2133,7 @@
  	int flowid, prio, fifo;
  	int i, found;
  
@@ -1169,7 +1288,7 @@
  	fifo = bwfm_pci_prio2fifo[prio];
  
  	switch (ic->ic_opmode)
-@@ -1996,7 +2070,7 @@
+@@ -1996,7 +2192,7 @@
  	int flowid, prio, fifo;
  	int i, found;
  
@@ -1178,7 +1297,7 @@
  	fifo = bwfm_pci_prio2fifo[prio];
  
  	switch (ic->ic_opmode)
-@@ -2054,7 +2128,6 @@
+@@ -2054,7 +2250,6 @@
  	struct msgbuf_tx_flowring_create_req *req;
  	struct bwfm_pci_msgring *ring;
  	uint8_t *da, *sa;
@@ -1186,7 +1305,7 @@
  
  	da = mtod(cmd->m, char *) + 0 * ETHER_ADDR_LEN;
  	sa = mtod(cmd->m, char *) + 1 * ETHER_ADDR_LEN;
-@@ -2070,11 +2143,11 @@
+@@ -2070,11 +2265,11 @@
  		return;
  	}
  
@@ -1200,7 +1319,7 @@
  		return;
  	}
  
-@@ -2102,7 +2175,7 @@
+@@ -2102,7 +2297,7 @@
  	req->len_item = letoh16(48);
  
  	bwfm_pci_ring_write_commit(sc, &sc->sc_ctrl_submit);
@@ -1209,7 +1328,7 @@
  }
  
  void
-@@ -2110,7 +2183,7 @@
+@@ -2110,7 +2305,7 @@
  {
  	struct msgbuf_tx_flowring_delete_req *req;
  	struct bwfm_pci_msgring *ring;
@@ -1218,7 +1337,7 @@
  
  	ring = &sc->sc_flowrings[flowid];
  	if (ring->status != RING_OPEN) {
-@@ -2118,11 +2191,11 @@
+@@ -2118,11 +2313,11 @@
  		return;
  	}
  
@@ -1232,7 +1351,7 @@
  		return;
  	}
  
-@@ -2135,9 +2208,13 @@
+@@ -2135,9 +2330,13 @@
  	req->reason = 0;
  
  	bwfm_pci_ring_write_commit(sc, &sc->sc_ctrl_submit);
@@ -1248,7 +1367,7 @@
  	if (ring->status != RING_CLOSED)
  		printf("%s: flowring not closing\n", DEVNAME(sc));
  }
-@@ -2151,8 +2228,11 @@
+@@ -2151,8 +2350,11 @@
  
  	ring = &sc->sc_flowrings[cmd->flowid];
  	bwfm_pci_dmamem_free(sc, ring->ring);
@@ -1261,7 +1380,7 @@
  }
  
  void
-@@ -2176,6 +2256,7 @@
+@@ -2176,6 +2378,7 @@
  	struct bwfm_pci_msgring *ring;
  	int i;
  
@@ -1269,7 +1388,7 @@
  	/* If we are transitioning, we cannot send. */
  	for (i = 0; i < sc->sc_max_flowrings; i++) {
  		ring = &sc->sc_flowrings[i];
-@@ -2233,7 +2314,7 @@
+@@ -2233,7 +2436,7 @@
  	tx->msg.msgtype = MSGBUF_TYPE_TX_POST;
  	tx->msg.ifidx = 0;
  	tx->flags = BWFM_MSGBUF_PKT_FLAGS_FRAME_802_3;
@@ -1278,7 +1397,7 @@
  	    BWFM_MSGBUF_PKT_FLAGS_PRIO_SHIFT;
  	tx->seg_cnt = 1;
  	memcpy(tx->txhdr, mtod(m, char *), ETHER_HDR_LEN);
-@@ -2275,7 +2356,7 @@
+@@ -2275,7 +2478,7 @@
  		    sc->sc_htod_mb_data_addr);
  		if (reg == 0)
  			break;
@@ -1287,7 +1406,7 @@
  	}
  	if (i == 100) {
  		DPRINTF(("%s: MB transaction already pending\n", DEVNAME(sc)));
-@@ -2308,7 +2389,7 @@
+@@ -2308,7 +2511,7 @@
  
  	if (reg & BWFM_PCI_D2H_DEV_D3_ACK) {
  		sc->sc_mbdata_done = 1;
@@ -1296,7 +1415,7 @@
  	}
  
  	/* TODO: support more events */
-@@ -2316,15 +2397,25 @@
+@@ -2316,15 +2519,25 @@
  		printf("%s: handle MB data 0x%08x\n", DEVNAME(sc), reg);
  }
  
@@ -1326,7 +1445,7 @@
  	while (newidx != sc->sc_console_readidx) {
  		uint8_t ch = bus_space_read_1(sc->sc_tcm_iot, sc->sc_tcm_ioh,
  		    sc->sc_console_buf_addr + sc->sc_console_readidx);
-@@ -2333,28 +2424,156 @@
+@@ -2333,28 +2546,156 @@
  			sc->sc_console_readidx = 0;
  		if (ch == '\r')
  			continue;
@@ -1370,7 +1489,9 @@
 +
 +void
 +bwfm_pci_diag(struct bwfm_pci_softc *sc, const char *when)
-+{
+ {
+-	struct bwfm_pci_softc *sc = (void *)v;
+-	struct ifnet *ifp = &sc->sc_sc.sc_ic.ic_if;
 +	struct bwfm_softc *bwfm = (void *)sc;
 +	struct bwfm_core *core;
 +	uint16_t cmd = 0, msictl = 0;
@@ -1460,9 +1581,7 @@
 +
 +uint_t
 +bwfm_pci_intr(caddr_t arg1, caddr_t arg2)
- {
--	struct bwfm_pci_softc *sc = (void *)v;
--	struct ifnet *ifp = &sc->sc_sc.sc_ic.ic_if;
++{
 +	struct bwfm_pci_softc *sc = (void *)arg1;
 +	struct bwfm_softc *bwfm = (void *)sc;
  	struct mbuf_list ml = MBUF_LIST_INITIALIZER();
@@ -1493,7 +1612,7 @@
  
  	bwfm_pci_intr_disable(sc);
  	bwfm_pci_intr_ack(sc, status);
-@@ -2372,17 +2591,19 @@
+@@ -2372,17 +2713,19 @@
  		bwfm_pci_ring_rx(sc, &sc->sc_ctrl_complete, &ml);
  		bwfm_pci_ring_rx(sc, &sc->sc_rx_complete, &ml);
  		bwfm_pci_ring_rx(sc, &sc->sc_tx_complete, &ml);
@@ -1521,7 +1640,7 @@
  }
  
  void
-@@ -2470,10 +2691,10 @@
+@@ -2470,10 +2813,10 @@
  	uint32_t pktid;
  	paddr_t paddr;
  	size_t buflen;
@@ -1534,7 +1653,7 @@
  	if (m == NULL)
  		return 1;
  	m->m_len = m->m_pkthdr.len = buflen;
-@@ -2483,22 +2704,32 @@
+@@ -2483,22 +2826,32 @@
  	else
  		memset(mtod(m, char *), 0, buflen);
  
@@ -1571,7 +1690,7 @@
  	ctl->transid = sc->sc_ioctl_transid++;
  	TAILQ_INSERT_TAIL(&sc->sc_ioctlq, ctl, next);
  
-@@ -2515,18 +2746,53 @@
+@@ -2515,18 +2868,53 @@
  	req->req_buf_addr.low_addr = htole32(paddr & 0xffffffff);
  
  	bwfm_pci_ring_write_commit(sc, &sc->sc_ctrl_submit);
@@ -1629,7 +1748,7 @@
  	if (buf)
  		m_copydata(ctl->m, 0, *len, buf);
  	m_freem(ctl->m);
-@@ -2563,23 +2829,24 @@
+@@ -2563,23 +2951,24 @@
  		ctl->m = m;
  		ctl->retlen = letoh16(resp->resp_len);
  		ctl->status = letoh16(resp->compl_hdr.status);
@@ -1659,7 +1778,7 @@
  		return ENOBUFS;
  	}
  
-@@ -2590,7 +2857,7 @@
+@@ -2590,7 +2979,7 @@
  	req->data = data;
  
  	bwfm_pci_ring_write_commit(sc, &sc->sc_ctrl_submit);

@@ -14,8 +14,8 @@
  */
 
 /*
- * bwfm_srom.c: the board's SROM (revision 11) as the NVRAM text the
- * FullMAC firmware takes from the host.  See bwfm_util.h.
+ * bwfm_srom.c: the board's SROM (revision 11) or OTP CIS as the NVRAM
+ * text the FullMAC firmware takes from the host.  See bwfm_util.h.
  *
  * The BCM43602 of the 2016-2017 MacBook Pros keeps its board data (MAC
  * address, antennas, PA and power tables) in the chip's SROM/OTP, where
@@ -272,10 +272,11 @@ bwfm_srom_check(const uint8_t *srom, size_t len)
 	return (srom[len - 2]);
 }
 
+/* element i of v, with the variable's first byte at p */
 static uint32_t
-srom_value(const uint8_t *s, const struct bwfm_srom_var *v, int i)
+srom_value_at(const uint8_t *p0, const struct bwfm_srom_var *v, int i)
 {
-	const uint8_t *p = s + v->sv_off + i * v->sv_stride;
+	const uint8_t *p = p0 + i * v->sv_stride;
 	uint32_t x;
 
 	switch (v->sv_width) {
@@ -293,6 +294,12 @@ srom_value(const uint8_t *s, const struct bwfm_srom_var *v, int i)
 	if (v->sv_mask != 0)
 		x = (x & v->sv_mask) >> v->sv_shift;
 	return (x);
+}
+
+static uint32_t
+srom_value(const uint8_t *s, const struct bwfm_srom_var *v, int i)
+{
+	return (srom_value_at(s + v->sv_off, v, i));
 }
 
 /* append to buf; returns -1 once it does not fit */
@@ -356,6 +363,446 @@ bwfm_srom11_nvram(const uint8_t *s, size_t len, uint16_t vendid,
 				return (-1);
 		}
 		if (nv_add(buf, size, &pos, "\n") != 0)
+			return (-1);
+	}
+	return ((int)pos);
+}
+
+/*
+ * The CIS: Broadcom keeps board variables as PCMCIA-style tuples
+ * ([tag][length][data], CISTPL_END ends the list) in the OTP's software
+ * region, its own ones under CISTPL_BRCM_HNBU with the variable's code
+ * in the first data byte (srom_parsecis in Broadcom's host drivers,
+ * e.g. Linux 2.6.37 drivers/staging/brcm80211/util/bcmsrom.c, ISC
+ * licence).  After HNBU_HNBUCIS the list goes on without the
+ * CISTPL_BRCM_HNBU tag ([length][code][data]), past one 0xff.  The
+ * codes and value layouts are those of Broadcom's sbpcmcia.h and
+ * bcmsrom_tbl.h (cis_hnbuvars): "Nname" is an N-byte little-endian
+ * value, "N*Mname" an array of M of them; the bit fields of the
+ * revision 11 tuples are those of the SROM 11 words above.
+ */
+#define	CISTPL_NULL		0x00
+#define	CISTPL_VERS_1		0x15
+#define	CISTPL_MANFID		0x20
+#define	CISTPL_FUNCID		0x21
+#define	CISTPL_FUNCE		0x22
+#define	 CISTPL_FUNCE_LAN_NID	0x04
+#define	CISTPL_BRCM_HNBU	0x80
+#define	CISTPL_END		0xff
+
+#define	HNBU_SROMREV		0x00
+#define	HNBU_CHIPID		0x01
+#define	HNBU_BOARDREV		0x02
+#define	HNBU_BOARDFLAGS		0x08
+#define	HNBU_CCODE		0x0a
+#define	HNBU_MACADDR		0x19
+#define	HNBU_BOARDTYPE		0x1b
+#define	HNBU_LEDDC		0x1c
+#define	HNBU_HNBUCIS		0x1d
+#define	HNBU_TEMPTHRESH		0x3a
+#define	HNBU_UUID		0x3b
+#define	HNBU_FEM_CFG		0x58
+#define	HNBU_ACRXGAINS_C0	0x67
+#define	HNBU_ACRXGAINS_C1	0x68
+#define	HNBU_ACRXGAINS_C2	0x69
+#define	HNBU_PDOFF_2G		0x6c
+
+static const struct bwfm_cis_var {
+	uint8_t		cv_code;
+	const char	*cv_params;
+} bwfm_cis_vars[] = {
+	{ HNBU_SROMREV, "1sromrev" },
+	{ 0x06, "1aa2g 1aa5g" },
+	{ 0x07, "1ag0 1ag1 1ag2 1ag3" },
+	{ 0x09, "1ledbh0 1ledbh1 1ledbh2 1ledbh3 1ledbh4 1ledbh5 1ledbh6 "
+	    "1ledbh7 1ledbh8 1ledbh9 1ledbh10 1ledbh11 1ledbh12 1ledbh13 "
+	    "1ledbh14 1ledbh15" },
+	{ 0x13, "4xtalfreq" },
+	{ 0x18, "2boardnum" },
+	{ HNBU_BOARDTYPE, "2boardtype" },
+	{ 0x21, "1txchain 1rxchain 2antswitch" },
+	{ 0x22, "1regrev" },
+	{ 0x38, "1elna2g" },
+	{ 0x39, "1elna5g" },
+	{ 0x41, "2cckbw202gpo 2cckbw20ul2gpo 2cckbw20in802gpo" },
+	{ 0x42, "4legofdmbw202gpo 4legofdmbw20ul2gpo" },
+	{ 0x43, "4legofdmbw205glpo 4legofdmbw20ul5glpo 4legofdmbw205gmpo "
+	    "4legofdmbw20ul5gmpo 4legofdmbw205ghpo 4legofdmbw20ul5ghpo" },
+	{ 0x44, "4mcsbw202gpo 4mcsbw20ul2gpo 4mcsbw402gpo 4mcsbw802gpo" },
+	{ 0x45, "4mcsbw205glpo 4mcsbw20ul5glpo 4mcsbw405glpo" },
+	{ 0x46, "4mcsbw205gmpo 4mcsbw20ul5gmpo 4mcsbw405gmpo" },
+	{ 0x47, "4mcsbw205ghpo 4mcsbw20ul5ghpo 4mcsbw405ghpo" },
+	{ 0x48, "2mcs32po" },
+	{ 0x49, "2legofdm40duppo" },
+	{ 0x56, "1muxenab" },
+	{ 0x59, "2subband5gver 2maxp2ga0 2*3pa2ga0 1*4maxp5ga0 2*12pa5ga0" },
+	{ 0x5a, "2maxp2ga1 2*3pa2ga1 1*4maxp5ga1 2*12pa5ga1" },
+	{ 0x5b, "2maxp2ga2 2*3pa2ga2 1*4maxp5ga2 2*12pa5ga2" },
+	{ 0x5c, "1measpower 1measpower1 1measpower2 2rawtempsense" },
+	{ 0x5d, "2pdoffset40ma0 2pdoffset40ma1 2pdoffset40ma2 "
+	    "2pdoffset80ma0 2pdoffset80ma1 2pdoffset80ma2" },
+	{ 0x5e, "2dot11agofdmhrbw202gpo 2ofdmlrbw202gpo "
+	    "2sb20in40dot11agofdm2gpo 2sb20in80dot11agofdm2gpo "
+	    "2sb20in40ofdmlrbw202gpo 2sb20in80ofdmlrbw202gpo" },
+	{ 0x5f, "4mcsbw805glpo 4mcsbw1605glpo 4mcsbw805gmpo 4mcsbw1605gmpo "
+	    "4mcsbw805ghpo 4mcsbw1605ghpo 2mcslr5glpo 2mcslr5gmpo 2mcslr5ghpo "
+	    "4mcsbw80p805glpo 4mcsbw80p805gmpo 4mcsbw80p805ghpo "
+	    "4mcsbw80p805gx1po 2mcslr5gx1po 2mcslr5g80p80po 4mcsbw805gx1po "
+	    "4mcsbw1605gx1po" },
+	{ 0x60, "2sb20in40hrpo 2sb20in80and160hr5glpo 2sb40and80hr5glpo "
+	    "2sb20in80and160hr5gmpo 2sb40and80hr5gmpo 2sb20in80and160hr5ghpo "
+	    "2sb40and80hr5ghpo 2sb20in40lrpo 2sb20in80and160lr5glpo "
+	    "2sb40and80lr5glpo 2sb20in80and160lr5gmpo 2sb40and80lr5gmpo "
+	    "2sb20in80and160lr5ghpo 2sb40and80lr5ghpo 4dot11agduphrpo "
+	    "4dot11agduplrpo 2sb20in40and80hrpo 2sb20in40and80lrpo "
+	    "2sb20in80and160hr5gx1po 2sb20in80and160lr5gx1po "
+	    "2sb40and80hr5gx1po 2sb40and80lr5gx1po" },
+	{ 0x61, "1noiselvl2ga0 1noiselvl2ga1 1noiselvl2ga2 1*4noiselvl5ga0 "
+	    "1*4noiselvl5ga1 1*4noiselvl5ga2" },
+	{ 0x62, "1rxgainerr2ga0 1rxgainerr2ga1 1rxgainerr2ga2 "
+	    "1*4rxgainerr5ga0 1*4rxgainerr5ga1 1*4rxgainerr5ga2" },
+	{ 0x63, "1agbg0 1agbg1 1agbg2 1aga0 1aga1 1aga2" },
+	{ 0x6a, "2tx_duty_cycle_ofdm_40_5g 2tx_duty_cycle_thresh_40_5g "
+	    "2tx_duty_cycle_ofdm_80_5g 2tx_duty_cycle_thresh_80_5g" },
+	{ 0x86, "2*3pa2gccka0" },
+	{ 0x87, "2*12pa5gbw40a0" },
+	{ 0x88, "2*12pa5gbw80a0" },
+	{ 0x89, "2*12pa5gbw4080a0 2*12pa5gbw4080a1" },
+	{ 0x8a, "2subband5gver" },
+	{ 0x8b, "1paparambwver" },
+};
+
+static uint32_t
+cis_le(const uint8_t *p, int w)
+{
+	uint32_t x = 0;
+
+	while (w-- > 0)
+		x = x << 8 | p[w];
+	return (x);
+}
+
+/*
+ * The values of a parameter string, as far as the tuple's data holds
+ * them (older, shorter tuples have the first ones).
+ */
+static int
+cis_params(const char *p, const uint8_t *d, size_t dlen, char *buf,
+    size_t size, size_t *pos)
+{
+	char tmp[48];
+	size_t off = 0, nl;
+	int w, m, i;
+
+	for (;;) {
+		while (*p == ' ')
+			p++;
+		if (*p == '\0')
+			return (0);
+		w = *p++ - '0';
+		m = 1;
+		if (*p == '*') {
+			for (m = 0, p++; *p >= '0' && *p <= '9'; p++)
+				m = m * 10 + (*p - '0');
+		}
+		for (nl = 0; p[nl] != ' ' && p[nl] != '\0'; nl++)
+			;
+		if (off + (size_t)w * m > dlen || nl + 2 > sizeof (tmp))
+			return (0);
+		(void) memcpy(tmp, p, nl);
+		tmp[nl] = '=';
+		tmp[nl + 1] = '\0';
+		p += nl;
+		if (nv_add(buf, size, pos, tmp) != 0)
+			return (-1);
+		for (i = 0; i < m; i++, off += w) {
+			(void) snprintf(tmp, sizeof (tmp), "%s0x%x",
+			    i > 0 ? "," : "", cis_le(d + off, w));
+			if (nv_add(buf, size, pos, tmp) != 0)
+				return (-1);
+		}
+		if (nv_add(buf, size, pos, "\n") != 0)
+			return (-1);
+	}
+}
+
+/*
+ * The SROM 11 bit fields of the n bytes at d, which stand for the SROM
+ * bytes from offset off on.
+ */
+static int
+cis_fields(const uint8_t *d, size_t n, uint16_t off, char *buf, size_t size,
+    size_t *pos)
+{
+	const struct bwfm_srom_var *v;
+	char tmp[96];
+	size_t k;
+
+	for (k = 0; k < sizeof (bwfm_srom11_vars) /
+	    sizeof (bwfm_srom11_vars[0]); k++) {
+		v = &bwfm_srom11_vars[k];
+		if ((v->sv_flags & SR_ALIAS) != 0 || v->sv_count != 1 ||
+		    v->sv_off < off || v->sv_off + v->sv_width > off + n)
+			continue;
+		(void) snprintf(tmp, sizeof (tmp), "%s=0x%x\n", v->sv_name,
+		    srom_value_at(d + (v->sv_off - off), v, 0));
+		if (nv_add(buf, size, pos, tmp) != 0)
+			return (-1);
+	}
+	return (0);
+}
+
+static void
+cis_unknown(struct bwfm_cis_info *ci, uint8_t tag)
+{
+	if (ci->ci_unknown < BWFM_CIS_UNK_MAX)
+		ci->ci_unk[ci->ci_unknown] = tag;
+	ci->ci_unknown++;
+}
+
+/* one CISTPL_BRCM_HNBU tuple: d[0] is the code, tlen counts it */
+static int
+cis_hnbu(const uint8_t *d, size_t tlen, char *buf, size_t size, size_t *pos,
+    uint8_t *mac, int *havemac, uint16_t *subdevid, int *boardtype,
+    int *chipid, struct bwfm_cis_info *ci)
+{
+	static const char *bf[] = { "boardflags", "boardflags2",
+	    "boardflags3", "boardflags4", "boardflags5" };
+	/* the TEMPTHRESH bytes, as SROM 11 offsets */
+	static const uint16_t tt[] = { 0xaf, 0xb9, 0xae, 0xb2, 0xb3, 0xb8 };
+	const uint8_t *p = d + 1;
+	size_t n = tlen - 1, k;
+	char tmp[96];
+	int r = 0, c;
+
+	switch (d[0]) {
+	case HNBU_CHIPID:
+		if (n < 4)
+			break;
+		(void) snprintf(tmp, sizeof (tmp), "vendid=0x%x\ndevid=0x%x\n",
+		    cis_le(p, 2), cis_le(p + 2, 2));
+		r = nv_add(buf, size, pos, tmp);
+		if (r == 0 && n >= 6) {
+			(void) snprintf(tmp, sizeof (tmp), "chiprev=%u\n",
+			    cis_le(p + 4, 2));
+			r = nv_add(buf, size, pos, tmp);
+		}
+		if (r == 0 && n >= 10) {
+			*subdevid = cis_le(p + 8, 2);
+			(void) snprintf(tmp, sizeof (tmp),
+			    "subvendid=0x%x\nsubdevid=0x%x\n",
+			    cis_le(p + 6, 2), *subdevid);
+			r = nv_add(buf, size, pos, tmp);
+		}
+		*chipid = 1;
+		ci->ci_known++;
+		return (r);
+	case HNBU_BOARDREV:
+		if (n < 1)
+			break;
+		(void) snprintf(tmp, sizeof (tmp), "boardrev=0x%x\n",
+		    cis_le(p, n >= 2 ? 2 : 1));
+		ci->ci_known++;
+		return (nv_add(buf, size, pos, tmp));
+	case HNBU_BOARDFLAGS:
+		if (n < 2)
+			break;
+		if (n < 4) {
+			(void) snprintf(tmp, sizeof (tmp), "boardflags=0x%x\n",
+			    cis_le(p, 2));
+			r = nv_add(buf, size, pos, tmp);
+		}
+		for (k = 0; r == 0 && k < 5 && 4 * k + 4 <= n; k++) {
+			(void) snprintf(tmp, sizeof (tmp), "%s=0x%x\n", bf[k],
+			    cis_le(p + 4 * k, 4));
+			r = nv_add(buf, size, pos, tmp);
+		}
+		ci->ci_known++;
+		return (r);
+	case HNBU_CCODE:
+		if (n < 2)
+			break;
+		if (p[0] == 0 && p[1] == 0)
+			(void) snprintf(tmp, sizeof (tmp), "ccode=0x0\n");
+		else if (p[0] >= 0x20 && p[0] < 0x7f && p[1] >= 0x20 &&
+		    p[1] < 0x7f)
+			(void) snprintf(tmp, sizeof (tmp), "ccode=%c%c\n",
+			    p[0], p[1]);
+		else
+			break;
+		r = nv_add(buf, size, pos, tmp);
+		if (r == 0 && n >= 3) {
+			(void) snprintf(tmp, sizeof (tmp), "cctl=0x%x\n", p[2]);
+			r = nv_add(buf, size, pos, tmp);
+		}
+		ci->ci_known++;
+		return (r);
+	case HNBU_MACADDR:
+		if (n < 6)
+			break;
+		(void) memcpy(mac, p, 6);
+		*havemac = 2;
+		ci->ci_known++;
+		return (0);
+	case HNBU_LEDDC:
+		if (n < 2)
+			break;
+		/* 16 bits in the CIS: off count, on count */
+		(void) snprintf(tmp, sizeof (tmp), "leddc=0x%04x\n",
+		    (uint32_t)p[1] << 24 | (uint32_t)p[0] << 8);
+		ci->ci_known++;
+		return (nv_add(buf, size, pos, tmp));
+	case HNBU_TEMPTHRESH:
+		for (k = 0; r == 0 && k < n && k < 6; k++)
+			r = cis_fields(p + k, 1, tt[k], buf, size, pos);
+		ci->ci_known++;
+		return (r);
+	case HNBU_FEM_CFG:
+		if (n < 4)
+			break;
+		ci->ci_known++;
+		return (cis_fields(p, 4, 0xaa, buf, size, pos));
+	case HNBU_PDOFF_2G:
+		if (n < 2)
+			break;
+		ci->ci_known++;
+		return (cis_fields(p, 2, 0xc8, buf, size, pos));
+	case HNBU_ACRXGAINS_C0:
+	case HNBU_ACRXGAINS_C1:
+	case HNBU_ACRXGAINS_C2:
+		if (n < 4)
+			break;
+		/* rxgains (2.4 GHz, 5 GHz), then rxgains1 (5 GHz mid, high) */
+		k = (d[0] == HNBU_ACRXGAINS_C0 ? 0xe0 :
+		    d[0] == HNBU_ACRXGAINS_C1 ? 0x108 : 0x130);
+		r = cis_fields(p, 2, k + 2, buf, size, pos);
+		if (r == 0)
+			r = cis_fields(p + 2, 2, k, buf, size, pos);
+		ci->ci_known++;
+		return (r);
+	case HNBU_UUID:
+		ci->ci_known++;
+		return (0);
+	default:
+		for (c = 0; c < sizeof (bwfm_cis_vars) /
+		    sizeof (bwfm_cis_vars[0]); c++) {
+			if (bwfm_cis_vars[c].cv_code != d[0])
+				continue;
+			if (d[0] == HNBU_BOARDTYPE)
+				*boardtype = 1;
+			ci->ci_known++;
+			return (cis_params(bwfm_cis_vars[c].cv_params, p, n,
+			    buf, size, pos));
+		}
+		break;
+	}
+	cis_unknown(ci, d[0]);
+	return (0);
+}
+
+int
+bwfm_cis_nvram(const uint8_t *cis, size_t len, uint16_t vendid, char *buf,
+    size_t size, uint8_t *mac, struct bwfm_cis_info *cip)
+{
+	struct bwfm_cis_info cil;
+	struct bwfm_cis_info *ci = cip != NULL ? cip : &cil;
+	size_t i = 0, pos = 0, tlen;
+	uint16_t subdevid = 0;
+	int standard = 1, havemac = 0, boardtype = 0, chipid = 0;
+	uint8_t tup;
+	char tmp[96];
+
+	(void) memset(ci, 0, sizeof (*ci));
+	(void) memset(mac, 0, 6);
+	if (size == 0)
+		return (-1);
+	buf[0] = '\0';
+	for (;;) {
+		if (i >= len)
+			return (-1);
+		if (standard) {
+			tup = cis[i++];
+			if (tup == CISTPL_NULL || tup == CISTPL_END) {
+				tlen = 0;
+			} else {
+				if (i >= len)
+					return (-1);
+				tlen = cis[i++];
+			}
+		} else {
+			if (cis[i] == CISTPL_NULL || cis[i] == CISTPL_END) {
+				tup = cis[i];
+				tlen = 0;
+			} else {
+				tup = CISTPL_BRCM_HNBU;
+				tlen = cis[i];
+			}
+			i++;
+		}
+		if (tup == CISTPL_END)
+			break;
+		if (i + tlen > len)
+			return (-1);
+		switch (tup) {
+		case CISTPL_NULL:
+			break;
+		case CISTPL_FUNCE:
+			if (tlen >= 8 && cis[i] == CISTPL_FUNCE_LAN_NID &&
+			    cis[i + 1] == 6 && havemac < 2) {
+				(void) memcpy(mac, cis + i + 2, 6);
+				havemac = 1;
+			}
+			break;
+		case CISTPL_VERS_1:
+		case CISTPL_MANFID:
+		case CISTPL_FUNCID:
+			break;
+		case CISTPL_BRCM_HNBU:
+			if (tlen == 0)
+				return (-1);
+			if (cis[i] == HNBU_HNBUCIS) {
+				/* skip the 0xff that ends the standard CIS */
+				tlen++;
+				standard = 0;
+				break;
+			}
+			if (cis_hnbu(cis + i, tlen, buf, size, &pos, mac,
+			    &havemac, &subdevid, &boardtype, &chipid, ci) != 0)
+				return (-1);
+			break;
+		default:
+			cis_unknown(ci, tup);
+			break;
+		}
+		i += tlen;
+	}
+	ci->ci_end = i;
+	if (ci->ci_known < BWFM_CIS_MIN_KNOWN)
+		return (-1);
+
+	if (!chipid) {
+		(void) snprintf(tmp, sizeof (tmp), "vendid=0x%x\n", vendid);
+		if (nv_add(buf, size, &pos, tmp) != 0)
+			return (-1);
+	}
+	if (chipid && !boardtype && subdevid != 0) {
+		/* srom_parsecis: the subsystem device is the board type */
+		(void) snprintf(tmp, sizeof (tmp), "boardtype=0x%x\n",
+		    subdevid);
+		if (nv_add(buf, size, &pos, tmp) != 0)
+			return (-1);
+	}
+	/* as srom_parsecis: no null or multicast address */
+	if (havemac && ((mac[0] | mac[1] | mac[2] | mac[3] | mac[4] |
+	    mac[5]) == 0 || (mac[0] & 1) != 0)) {
+		(void) memset(mac, 0, 6);
+		havemac = 0;
+	}
+	if (havemac) {
+		(void) snprintf(tmp, sizeof (tmp),
+		    "macaddr=%02x:%02x:%02x:%02x:%02x:%02x\n",
+		    mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+		if (nv_add(buf, size, &pos, tmp) != 0)
 			return (-1);
 	}
 	return ((int)pos);

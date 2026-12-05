@@ -105,6 +105,26 @@ int	bwfm_srom_check(const uint8_t *, size_t);
 int	bwfm_srom11_nvram(const uint8_t *, size_t, uint16_t, char *, size_t,
 	    uint8_t *);
 
+/*
+ * bwfm_cis_nvram: a Broadcom CIS (PCMCIA-style tuples with the
+ * CISTPL_BRCM_HNBU board variables, as kept in the OTP's software
+ * region) as NVRAM text, as bwfm_srom11_nvram.  mac gets the MAC
+ * address tuple (zero if none).  Returns the text length, or -1 if the
+ * bytes are not a CIS: a tuple runs past len, no CISTPL_END, or fewer
+ * than BWFM_CIS_MIN_KNOWN board variable tuples.  ci, if not NULL, gets
+ * what was found.
+ */
+#define	BWFM_CIS_MIN_KNOWN	3
+#define	BWFM_CIS_UNK_MAX	8
+struct bwfm_cis_info {
+	int	ci_known;		/* board variable tuples converted */
+	int	ci_unknown;		/* tuples skipped */
+	uint8_t	ci_unk[BWFM_CIS_UNK_MAX];	/* their tags (HNBU codes) */
+	size_t	ci_end;			/* bytes up to CISTPL_END */
+};
+int	bwfm_cis_nvram(const uint8_t *, size_t, uint16_t, char *, size_t,
+	    uint8_t *, struct bwfm_cis_info *);
+
 #ifdef __cplusplus
 }
 #endif
