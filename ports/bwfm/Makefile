@@ -15,7 +15,9 @@
 
 # bwfm: Broadcom FullMAC Wi-Fi over PCIe (msgbuf protocol), first for the
 # BCM4364 (PCI 14e4:4464, subsystem 106b:07bf) of the MacBook Pro 16,1
-# and the other T2 Macs.  Plan and status: notes/mbp16-bcm4364-wifi.md.
+# and the other T2 Macs, and the BCM43602 (14e4:43ba) of the 2016-2017
+# MacBook Pros (firmware: system/firmware/bwfm-43602).
+# Plan and status: notes/mbp16-bcm4364-wifi.md.
 #
 # Pristine source: OpenBSD's bwfm(4), five files of the openbsd/src
 # GitHub mirror at $(OBSD_COMMIT) (bwfm.c 1.118, bwfmvar.h 1.32,
@@ -88,7 +90,8 @@ GATE_ARCHIVE_URL=	\
 # re-set, Linux's order (buffers, mailbox mask, hostready), diagnostics
 # 23512.3: PCIe2 registers through the BAR0 window and no host
 # capabilities (as Linux) for PCIe2 cores < rev 64; TCM ringinfo diag
-PKG_VERSION=		$(OSNET_VERSION).3
+# 23512.4: BCM43602 (14e4:43ba) alias, firmware in system/firmware/bwfm-43602
+PKG_VERSION=		$(OSNET_VERSION).4
 REPO?=			$(HOME)/oi-local-repo
 GATE?=			$(HOME)/src/oi-userland/tools/oi-manifest-gate
 ARCHIVE_DIR?=		$(HOME)/src/oi-userland/archives

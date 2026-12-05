@@ -52,9 +52,10 @@ dir path=usr/share/man group=bin mode=0755 owner=root
 dir path=usr/share/man/man8 group=bin mode=0755 owner=root
 file bwfm-firmware.8 path=usr/share/man/man8/bwfm-firmware.8 group=bin \
     mode=0444 owner=root
-# BCM4364 (Apple subsystem 106b:07bf on the MacBook Pro 16,1); further
-# chips as they are tested
-driver name=bwfm alias=pciex14e4,4464 variant.opensolaris.zone=global
+# BCM4364 (Apple subsystem 106b:07bf on the MacBook Pro 16,1) and BCM43602
+# (MacBook Pro 13,x/14,x, 2016-2017); further chips as they are tested
+driver name=bwfm alias=pciex14e4,43ba alias=pciex14e4,4464 \
+    variant.opensolaris.zone=global
 
 license bwfm.license license="$(COMPONENT_LICENSE)"
 

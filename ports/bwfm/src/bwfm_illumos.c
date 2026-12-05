@@ -15,7 +15,8 @@
 
 /*
  * bwfm: Broadcom FullMAC Wi-Fi over PCIe for illumos, first for the
- * BCM4364 (14e4:4464) of the T2 MacBook Pros.
+ * BCM4364 (14e4:4464) of the T2 MacBook Pros and the BCM43602 (14e4:43ba) of
+ * the 2016-2017 MacBook Pros.
  *
  * The chip, firmware and msgbuf protocol code is OpenBSD's bwfm(4)
  * (sys/dev/ic/bwfm.c, sys/dev/pci/if_bwfm_pci.c, ISC), built from the
