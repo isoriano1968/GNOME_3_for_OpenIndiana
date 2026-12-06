@@ -29,10 +29,25 @@
  * DDI_NT_KEYBOARD: /etc/dacf.conf's ddi_keyboard rule links it under
  * conskbd, as atopcase's.  The Touch Bar sends keyboard reports with
  * Esc and F1-F12 in every mode; in the special-keys mode (media icons)
- * the volume keys become the keyboard page's Mute/Volume Down/Volume Up
- * (0x7f, 0x81, 0x80), which X (sun_type6_usb) and GNOME take as the
- * volume keys; the other media icons have no keyboard-page usage and
- * give nothing.
+ * appletb sends what the icons show, with Linux hid-appletb-kbd's keymap:
+ *
+ *   F1/F2   screen brightness down/up	0xa5/0xa6
+ *   F5/F6   keyboard backlight down/up	0xa7/0xa8
+ *   F7/F8/F9 previous/play-pause/next	0xea/0xe8/0xeb
+ *   F10/F11/F12 mute/volume down/up	0x7f/0x81/0x80
+ *   F3/F4   nothing (as on Linux)
+ *
+ * kbtrans carries keyboard-page codes (0-254) only, and the HID keyboard
+ * page has no brightness or media keys (they are consumer-page usages).
+ * Mute and the volume keys have keyboard-page usages.  For the media keys
+ * appletb uses the reserved keyboard-page codes that Linux's hid-input
+ * gives them (0xe8 Play/Pause, 0xea Previous, 0xeb Next); for brightness
+ * and keyboard backlight, which Linux has no keyboard-page code for, the
+ * first codes of the reserved range 0xa5-0xaf.  The X keyboard driver
+ * (xorg-input-keyboard, sun_kbdMap.c usbmap) turns these into the X
+ * keycodes of Linux's evdev numbering where it has them and xkb
+ * (sun_vndr/solaris) gives the XF86MonBrightness*, XF86KbdBrightness* and
+ * XF86Audio* keysyms that GNOME's media keys take.
  *
  * /dev/appletb/ctl: the settings (appletb_io.h), as transparent or
  * I_STR ioctls.
@@ -65,9 +80,25 @@ static int appletb_ctl_marker;
 #define	U_F10		0x43
 #define	U_F11		0x44
 #define	U_F12		0x45
+#define	U_F2		0x3b
+#define	U_F3		0x3c
+#define	U_F4		0x3d
+#define	U_F5		0x3e
+#define	U_F6		0x3f
+#define	U_F7		0x40
+#define	U_F8		0x41
+#define	U_F9		0x42
 #define	U_MUTE		0x7f
 #define	U_VOLUP		0x80
 #define	U_VOLDOWN	0x81
+/* reserved keyboard-page codes, see above */
+#define	U_BRIGHTNESSDOWN	0xa5
+#define	U_BRIGHTNESSUP		0xa6
+#define	U_KBDILLUMDOWN		0xa7
+#define	U_KBDILLUMUP		0xa8
+#define	U_PLAYPAUSE		0xe8
+#define	U_PREVIOUSSONG		0xea
+#define	U_NEXTSONG		0xeb
 
 static const struct {
 	uint8_t	bit;
@@ -82,11 +113,20 @@ static uint8_t
 appletb_spcl_map(uint8_t u)
 {
 	switch (u) {
+	case U_F1:	return (U_BRIGHTNESSDOWN);
+	case U_F2:	return (U_BRIGHTNESSUP);
+	case U_F3:
+	case U_F4:	return (0);
+	case U_F5:	return (U_KBDILLUMDOWN);
+	case U_F6:	return (U_KBDILLUMUP);
+	case U_F7:	return (U_PREVIOUSSONG);
+	case U_F8:	return (U_PLAYPAUSE);
+	case U_F9:	return (U_NEXTSONG);
 	case U_F10:	return (U_MUTE);
 	case U_F11:	return (U_VOLDOWN);
 	case U_F12:	return (U_VOLUP);
 	default:
-		return (u >= U_F1 && u < U_F10 ? 0 : u);
+		return (u);
 	}
 }
 
@@ -100,9 +140,8 @@ appletb_key(appletb_kbd_t *kb, int key, enum keystate state)
 
 /*
  * a report of the Touch Bar's keys: modifiers by bit, keys against the
- * previous report; in the special-keys mode F10-F12 become the volume
- * keys (Linux appletb-kbd's keymap; F1-F9's brightness and media keys
- * have no keyboard-page usage)
+ * previous report; in the special-keys mode the F-keys become what the
+ * icons show (appletb_spcl_map(), Linux appletb-kbd's keymap)
  */
 static void
 appletb_unpack(appletb_kbd_t *kb, const uint8_t *rep, size_t len)

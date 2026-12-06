@@ -20,9 +20,9 @@
  * The Touch Bar device behind the T2 (USB 05ac:8302, through applebce)
  * has two configurations.  In the first (the default) it has one HID
  * interface: the T2 draws Esc/F-keys or the media keys itself and sends
- * them as key presses (appletb).  In the second it has three: that same
- * keyboard interface, a HID digitizer (multitouch, the Touch Bar's
- * surface) and a display interface of class 0x10 (audio/video) with a
+ * them as key presses (appletb).  In the second it has two (seen on the
+ * MacBookPro16,1): interface 0, a HID digitizer (multitouch, the Touch
+ * Bar's surface), and interface 1, a display of class 0x10 (audio/video) with a
  * bulk OUT and a bulk IN endpoint, over which the host sends whole
  * pictures.  Linux drives the second configuration with appletbdrm (a
  * DRM driver, drivers/gpu/drm/tiny/appletbdrm.c, 6.15) and hid-multitouch
@@ -30,7 +30,7 @@
  * the touches.  This driver is the illumos counterpart of both, as one
  * small character driver with an instance per interface:
  *
- *   display (usbif5ac,8302.config2.2, class 0x10): /dev/appletb/display.
+ *   display (class 0x10, interface 1): /dev/appletb/display.
  *     At attach, as appletbdrm's probe: GET_INFORMATION (the first
  *     answer may be REDY: read again), SIGNAL_READINESS, CLEAR_DISPLAY.
  *     APPLETBFB_IOC_FLUSH sends one rectangle (appletbdrm's
@@ -39,7 +39,7 @@
  *     close and detach clear the bar (appletbdrm's atomic_disable and
  *     shutdown: the picture persists otherwise).  One opener at a time
  *     (a DRM master).
- *   touch (usbif5ac,8302.config2.1, HID): /dev/appletb/touch.  The
+ *   touch (HID, interface 0): /dev/appletb/touch.  The
  *     interrupt IN endpoint is polled from attach on, as usbhid keeps a
  *     bound HID device open; every input report becomes an event record
  *     for read(2)/poll(2), with the report descriptor
@@ -59,8 +59,9 @@
  * Only the second configuration has these interfaces; appletb-display(8)
  * selects it through cfgadm's usb_config (persistent in
  * /etc/usb/config_map.conf), as Linux's tiny-dfr udev rule writes
- * bConfigurationValue 2.  The keyboard interface stays with appletb in
- * both configurations (Linux: hid-appletb-kbd).
+ * bConfigurationValue 2.  The role follows the interface class, not its
+ * number.  That configuration has no keyboard interface: the T2 sends no
+ * key presses while the host draws the bar.
  *
  * The protocol encoding is in appletbfb_proto.c (unit tested on the
  * build host); the Linux sources were a hardware description only.

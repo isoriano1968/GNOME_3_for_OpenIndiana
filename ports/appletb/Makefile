@@ -68,8 +68,14 @@ GTAR=			/usr/bin/gtar
 # keyboard: the bar sends F1-F12 in every mode, which through usbkbm did
 # nothing in the special-keys mode; F10-F12 there become Mute/Volume
 # Down/Volume Up as on the T2; Fn of atopcase switches the mode; each T1
-# instance drives only its own interface
-PKG_VERSION=		$(OSNET_VERSION).6
+# instance drives only its own interface; 23512.7: in the special-keys
+# mode F1/F2, F5/F6 and F7-F9 give screen brightness, keyboard backlight
+# and previous/play/next (Linux hid-appletb-kbd's keymap) as keyboard
+# codes the X keyboard driver and xkb map to XF86MonBrightness*,
+# XF86KbdBrightness* and XF86Audio*; the 8302's second configuration has
+# only two interfaces (0 = digitizer, 1 = display, seen on the
+# MacBookPro16,1): config2.0 goes to appletbfb, not appletb
+PKG_VERSION=		$(OSNET_VERSION).7
 REPO?=			$(HOME)/oi-local-repo
 # the publish gate (tools/oi-manifest-gate.sh): new version, no
 # build-host paths or names

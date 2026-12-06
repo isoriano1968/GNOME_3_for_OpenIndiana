@@ -24,9 +24,12 @@
 # Mac's internal keyboard (05ac:0340) stays with hid: the Fn state for the
 # Touch Bar comes from applebce (applebce_fn_register(), 23512.4 on).
 # appletbfb (23512.5 on): the 8302's second configuration (selected with
-# appletb-display(8)) has the keyboard interface (appletb), a digitizer
-# (interface 1) and the display (interface 2), which appletbfb serves as
-# /dev/appletb/touch and /dev/appletb/display for a drawing daemon.
+# appletb-display(8)) has a digitizer (interface 0, HID) and the display
+# (interface 1, class 0x10) and no keyboard interface (23512.7: seen on the
+# MacBookPro16,1); appletbfb serves them as /dev/appletb/touch and
+# /dev/appletb/display for a drawing daemon, choosing the role by the
+# interface class (the aliases 2.1 and 2.2 of earlier revisions stay
+# harmless).
 
 set name=pkg.fmri value=pkg:/driver/input/appletb@$(PKG_VERSION)
 set name=pkg.summary value="Apple Touch Bar driver (MacBook Pro 2016-2020, T1 and T2)"
@@ -52,12 +55,13 @@ driver name=appletb perms="ctl 0666 root sys" perms="keyboard 0600 root sys" \
     alias=usbif5ac,8600.config1.$(TB_IF) \
     alias=usbif5ac,8600.config1.$(ALS_IF) alias=usb5ac,1281 \
     alias=usbif5ac,8302.config1.0 alias=usbif5ac,8102.config1.0 \
-    alias=usbif5ac,8302.config2.0 variant.opensolaris.zone=global
+    variant.opensolaris.zone=global
 # The display and the digitizer: opened by the user's session daemon
 # (appletb-dock), as appletb's ctl node; one client at a time each.
 driver name=appletbfb perms="display 0666 root sys" \
-    perms="touch 0666 root sys" alias=usbif5ac,8302.config2.1 \
-    alias=usbif5ac,8302.config2.2 variant.opensolaris.zone=global
+    perms="touch 0666 root sys" alias=usbif5ac,8302.config2.0 \
+    alias=usbif5ac,8302.config2.1 alias=usbif5ac,8302.config2.2 \
+    variant.opensolaris.zone=global
 
 file appletb_link.so path=usr/lib/devfsadm/linkmod/appletb_link.so \
     group=sys mode=0755 owner=root variant.opensolaris.zone=global
