@@ -34,6 +34,9 @@
 #   0008-0013 see the version notes below
 #   0014 bulk video streaming (the T2 Macs' FaceTime HD camera), UVC 1.5
 #        probe and commit, probe fixups as uvcvideo
+#   0015 five bulk requests (uvcvideo's UVC_URBS)
+#   0016 a whole payload per bulk request (USBA hands the controller one
+#        bulk request at a time)
 #
 # Pristine source: the illumos-gate snapshot of the OS build
 # (pkg contents -m driver/graphics/usbvc: illumos-gate.info.git-rev).  Only
@@ -69,8 +72,9 @@ COMPONENT_ARCHIVE_HASH=	\
 OSNET_VERSION=		0.5.11-2026.0.0.23512
 # .1: 0001-0012; .2: + 0013 (alternate setting 0 at attach: T2 camera LED);
 # .3: + 0014 (bulk streaming for the T2 FaceTime camera, UVC 1.5 probe);
-# .4: + 0015 (five bulk requests, as uvcvideo; with applebce 23512.8)
-USBVC_REV=		4
+# .4: + 0015 (five bulk requests, as uvcvideo; with applebce 23512.8);
+# .5: + 0016 (a whole payload per bulk request: USBA serializes bulk)
+USBVC_REV=		5
 else ifeq ($(OSNET_LINE),23464)
 GATE_COMMIT=		e01c3f9b46a15b85e34bcc4c9d7fb31fb1f350ca
 COMPONENT_ARCHIVE_HASH=	\

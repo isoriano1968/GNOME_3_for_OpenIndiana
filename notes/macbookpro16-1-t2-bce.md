@@ -776,3 +776,36 @@ digitizer; Mac Input switch for appletb-display; logindevperm instead of
 - BE openindiana-mbp16-23512-5 (clone of -4 + these two), not activated.
   Not yet run on hardware (applebce cannot be reloaded under the
   running keyboard).
+
+## 2026-12-06: camera at 30 fps (usbvc 23512.5)
+
+- Test of applebce 23512.8 + usbvc 23512.4 (BE -23512-7): one dark
+  frame, then a trickle; LED never lit. dtrace (fbt applebce/usbvc,
+  gst-launch v4l2src ! fpsdisplaysink video-sink=fakesink): 768 16 KB
+  requests in ~1 s, 7 good frames 69 ms apart (14.5 fps, ~27 MB/s;
+  probe/commit YUYV 1280x720, interval 333333, dwMaxVideoFrameSize
+  1843200, dwMaxPayloadTransferSize 1843212, so a payload is a whole
+  frame), then the T2 paused/resumed ep 0x81 every ~90 ms, the framing
+  was lost (headers 0x7a/0x7b without EOH) and no request completed
+  after the last ACTIVE.
+- Cause: illumos USBA hands a bulk pipe's requests to the HCD one at a
+  time (usb_pipe_bulk_xfer() queues on p_queue while the pipe is ACTIVE;
+  hcdi_do_cb() calls usba_start_next_req() after the client callback).
+  ve_bin_n was 0 at every vhu_bin_start(): 23512.8's four-deep IN queue
+  is never used and usbvc 0015's five requests wait in USBA.  Each 16 KB
+  request costs a full round trip (T2 completion, applebce task queue,
+  USBA callback thread, usbvc decode, next request, post) of ~0.6 ms, too
+  slow for 55 MB/s; the T2 overflows and pauses the endpoint.  Linux
+  uvcvideo's 16 KB URBs work there because the HCD keeps four on the T2.
+- usbvc 23512.5, patch 0016: a bulk request takes a whole payload, at
+  most the HCD's max bulk transfer (applebce 512 KB) and 512 KB; two
+  requests submitted.  A 720p YUYV frame = 3 x 512 KB + 264 KB (short).
+  Tested by modunload/modload of the built module (camera closed, no
+  reboot): 1280x720 YUYV 30.0 fps (average 30.1, 0 dropped), NV12 720p
+  30.0, 640x480 YUYV/NV12 30.0, 15/1 15.0; no T2 pause.
+- Stop path (dtrace): pipe reset = SET_STATE paused, flush, active;
+  CLEAR_FEATURE(ENDPOINT_HALT) on 0x81 accepted (as uvcvideo's
+  usb_clear_halt; the reference's endpoint_reset does nothing unless
+  stalled); close: EP_DESTROY 0x8103, SET_INTERFACE(1, alt 0).
+- 60 s run 13:00:26-13:01:26: 1747 frames, 0 dropped, average 30.04 fps
+  (0.5 s samples 29.90-32.48), device free afterwards (fuser empty).

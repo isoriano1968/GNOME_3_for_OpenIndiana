@@ -1,0 +1,78 @@
+From: isoriano1968 <81116077+isoriano1968@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 13:00:00 +0100
+Subject: [PATCH] NNNNN usbvc: a whole payload per bulk video request
+
+USBA hands a bulk pipe's requests to the host controller one at a time
+(usb_pipe_bulk_xfer() queues the others; hcdi_do_cb() starts the next
+after the client's callback), so uvcvideo's 16 KB requests (UVC_URBS 5,
+UVC_MAX_PACKETS 32, all on the controller at once in Linux) left the
+controller idle for a completion round trip every 16 KB.  The T2 Macs'
+FaceTime HD camera (1280x720 YUYV, 1.8 MB payloads, 30 fps) delivered
+14.5 fps; the T2 then paused the endpoint every 90 ms and the stream
+stopped.  Each request now takes a whole payload, at most what the
+controller takes in one transfer and 512 KB; two requests are
+submitted (one on the controller, the next queued in USBA).
+
+diff --git a/usr/src/uts/common/io/usb/clients/video/usbvc/usbvc.c b/usr/src/uts/common/io/usb/clients/video/usbvc/usbvc.c
+--- a/usr/src/uts/common/io/usb/clients/video/usbvc/usbvc.c
++++ b/usr/src/uts/common/io/usb/clients/video/usbvc/usbvc.c
+@@ -3603,10 +3603,12 @@
+ 
+ /*
+  * Start the bulk video data: USBVC_BULK_NREQS requests, each of the
+- * payload size rounded up to packets, at most USBVC_BULK_MAX_PKTS packets
+- * (as uvc_init_video_bulk() in Linux uvcvideo).  A request never asks for
+- * more than one payload, so a payload ends with a short request or after
+- * dwMaxPayloadTransferSize bytes.
++ * payload size rounded up to packets, at most what the host controller
++ * takes in one transfer and USBVC_BULK_MAX_REQ (see usbvc_var.h; without a
++ * payload size, USBVC_BULK_MAX_PKTS packets as uvc_init_video_bulk() in
++ * Linux uvcvideo).  A request never asks for more than one payload, so a
++ * payload ends with a short request or after dwMaxPayloadTransferSize
++ * bytes.
+  */
+ static int
+ usbvc_start_bulk_polling(usbvc_state_t *usbvcp, usbvc_stream_if_t *strm_if,
+@@ -3645,9 +3647,11 @@
+ 		return (USB_FAILURE);
+ 	}
+ 	LE_TO_UINT32(strm_if->ctrl_pc.dwMaxPayloadTransferSize, 0, payload);
+-	len = (size_t)maxp * USBVC_BULK_MAX_PKTS;
+ 	if (payload != 0) {
+-		len = MIN(len, P2ROUNDUP((size_t)payload, (size_t)maxp));
++		len = MIN(P2ROUNDUP((size_t)payload, (size_t)maxp),
++		    USBVC_BULK_MAX_REQ / maxp * maxp);
++	} else {
++		len = (size_t)maxp * USBVC_BULK_MAX_PKTS;
+ 	}
+ 	mutex_exit(&usbvcp->usbvc_mutex);
+ 	if (usb_pipe_get_max_bulk_transfer_size(usbvcp->usbvc_dip,
+diff --git a/usr/src/uts/common/sys/usb/clients/video/usbvc/usbvc_var.h b/usr/src/uts/common/sys/usb/clients/video/usbvc/usbvc_var.h
+--- a/usr/src/uts/common/sys/usb/clients/video/usbvc/usbvc_var.h
++++ b/usr/src/uts/common/sys/usb/clients/video/usbvc/usbvc_var.h
+@@ -213,12 +213,21 @@
+ #define	USBVC_MAX_ISOC_REQ_SIZE 0x10000
+ 
+ /*
+- * Bulk streaming: requests posted at a time, and the largest request in
+- * packets (uvcvideo: UVC_URBS 5 and UVC_MAX_PACKETS 32, i.e. 16 KB per
+- * request at 512 byte packets).
++ * Bulk streaming.  USBA hands a bulk pipe's requests to the host
++ * controller one at a time: the next one goes out only after the
++ * previous one's callback (usb_pipe_bulk_xfer(), hcdi_do_cb()), so the
++ * controller is idle for one completion round trip per request.  uvcvideo
++ * keeps UVC_URBS (5) requests of UVC_MAX_PACKETS (32) packets, 16 KB,
++ * all on the controller at once; here each request takes a whole payload
++ * (dwMaxPayloadTransferSize), at most what the controller takes in one
++ * transfer and USBVC_BULK_MAX_REQ, so a frame costs a few round trips
++ * instead of one per 16 KB.  USBVC_BULK_NREQS are submitted: one on the
++ * controller, the next queued in USBA.  USBVC_BULK_MAX_PKTS packets are
++ * asked when the camera gives no payload size.
+  */
+-#define	USBVC_BULK_NREQS	5
++#define	USBVC_BULK_NREQS	2
+ #define	USBVC_BULK_MAX_PKTS	32
++#define	USBVC_BULK_MAX_REQ	(512 * 1024)
+ /* this many failed bulk requests in a row stop the stream */
+ #define	USBVC_BULK_MAX_ERRS	8
+ 
