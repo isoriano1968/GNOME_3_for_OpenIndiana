@@ -809,3 +809,25 @@ digitizer; Mac Input switch for appletb-display; logindevperm instead of
   stalled); close: EP_DESTROY 0x8103, SET_INTERFACE(1, alt 0).
 - 60 s run 13:00:26-13:01:26: 1747 frames, 0 dropped, average 30.04 fps
   (0.5 s samples 29.90-32.48), device free afterwards (fuser empty).
+
+## 2026-12-06: Fn combinations of the internal keyboard (applebce 23512.9)
+
+Fn+Backspace gave Backspace: applebce tracked Fn (the byte after the six
+keys of the internal keyboard's report) for appletb/appletbfb, but nothing
+translated the combinations, and usbkbm knows no Fn.  applebce now rewrites
+the six keys of every internal keyboard report before the client gets it,
+with Linux hid-apple's macbookpro_dedicated_esc_fn_keys table minus the
+digit row (the Touch Bar shows F1-F12 while Fn is down):
+
+| Fn+       | gives     |
+|-----------|-----------|
+| Backspace | Delete    |
+| Return    | Insert    |
+| Up / Down | Page Up / Page Down |
+| Left / Right | Home / End |
+
+As hid-apple's pressed_fn, the meaning is chosen when the key goes down and
+kept while it is held (release matches press even if Fn goes up first); a
+key already down when Fn goes down keeps its own meaning.  Modifiers pass
+unchanged (Shift+Fn+Backspace = Shift+Delete).  `set applebce:applebce_fn_keys = 0`
+in /etc/system turns the translation off.

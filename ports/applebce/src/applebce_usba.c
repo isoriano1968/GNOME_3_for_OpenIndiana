@@ -228,6 +228,9 @@ struct vhu_ep {
 	hrtime_t		ve_kbd_down[6];	/* when each went down */
 	boolean_t		ve_fnkbd;	/* the internal keyboard's */
 	boolean_t		ve_fn;		/* its Fn key is down */
+	uint8_t			ve_kbd_raw[6];	/* its last keys as sent */
+	uint8_t			ve_fn_from[6];	/* keys down with an Fn */
+	uint8_t			ve_fn_to[6];	/* meaning, and that one */
 	usb_cr_t		ve_abort_cr;
 	timeout_id_t		ve_tid;
 	vhu_req_t		*ve_qhead, *ve_qtail;
@@ -775,12 +778,85 @@ applebce_keypress_get(uint64_t after, applebce_keypress_t *kp, uint_t max)
 }
 
 /*
- * A keyboard report (ep->ve_lock held): the keys that went down since the
- * endpoint's last report are presses; keys that stay down (held, or the
- * keyboard sending the same report again) are not.
+ * The Fn combinations of the internal keyboard, as Linux hid-apple's
+ * macbookpro_dedicated_esc_fn_keys (the T2 MacBook Pros with Esc) without
+ * the digit row, which the Touch Bar gives as F1-F12 while Fn is down:
+ * Fn+Backspace = Delete, Fn+Return = Insert, Fn+Up/Down = Page Up/Down,
+ * Fn+Left/Right = Home/End.  0 in /etc/system passes the keys unchanged.
+ */
+int applebce_fn_keys = 1;
+
+static uint8_t
+vhu_fn_key(uint8_t u)
+{
+	switch (u) {
+	case 0x2a:	return (0x4c);	/* Backspace: Delete */
+	case 0x28:	return (0x49);	/* Return: Insert */
+	case 0x52:	return (0x4b);	/* Up: Page Up */
+	case 0x51:	return (0x4e);	/* Down: Page Down */
+	case 0x50:	return (0x4a);	/* Left: Home */
+	case 0x4f:	return (0x4d);	/* Right: End */
+	default:	return (u);
+	}
+}
+
+/*
+ * Rewrite the six keys of an internal keyboard report in place (ep->ve_lock
+ * held, ep->ve_fn already this report's).  A key's Fn meaning is chosen
+ * when it goes down, as hid-apple's pressed_fn: it stays while the key is
+ * held even if Fn is let go first, so its release matches its press, and
+ * a key already down when Fn goes down keeps its own meaning.
  */
 static void
-vhu_kbd_report(vhu_ep_t *ep, const uint8_t *r, size_t len)
+vhu_kbd_fn(vhu_ep_t *ep, uint8_t *keys)
+{
+	uint8_t raw[6], from[6], to[6];
+	uint_t i, j, n = 0;
+
+	/* error rollover (too many keys): pass it on, keep the state */
+	for (i = 0; i < 6; i++) {
+		if (keys[i] == 1)
+			return;
+	}
+	bcopy(keys, raw, sizeof (raw));
+	bzero(from, sizeof (from));
+	bzero(to, sizeof (to));
+	for (i = 0; i < 6; i++) {
+		uint8_t k = raw[i], t = k;
+		boolean_t held = B_FALSE, mapped = B_FALSE;
+
+		if (!VHU_KEY(k))
+			continue;
+		for (j = 0; j < 6; j++) {
+			if (ep->ve_fn_from[j] == k) {
+				t = ep->ve_fn_to[j];
+				mapped = B_TRUE;
+			}
+			if (ep->ve_kbd_raw[j] == k)
+				held = B_TRUE;
+		}
+		if (!mapped && !held && ep->ve_fn && applebce_fn_keys)
+			t = vhu_fn_key(k);
+		if (t != k) {
+			from[n] = k;
+			to[n++] = t;
+			keys[i] = t;
+		}
+	}
+	bcopy(raw, ep->ve_kbd_raw, sizeof (raw));
+	bcopy(from, ep->ve_fn_from, sizeof (from));
+	bcopy(to, ep->ve_fn_to, sizeof (to));
+}
+
+/*
+ * A keyboard report (ep->ve_lock held): the keys that went down since the
+ * endpoint's last report are presses; keys that stay down (held, or the
+ * keyboard sending the same report again) are not.  The internal
+ * keyboard's Fn combinations are rewritten here, before the client
+ * (usbkbm, hid) gets the report.
+ */
+static void
+vhu_kbd_report(vhu_ep_t *ep, uint8_t *r, size_t len)
 {
 	uint8_t keys[6], mods;
 	hrtime_t down[6], now = gethrtime(), held;
@@ -811,6 +887,8 @@ vhu_kbd_report(vhu_ep_t *ep, const uint8_t *r, size_t len)
 		}
 		mutex_exit(&applebce_kp_lock);
 	}
+	if (ep->ve_fnkbd && len >= first + 6)
+		vhu_kbd_fn(ep, &r[first]);
 	for (i = 0; i < 6; i++) {
 		keys[i] = first + i < len ? r[first + i] : 0;
 		down[i] = 0;

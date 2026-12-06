@@ -55,8 +55,12 @@ OSNET_VERSION=		0.5.11-2026.0.0.23512
 # ENDPOINT_CREATE declares, as the reference's transfer queues), posted
 # again after the T2 pauses and resumes the endpoint; ENDPOINT_RESET
 # only after a stall; the endpoint state log is debug only (FaceTime
-# camera stream stopped after a pause/resume storm)
-PKG_VERSION=		$(OSNET_VERSION).8
+# camera stream stopped after a pause/resume storm);
+# 23512.9: the internal keyboard's Fn combinations as Linux hid-apple
+# (Fn+Backspace = Delete, Fn+Return = Insert, Fn+arrows = Page Up/Down,
+# Home/End), chosen when a key goes down (applebce_fn_keys = 0 turns
+# them off)
+PKG_VERSION=		$(OSNET_VERSION).9
 REPO?=			$(HOME)/oi-local-repo
 GATE?=			$(HOME)/src/oi-userland/tools/oi-manifest-gate
 PROTO=			$(BUILD_DIR)/proto
