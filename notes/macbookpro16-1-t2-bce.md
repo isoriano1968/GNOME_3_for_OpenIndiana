@@ -784,3 +784,36 @@ Teardown waits for the task queue first.  Also in the default BE
 - Fix (23512.6): aa_eng_stop also sets ap_stopped; aa_io_task takes it
   and restarts a running device that was stopped and started again
   (STOP_IO, restart gap, START_IO), as aaudio's trigger stop/start.
+
+## 2026-12-06 night: the microphone far too quiet (appleaudio 23512.7)
+
+- User (23512.6, BE -11): Cheese records, but the video's sound is barely
+  audible.
+- Measured on the live 16,1 (23512.6, DTrace on aa_get_sample + mdb dump
+  of the Digital Mic ring 0xfffffe59415f3000, 49920 words):
+  - format: 3 ch, 24 bits right-justified in 32 (top byte always 0,
+    negative values 0x00Fxxxxx), flags 0x4 = signed; aaudio presents the
+    same as S24_LE, 3 channels (t2-better-audio maps them aux0..aux2,
+    no gain); our sign extension from bit 23 is right.
+  - aaudio / t2bce never send SET_PROPERTY to the mic: no gain on the
+    T2 side exists in the reference; macOS's level comes from its own
+    software processing.
+  - idle room: ch0/ch2 rms -58.7/-57.5 dBFS with DC ~ +59000 (-43 dBFS),
+    ch1 -62.9 dBFS, no DC.
+  - -12 dBFS 1 kHz tone from the speakers (one test): ch0 -37.8, ch1
+    -39.9, ch2 -35.7 dBFS rms; the sum of the three -28.1 dBFS (coherent).
+    Through the dsp node as s16: rms ~430/343 (14,3 audiohd: ~480).
+  - We took ch0 as left and ch1 as right, dropped ch2.
+  - PulseAudio: appleaudio had no mixer control, so module-oss used
+    software volume; the source stood at 64% (-11.76 dB) on top.
+    (The illumos framework's own per-stream record gain only attenuates.)
+- Fix (23512.7): the record engine gets the mean of all microphones on
+  both channels, a one-pole 7.5 Hz high-pass on their sum (DC), and a
+  record-gain control (AUDIO_CTRL_ID_RECGAIN, MIXF_RECVOL for OSS:
+  0 mute, v = 1..100 -> 0.6 v - 20 dB, default 67 = +20 dB, tunable
+  appleaudio_recgain), applied on the 24-bit samples before the
+  framework's conversion to the application's 16 bits. module-oss
+  (patch 31) picks the first MIXF_RECVOL control as the source's
+  hardware volume, so GNOME's input slider sets it.
+- No sound may be played on the Macs for tests (user, 2026-12-06): level
+  tests are the user's, with their own voice.

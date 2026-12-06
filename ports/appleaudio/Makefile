@@ -58,8 +58,13 @@ ARCHIVE_DIR?=		$(HOME)/src/oi-userland/archives
 # that both reach the work task queue before it runs (a client closes,
 # another opens; e.g. PulseAudio reopening for Cheese) restart the device
 # with STOP_IO + START_IO; before, the position stayed frozen and reads
-# (or writes) blocked for good: Cheese hung, parecord got 0 frames
-PKG_VERSION=		$(OSNET_VERSION).6
+# (or writes) blocked for good: Cheese hung, parecord got 0 frames;
+# 23512.7: the microphone level: the T2's 3 raw microphones (about -37
+# dBFS for a -12 dBFS tone from the speakers, two with a DC offset) are
+# mixed to their mean without DC and get a record-gain control (0 mute,
+# 1..100 = -19.4..+40 dB, default 67 = +20 dB), which PulseAudio uses as
+# the source's hardware volume
+PKG_VERSION=		$(OSNET_VERSION).7
 REPO?=			$(HOME)/oi-local-repo
 GATE?=			$(HOME)/src/oi-userland/tools/oi-manifest-gate
 
