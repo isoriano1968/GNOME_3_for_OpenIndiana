@@ -226,6 +226,16 @@ typedef struct aa_port {
 	 * and the START_IO/STOP_IO run in aa_io_task on aa_worktq.
 	 */
 	boolean_t		ap_want;	/* the framework started it */
+	/*
+	 * The framework stopped it since aa_io_task last looked (aa_lock).
+	 * A stop and the next start (a client closes, another opens) often
+	 * both come before aa_io_task runs: it is one thread and may sit in
+	 * another device's restart gap.  It then sees the port wanted and
+	 * the T2 running, but aa_eng_stop has already frozen the position
+	 * (ap_started) and the framework has reset its count (aa_eng_open):
+	 * without a STOP_IO and START_IO the position never moves again.
+	 */
+	boolean_t		ap_stopped;
 	boolean_t		ap_io;		/* START_IO done, no STOP_IO */
 	struct aa_dev		*ap_iodev;	/* the device ap_io refers to */
 } aa_port_t;
@@ -961,17 +971,23 @@ aa_io_task(void *arg)
 	aa_port_t *p = arg;
 	aa_t *aa = p->ap_aa;
 	aa_dev_t *d;
-	boolean_t want;
+	boolean_t want, stopped;
 	hrtime_t wait;
 	int ret;
 
 	mutex_enter(&aa->aa_lock);
 	want = p->ap_want;
+	stopped = p->ap_stopped;
+	p->ap_stopped = B_FALSE;
 	d = p->ap_dev;
 	mutex_exit(&aa->aa_lock);
 
-	/* stop what runs if it is no longer wanted (or another device) */
-	if (p->ap_io && (!want || p->ap_iodev != d)) {
+	/*
+	 * Stop what runs if it is no longer wanted, is another device, or
+	 * was stopped and started again meanwhile (a new run, as aaudio's
+	 * trigger stop and start: STOP_IO, then START_IO)
+	 */
+	if (p->ap_io && (!want || p->ap_iodev != d || stopped)) {
 		aa_dev_t *od = p->ap_iodev;
 
 		mutex_enter(&aa->aa_lock);
@@ -1055,6 +1071,7 @@ aa_eng_stop(void *arg)
 		return;
 	}
 	p->ap_want = B_FALSE;
+	p->ap_stopped = B_TRUE;
 	/* the position stands still from here, as after STOP_IO */
 	p->ap_started = B_FALSE;
 	if (p->ap_dev != NULL)

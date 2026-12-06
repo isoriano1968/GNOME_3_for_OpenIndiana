@@ -761,3 +761,26 @@ Teardown waits for the task queue first.  Also in the default BE
   /etc/pulse/default.pa.d/appleaudio.pa (macbook_speakers + macbook_mic,
   3 x 2048 fragments) fails with the device busy; the user's line should go
   (with the user's agreement).
+
+## 2026-12-06 night: mic gives no data, Cheese hangs (appleaudio 23512.6)
+
+- Symptom (23512.5): Cheese hangs in gst_camera_bin_stop_capture while
+  recording; `parecord -d macbook_mic` gets a WAV with 0 frames while
+  Cheese holds the source. A plain parecord on an idle (suspended) source
+  records fine (DTrace: START_IO for dev 0x21 answered, timestamps,
+  aa_eng_sync converting).
+- Cause: the work task queue race in aa_io_task. aa_eng_stop freezes the
+  position (ap_started, ad_running = false) and queues aa_io_task; the
+  next open + start (aa_eng_open resets the count) queues another. When
+  both arrive before the single worker thread runs (it may sleep in the
+  500 ms restart gap of the other engine), aa_io_task sees the port
+  wanted and the T2 running (ap_io) and returns: no STOP_IO, no START_IO,
+  and the frozen position never moves again. Reads (and for the speaker,
+  writes) block for good. Same for playback.
+- Reproduced on the 16,1 (23512.5) without PulseAudio in the way: open
+  the dsp for writing and reading, read 1 s (167936 bytes), close and
+  reopen the writer (speaker STOP_IO + START_IO = 500 ms in the queue),
+  50 ms later close and reopen the reader: 0 bytes in 3 s.
+- Fix (23512.6): aa_eng_stop also sets ap_stopped; aa_io_task takes it
+  and restarts a running device that was stopped and started again
+  (STOP_IO, restart gap, START_IO), as aaudio's trigger stop/start.

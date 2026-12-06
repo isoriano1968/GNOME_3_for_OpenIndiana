@@ -54,8 +54,12 @@ ARCHIVE_DIR?=		$(HOME)/src/oi-userland/archives
 # greeter's first sound); 23512.5: the capture engine (Digital Mic) on by
 # default and started on its own, as aaudio (the 12-03 "mic alone" T2
 # death was the IPL 8 wait fixed in .4); without it PulseAudio had no
-# macbook_mic (open of the input: ENODEV)
-PKG_VERSION=		$(OSNET_VERSION).5
+# macbook_mic (open of the input: ENODEV); 23512.6: a stop and a start
+# that both reach the work task queue before it runs (a client closes,
+# another opens; e.g. PulseAudio reopening for Cheese) restart the device
+# with STOP_IO + START_IO; before, the position stayed frozen and reads
+# (or writes) blocked for good: Cheese hung, parecord got 0 frames
+PKG_VERSION=		$(OSNET_VERSION).6
 REPO?=			$(HOME)/oi-local-repo
 GATE?=			$(HOME)/src/oi-userland/tools/oi-manifest-gate
 
