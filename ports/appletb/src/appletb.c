@@ -19,12 +19,14 @@
  *
  * In its default configuration (1) the iBridge has four interfaces: two
  * for the FaceTime camera and two HID interfaces, the Touch Bar and the
- * ambient light sensor.  The Touch Bar's key presses are ordinary HID
- * keyboard reports (Esc, F1-F12), which hid(4D) and usbkbm(4M) already
- * deliver to the console keyboard.  What no generic driver does is to turn
- * the bar on and choose what it shows: without that it stays dark, or
- * offers only Esc.  Two requests on the default pipe do it (protocol facts
- * from the Linux apple-ib-tb driver, used as a reference only):
+ * ambient light sensor (interfaces 2 and 3 on the MacBookPro14,3).  The
+ * Touch Bar's key presses are HID keyboard reports with Esc and F1-F12
+ * in every mode: in the special-keys mode the bar shows brightness,
+ * media and volume icons but still sends F1-F12 (Linux apple-ib-tb
+ * translates them, its appletb_fn_codes).  The bar has to be turned on
+ * and told what to show; two requests on the default pipe do it
+ * (protocol facts from the Linux apple-ib-tb driver, used as a reference
+ * only):
  *
  *   mode:    bmRequestType 0x40 (host-to-device, vendor, device),
  *            bRequest SET_REPORT (0x09), wValue (report type << 8) | report
@@ -37,21 +39,24 @@
  *            { report id, 1, state, 0 ... } (11 bytes); state 1 on, 2 dim,
  *            4 off.
  *
- * This driver binds to the other HID interface (the light sensor, which
- * nothing else uses), so hid keeps the Touch Bar interface and its keys.
- * It finds the Touch Bar interface by reading the report descriptors of
- * the iBridge's HID interfaces, sends both requests at attach, after a
- * resume and after a reconnect, and does nothing else.  USBA does not
- * restrict wIndex or the recipient of a control request, so an interface
- * driver can address its sibling interface on the shared default pipe.
+ * This driver binds to both HID interfaces of the T1, one instance each,
+ * and every instance drives only what its own interface holds (by its
+ * report descriptor): the Touch Bar interface's instance sends the mode
+ * and is the keyboard of the bar's keys (appletb_kbd.c, as on the T2:
+ * F10-F12 become Mute/Volume Down/Volume Up in the special-keys mode;
+ * through hid and usbkbm they came as F-keys and did nothing), the light
+ * sensor interface's instance sends the display state.  Both requests
+ * go at attach, after a resume and after a reconnect.  23512.5 and older
+ * left the Touch Bar interface to hid(4D) and drove it from the light
+ * sensor's interface over the shared default pipe.
  *
  * Tunables (/etc/system "set appletb:appletb_mode = 1"):
  *   appletb_mode     0-3 as above, default 2 (special keys, as Linux
  *                    appletb-kbd).
- *   appletb_fntoggle 1 (default): on the T2 Macs Fn held shows the other
- *                    of F-keys and special keys (the Fn state comes from
- *                    applebce, which sees the internal keyboard's reports;
- *                    hid keeps that keyboard).
+ *   appletb_fntoggle 1 (default): Fn held shows the other of F-keys
+ *                    and special keys (the Fn state comes from the
+ *                    internal keyboard's driver: applebce on the T2
+ *                    Macs, atopcase(4D) on the T1 Macs).
  */
 
 #define	USBDRV_MAJOR_VER	2
@@ -159,8 +164,9 @@ appletb_layout(const uint8_t *d, size_t len, const appletb_field_t *af,
 /*
  * Look at every HID interface of the current configuration for the Touch
  * Bar's mode report (the T1's Touch Bar interface; the T2's 8302 keyboard
- * interface) and its display report (the T1's same interface; the T2's
- * 8102 backlight device).
+ * interface) and its display report (the T1's light sensor interface;
+ * the T2's 8102 backlight device).  On the T1 only this instance's own
+ * interface: each interface has its own instance.
  */
 static void
 appletb_find_touchbar(appletb_t *atb)
@@ -182,6 +188,9 @@ appletb_find_touchbar(appletb_t *atb)
 			continue;
 		id = &ifd->if_alt[0].altif_descr;
 		if (id->bInterfaceClass != APPLETB_HID_CLASS)
+			continue;
+		/* the T1: one instance per interface, each drives its own */
+		if (!atb->atb_t2 && id->bInterfaceNumber != atb->atb_own_if)
 			continue;
 		if (appletb_get_rdesc(atb, id->bInterfaceNumber, &mp) != 0) {
 			dev_err(atb->atb_dip, CE_NOTE, "!interface %u: no "
@@ -352,7 +361,10 @@ appletb_send_field(appletb_t *atb, int ifno, const appletb_report_t *ar,
 volatile boolean_t appletb_fn_held;
 int appletb_fntoggle = 1;
 
-/* applebce's Fn function (from its task queue, applebce's lock held) */
+/*
+ * The Fn function: from applebce's task queue (T2) or atopcase's soft
+ * interrupt (T1), with that driver's Fn lock held
+ */
 static void
 appletb_fn_changed(boolean_t fn)
 {
@@ -365,9 +377,11 @@ appletb_fn_changed(boolean_t fn)
 }
 
 /*
- * applebce_fn_register() of drv/applebce, looked up when a T2 Touch Bar
- * attaches (applebce is its host controller, so it is loaded then); T1
- * Macs have no applebce, so appletb does not link against it.
+ * The Fn state's source, looked up when the Touch Bar interface attaches:
+ * applebce_fn_register() of drv/applebce on a T2 Mac (applebce is its
+ * host controller, so it is loaded then), atopcase_fn_register() of
+ * drv/atopcase (the SPI internal keyboard, 23512.2 and later) on a T1
+ * Mac.  appletb does not link against either.
  */
 static ddi_modhandle_t appletb_bce_mod;
 typedef void (*appletb_fn_reg_t)(void (*)(boolean_t));
@@ -376,21 +390,24 @@ static appletb_fn_reg_t appletb_fn_reg;
 static void
 appletb_fn_attach(appletb_t *atb)
 {
+	const char *drv = atb->atb_t2 ? "applebce" : "atopcase";
+	const char *mod = atb->atb_t2 ? "drv/applebce" : "drv/atopcase";
+	const char *sym = atb->atb_t2 ? "applebce_fn_register" :
+	    "atopcase_fn_register";
 	int err;
 
 	if (appletb_fn_reg == NULL) {
-		if ((appletb_bce_mod = ddi_modopen("drv/applebce",
-		    KRTLD_MODE_FIRST, &err)) == NULL) {
-			dev_err(atb->atb_dip, CE_CONT, "?no applebce: Fn "
-			    "does not switch the touch bar\n");
+		if ((appletb_bce_mod = ddi_modopen(mod, KRTLD_MODE_FIRST,
+		    &err)) == NULL) {
+			dev_err(atb->atb_dip, CE_CONT, "?no %s: Fn does not "
+			    "switch the touch bar\n", drv);
 			return;
 		}
 		appletb_fn_reg = (appletb_fn_reg_t)ddi_modsym(appletb_bce_mod,
-		    "applebce_fn_register", &err);
+		    sym, &err);
 		if (appletb_fn_reg == NULL) {
-			dev_err(atb->atb_dip, CE_CONT, "?applebce without "
-			    "applebce_fn_register: Fn does not switch the "
-			    "touch bar\n");
+			dev_err(atb->atb_dip, CE_CONT, "?%s without %s: Fn "
+			    "does not switch the touch bar\n", drv, sym);
 			(void) ddi_modclose(appletb_bce_mod);
 			appletb_bce_mod = NULL;
 			return;
@@ -749,11 +766,6 @@ appletb_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
 	if (atb->atb_tb_if < 0 && atb->atb_disp_if < 0) {
 		dev_err(dip, CE_WARN, "no touch bar interface found");
 	} else {
-		if (!atb->atb_t2 && atb->atb_tb_if == atb->atb_own_if)
-			dev_err(dip, CE_WARN, "bound to the touch bar interface "
-			    "itself (%d): its keys do not reach the console; "
-			    "the driver alias should name the other HID "
-			    "interface", atb->atb_tb_if);
 		dev_err(dip, CE_CONT, "?%s touch bar: mode on interface %d "
 		    "(report %u type %u, %u bits, field %d/%u), display on "
 		    "interface %d (report %u, %u bits, field %d/%u, aux %d)\n",
@@ -772,13 +784,12 @@ appletb_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
 	if (atb->atb_t2 && atb->atb_dev_data->dev_descr->idProduct ==
 	    APPLETB_PID_T2_BL && appletb_drain_start(atb) != 0)
 		dev_err(dip, CE_CONT, "?backlight device: no interrupt IN\n");
-	/* the T2 Touch Bar's keys: this driver is their keyboard */
-	if (atb->atb_t2 && atb->atb_tb_if >= 0 &&
-	    atb->atb_tb_if == atb->atb_own_if &&
+	/* the Touch Bar's keys (T1, T2): this driver is their keyboard */
+	if (atb->atb_tb_if >= 0 && atb->atb_tb_if == atb->atb_own_if &&
 	    appletb_kbd_setup(atb) != 0)
 		dev_err(dip, CE_WARN, "!touch bar keys: no keyboard node");
-	/* the T2 Touch Bar's mode: Fn of the internal keyboard switches it */
-	if (atb->atb_t2 && atb->atb_tb_if >= 0)
+	/* the Touch Bar's mode: Fn of the internal keyboard switches it */
+	if (atb->atb_tb_if >= 0)
 		appletb_fn_attach(atb);
 	mutex_enter(&appletb_glock);
 	for (i = 0; i < APPLETB_MAXINST; i++) {

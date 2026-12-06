@@ -20,11 +20,12 @@
 /*
  * appletb's STREAMS side.
  *
- * The keys of the T2 Macs' Touch Bar (USB 05ac:8302, interface 0): the
+ * The keys of the Touch Bar (T2: USB 05ac:8302, interface 0; T1: the
+ * iBridge 05ac:8600's Touch Bar interface, 2 on the MacBookPro14,3): the
  * same interface takes the Touch Bar's mode report, so appletb binds it
  * instead of hid(4D) and is the keyboard itself, as Linux's
- * hid-appletb-kbd is (GPL-2.0, from the t2linux work; studied as a
- * hardware description only, no code of it is copied).  The minor node is
+ * hid-appletb-kbd (T2) and apple-ib-tb (T1) are (GPL-2.0; studied as a
+ * hardware description only, no code of them is copied).  The minor node is
  * DDI_NT_KEYBOARD: /etc/dacf.conf's ddi_keyboard rule links it under
  * conskbd, as atopcase's.  The Touch Bar sends keyboard reports with
  * Esc and F1-F12 in every mode; in the special-keys mode (media icons)
@@ -681,7 +682,7 @@ struct streamtab appletb_str_info = {
 };
 
 /*
- * At attach, on the T2's Touch Bar keyboard interface: its interrupt IN
+ * At attach, on the Touch Bar's keyboard interface: its interrupt IN
  * endpoint, its input report id, and the keyboard node.
  */
 int

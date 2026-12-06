@@ -389,6 +389,7 @@ extern struct streamtab atopcase_str_info;
 extern void atopcase_kbd_init(atopcase_t *);
 extern void atopcase_kbd_fini(atopcase_t *);
 extern void atopcase_kbd_report(atopcase_t *, const uint8_t *, uint16_t);
+extern void atopcase_fn_register(void (*)(boolean_t));
 extern boolean_t atopcase_kbd_held(atopcase_t *);
 extern int atopcase_kbd_leds_to_hid(int);
 

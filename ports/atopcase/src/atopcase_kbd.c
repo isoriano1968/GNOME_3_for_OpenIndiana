@@ -222,6 +222,43 @@ atopcase_unpack(atopcase_kbd_t *kb, const uint8_t *rep, atopcase_key_cb_t cb)
 	}
 }
 
+/*
+ * The Fn state for the T1 Touch Bar driver (appletb): on the 2016-2017
+ * MacBook Pros the Touch Bar shows F1-F12 while Fn is held, as under
+ * macOS, and Fn is a key of this keyboard, not of the Touch Bar.  appletb
+ * looks atopcase_fn_register() up when it attaches (as it looks up
+ * applebce_fn_register() on the T2 Macs) and gets every change of Fn,
+ * from the soft interrupt that delivers the reports, with
+ * atopcase_fn_lock held; atopcase_fn_register(NULL) returns once no call
+ * is running.
+ */
+typedef void (*atopcase_fn_cb_t)(boolean_t);
+static kmutex_t atopcase_fn_lock;	/* zeroed: an adaptive mutex */
+static atopcase_fn_cb_t atopcase_fn_cb;
+static boolean_t atopcase_fn_state;
+
+void
+atopcase_fn_register(atopcase_fn_cb_t cb)
+{
+	mutex_enter(&atopcase_fn_lock);
+	atopcase_fn_cb = cb;
+	if (cb != NULL && atopcase_fn_state)
+		cb(B_TRUE);
+	mutex_exit(&atopcase_fn_lock);
+}
+
+static void
+atopcase_fn_report(boolean_t fn)
+{
+	mutex_enter(&atopcase_fn_lock);
+	if (fn != atopcase_fn_state) {
+		atopcase_fn_state = fn;
+		if (atopcase_fn_cb != NULL)
+			atopcase_fn_cb(fn);
+	}
+	mutex_exit(&atopcase_fn_lock);
+}
+
 /* Called by the protocol code with the payload of a REPORT(KBRD) message */
 void
 atopcase_kbd_report(atopcase_t *sc, const uint8_t *rep, uint16_t len)
@@ -241,6 +278,7 @@ atopcase_kbd_report(atopcase_t *sc, const uint8_t *rep, uint16_t len)
 		return;
 	}
 
+	atopcase_fn_report(rep[ATOPCASE_KBD_FN] != 0);
 	mutex_enter(&kb->ak_lock);
 	if (kb->ak_open && kb->ak_kbtrans != NULL)
 		atopcase_unpack(kb, rep, atopcase_key_streams);

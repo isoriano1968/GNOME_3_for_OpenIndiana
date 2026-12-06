@@ -13,9 +13,11 @@
 # Copyright 2026 isoriano1968
 #
 
-# driver/input/appletb: the Touch Bar.  T1 Macs: binds to one interface of
-# the Apple iBridge (USB 05ac:8600, configuration 1), the light-sensor HID
-# interface $(ALS_IF); the Touch Bar interface stays with hid.  T2 Macs
+# driver/input/appletb: the Touch Bar.  T1 Macs: binds to both HID
+# interfaces of the Apple iBridge (USB 05ac:8600, configuration 1), the
+# Touch Bar interface $(TB_IF) instead of hid (23512.6 on: being its
+# keyboard, as on the T2) and the light-sensor interface $(ALS_IF) (the
+# display state); Fn from atopcase (atopcase_fn_register()).  T2 Macs
 # (behind applebce): binds the Touch Bar keyboard interface (05ac:8302
 # interface 0) instead of hid, being its keyboard, and the backlight device
 # (05ac:8102); all aliases are more specific than hid's class alias.  The
@@ -47,6 +49,7 @@ file appletbfb path=kernel/drv/amd64/appletbfb group=sys mode=0755 \
 # it; for the T1 (CPID:8002) it says, when it probes the device, that the Touch Bar
 # firmware is not running.
 driver name=appletb perms="ctl 0666 root sys" perms="keyboard 0600 root sys" \
+    alias=usbif5ac,8600.config1.$(TB_IF) \
     alias=usbif5ac,8600.config1.$(ALS_IF) alias=usb5ac,1281 \
     alias=usbif5ac,8302.config1.0 alias=usbif5ac,8102.config1.0 \
     alias=usbif5ac,8302.config2.0 variant.opensolaris.zone=global
@@ -86,6 +89,9 @@ depend type=require fmri=driver/usb
 # appletbfb needs its Fn listeners and 512 KB bulk transfers (.7)
 depend type=optional \
     fmri=driver/usb/applebce@$(OSNET_VERSION).7
+# T1 Macs: Fn switches the Touch Bar only with atopcase's Fn function (.2)
+depend type=optional \
+    fmri=driver/input/atopcase@$(OSNET_VERSION).2
 depend type=require fmri=runtime/python-39
 depend type=require fmri=x11/library/libxscrnsaver
 depend type=incorporate \

@@ -15,10 +15,9 @@
 
 
 # driver/input/appletb: the Touch Bar of the MacBook Pro 2016-2017 (Apple T1
-# "iBridge", USB 05ac:8600).  It binds to the iBridge's light-sensor HID
-# interface, finds the Touch Bar interface by its report descriptor, and
-# turns the bar on in F-key mode (two control requests); hid(4D) and
-# usbkbm(4M) keep the Touch Bar's keys.  See src/appletb.c and
+# "iBridge", USB 05ac:8600) and 2018-2020 (T2).  On the T1 it binds both
+# HID interfaces of the iBridge: the Touch Bar interface (mode, keys: it
+# is their keyboard) and the light sensor interface (display state).  See src/appletb.c and
 # notes/macbookpro-2017-drivers.md 5f.  New code (CDDL); the Linux
 # apple-ib-tb driver was a reference for the protocol only.
 #
@@ -64,16 +63,23 @@ GTAR=			/usr/bin/gtar
 # appletbdrm + hid-multitouch), /dev/appletb/display and
 # /dev/appletb/touch, appletb-display(8) to select the configuration;
 # appletb also binds the keyboard interface of that configuration; the
-# HID descriptor lookups shared in src/appletb_hid.c
-PKG_VERSION=		$(OSNET_VERSION).5
+# HID descriptor lookups shared in src/appletb_hid.c; 23512.6: the T1's
+# Touch Bar interface bound too (no longer hid's) and appletb its
+# keyboard: the bar sends F1-F12 in every mode, which through usbkbm did
+# nothing in the special-keys mode; F10-F12 there become Mute/Volume
+# Down/Volume Up as on the T2; Fn of atopcase switches the mode; each T1
+# instance drives only its own interface
+PKG_VERSION=		$(OSNET_VERSION).6
 REPO?=			$(HOME)/oi-local-repo
 # the publish gate (tools/oi-manifest-gate.sh): new version, no
 # build-host paths or names
 GATE?=		$(HOME)/src/oi-userland/tools/oi-manifest-gate
 
-# The iBridge's light-sensor interface in configuration 1.  Assumed 3
-# (camera 0 and 1, Touch Bar 2); confirm with prtconf -v on the machine
-# before publishing.
+# The iBridge's HID interfaces in configuration 1: the Touch Bar (2, a
+# boot keyboard with the mode report) and the light sensor (3, with the
+# display report); camera 0 and 1.  Seen on the MacBookPro14,3 with
+# prtconf -v (usb-raw-cfg-descriptors) on 2026-12-06.
+TB_IF?=			2
 ALS_IF?=		3
 
 BUILD_DIR=		$(CURDIR)/build
@@ -221,7 +227,7 @@ publish: check
 	    files/appletb.exec_attr $(PROTO)/
 	/usr/sbin/svccfg validate files/appletb-settings.xml
 	/usr/bin/pkgmogrify -D PKG_VERSION=$(PKG_VERSION) \
-	    -D OSNET_VERSION=$(OSNET_VERSION) -D ALS_IF=$(ALS_IF) \
+	    -D OSNET_VERSION=$(OSNET_VERSION) -D ALS_IF=$(ALS_IF) -D TB_IF=$(TB_IF) \
 	    -D COMPONENT_LICENSE="$(COMPONENT_LICENSE)" \
 	    $(COMPONENT_NAME).p5m > $(BUILD_DIR)/manifest
 	/usr/bin/pkglint $(BUILD_DIR)/manifest

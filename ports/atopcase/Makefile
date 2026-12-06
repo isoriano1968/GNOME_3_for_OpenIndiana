@@ -61,8 +61,10 @@ SRC=			$(CURDIR)/src
 # our revision; built against (and incorporated with) osnet OSNET_VERSION.
 # 23395.1-.13 on 586678ac; 23464.1: the same driver on e01c3f9b46, built
 # with the gate's own kernel headers only (-nostdinc, as uts' CCYFLAG);
-# 23512.1: the same driver on 478432bc6f (hipster osnet of 2026-12-01)
-PKG_VERSION=		$(OSNET_VERSION).1
+# 23512.1: the same driver on 478432bc6f (hipster osnet of 2026-12-01);
+# 23512.2: atopcase_fn_register(), the Fn state for appletb (the T1
+# Touch Bar shows F1-F12 while Fn is held)
+PKG_VERSION=		$(OSNET_VERSION).2
 REPO?=			$(HOME)/oi-local-repo
 # the publish gate (tools/oi-manifest-gate.sh): new version, no
 # build-host paths or names
