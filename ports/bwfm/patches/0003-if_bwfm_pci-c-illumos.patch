@@ -484,9 +484,9 @@
  	if_rxr_init(&sc->sc_ioctl_ring, 8, 8);
  	if_rxr_init(&sc->sc_event_ring, 8, 8);
 -	bwfm_pci_fill_rx_rings(sc);
--
--	TAILQ_INIT(&sc->sc_ioctlq);
  
+-	TAILQ_INIT(&sc->sc_ioctlq);
+-
 -#ifdef BWFM_DEBUG
 -	sc->sc_console_readidx = 0;
 -	bwfm_pci_debug_console(sc);
@@ -530,17 +530,24 @@
  	return 0;
  
  cleanup:
-@@ -839,7 +935,9 @@
+@@ -839,7 +935,16 @@
  		for (i = 0; i < nvlen; i++)
  			bus_space_write_1(sc->sc_tcm_iot, sc->sc_tcm_ioh,
  			    addr + i, nvram[i]);
++		/* illumos: where the NVRAM went, for the 43602 bisection */
++		printf("%s: NVRAM %u bytes at 0x%x-0x%x (firmware 0x%x-0x%x),"
++		    " token 0x%08x\n", DEVNAME(sc), (uint32_t)nvlen, addr,
++		    addr + (uint32_t)nvlen - 1, bwfm->sc_chip.ch_rambase,
++		    bwfm->sc_chip.ch_rambase + (uint32_t)size - 1,
++		    bus_space_read_4(sc->sc_tcm_iot, sc->sc_tcm_ioh,
++		    bwfm->sc_chip.ch_rambase + bwfm->sc_chip.ch_ramsize - 4));
 +	}
  
 +	if (nvram && bwfm->sc_chip.ch_chip != BRCM_CC_43602_CHIP_ID) {
  		footer.length = htole32(BWFM_RANDOM_SEED_LENGTH);
  		footer.magic = htole32(BWFM_RANDOM_SEED_MAGIC);
  		addr -= sizeof(footer);
-@@ -864,10 +962,10 @@
+@@ -864,17 +969,18 @@
  		core = bwfm_chip_get_core(bwfm, BWFM_AGENT_INTERNAL_MEM);
  		bwfm->sc_chip.ch_core_reset(bwfm, core, 0, 0, 0);
  	}
@@ -553,7 +560,16 @@
  		shared = bus_space_read_4(sc->sc_tcm_iot, sc->sc_tcm_ioh,
  		    bwfm->sc_chip.ch_rambase + bwfm->sc_chip.ch_ramsize - 4);
  		if (shared != written)
-@@ -888,118 +986,358 @@
+ 			break;
+ 	}
+ 	if (shared == written) {
+-		printf("%s: firmware did not come up\n", DEVNAME(sc));
++		printf("%s: firmware did not come up (last RAM word 0x%08x)\n",
++		    DEVNAME(sc), shared);
+ 		return 1;
+ 	}
+ 	if (shared < bwfm->sc_chip.ch_rambase ||
+@@ -888,118 +994,388 @@
  	return 0;
  }
  
@@ -689,6 +705,16 @@
 +#define	BWFM_BRCM_VENDOR	0x14e4	/* "vendid": the chip's, not Apple's */
 +
 +int bwfm_srom_dump = 0;
++/*
++ * bwfm_nvram_mode: which board variables go to the firmware (the
++ * 23512.7 full set did not let the 43602 firmware come up): 0 none (as
++ * 23512.6), 1 the minimal set (default), 2 all, 3 all but the revision
++ * 11 bandwidth-variant PA aliases.  "set bwfm:bwfm_nvram_mode = 2" in
++ * /etc/system.  With bwfm_srom_dump, the first BWFM_NVRAM_DUMP_LINES
++ * lines are logged.
++ */
++int bwfm_nvram_mode = BWFM_NVRAM_MIN;
++#define	BWFM_NVRAM_DUMP_LINES	64
 +
 +static void
 +bwfm_pci_shadow_read(struct bwfm_pci_softc *sc, struct bwfm_core *core,
@@ -839,13 +865,6 @@
 -				bwfm_pci_intr_enable(sc);
 -				bwfm_pci_hostready(sc);
 -			}
--		}
--		error = bwfm_activate(bwfm, act);
--		if (error)
--			return error;
--		break;
--	default:
--		break;
 +	core = bwfm_chip_get_core(bwfm, BWFM_AGENT_CORE_CHIPCOMMON);
 +	if (core == NULL)
 +		return 1;
@@ -980,6 +999,35 @@
 +	if (n <= 0) {
 +		free(txt, M_TEMP, BWFM_SROM_NVRAM_MAX);
 +		return 1;
++	}
++
++	/* what goes to the firmware: bwfm_nvram_mode (bwfm_util.h) */
++	k = n;
++	n = bwfm_nvram_filter(txt, n, bwfm_nvram_mode);
++	printf("%s: board data: MAC %02x:%02x:%02x:%02x:%02x:%02x, "
++	    "NVRAM mode %d: %d of %d bytes\n", DEVNAME(sc), mac[0], mac[1],
++	    mac[2], mac[3], mac[4], mac[5], bwfm_nvram_mode, n, k);
++	if (bwfm_srom_dump) {
++		for (i = 0, j = 0, k = 0; i < n && k < BWFM_NVRAM_DUMP_LINES;
++		    i++) {
++			if (txt[i] != '\n')
++				continue;
++			txt[i] = '\0';
++			printf("%s: NVRAM %s\n", DEVNAME(sc), txt + j);
++			txt[i] = '\n';
++			j = i + 1;
++			k++;
+ 		}
+-		error = bwfm_activate(bwfm, act);
+-		if (error)
+-			return error;
+-		break;
+-	default:
+-		break;
++	}
++	if (n <= 0) {
++		free(txt, M_TEMP, BWFM_SROM_NVRAM_MAX);
++		return 1;
  	}
  
 +	*nvram = malloc(n, M_DEVBUF, M_WAITOK);
@@ -991,9 +1039,6 @@
 +		*nvram = NULL;
 +		return 1;
 +	}
-+	printf("%s: board data: MAC %02x:%02x:%02x:%02x:%02x:%02x,"
-+	    " %d bytes of NVRAM\n", DEVNAME(sc), mac[0], mac[1], mac[2],
-+	    mac[3], mac[4], mac[5], n);
  	return 0;
  }
  
@@ -1001,7 +1046,7 @@
  int
  bwfm_pci_read_otp(struct bwfm_pci_softc *sc)
  {
-@@ -1071,156 +1409,35 @@
+@@ -1071,156 +1447,35 @@
  		    BWFM_CHIP_REG_SROMCONTROL, sromctl);
  	}
  
@@ -1173,7 +1218,7 @@
  }
  
  /*
-@@ -1312,9 +1529,9 @@
+@@ -1312,9 +1567,9 @@
  	struct mbuf *m;
  	uint32_t pktid;
  	paddr_t paddr;
@@ -1185,7 +1230,7 @@
  	for (slots = if_rxr_get(rxring, 8); slots > 0; slots--) {
  		if (bwfm_pci_pktid_avail(sc, &sc->sc_rx_pkts))
  			break;
-@@ -1341,7 +1558,6 @@
+@@ -1341,7 +1596,6 @@
  		bwfm_pci_ring_write_commit(sc, &sc->sc_ctrl_submit);
  	}
  	if_rxr_put(rxring, slots);
@@ -1193,7 +1238,7 @@
  }
  
  void
-@@ -1351,9 +1567,9 @@
+@@ -1351,9 +1605,9 @@
  	struct mbuf *m;
  	uint32_t pktid;
  	paddr_t paddr;
@@ -1205,7 +1250,7 @@
  	for (slots = if_rxr_get(&sc->sc_rxbuf_ring, sc->sc_max_rxbufpost);
  	    slots > 0; slots--) {
  		if (bwfm_pci_pktid_avail(sc, &sc->sc_rx_pkts))
-@@ -1381,7 +1597,6 @@
+@@ -1381,7 +1635,6 @@
  		bwfm_pci_ring_write_commit(sc, &sc->sc_rxpost_submit);
  	}
  	if_rxr_put(&sc->sc_rxbuf_ring, slots);
@@ -1213,7 +1258,7 @@
  }
  
  int
-@@ -1665,7 +1880,6 @@
+@@ -1665,7 +1918,6 @@
  void
  bwfm_pci_msg_rx(struct bwfm_pci_softc *sc, void *buf, struct mbuf_list *ml)
  {
@@ -1221,7 +1266,7 @@
  	struct msgbuf_ioctl_resp_hdr *resp;
  	struct msgbuf_tx_status *tx;
  	struct msgbuf_rx_complete *rx;
-@@ -1701,7 +1915,7 @@
+@@ -1701,7 +1953,7 @@
  				m_freem(ring->m);
  				ring->m = NULL;
  			}
@@ -1230,7 +1275,7 @@
  			break;
  		}
  		ring->status = RING_OPEN;
-@@ -1709,9 +1923,9 @@
+@@ -1709,9 +1961,9 @@
  			m = ring->m;
  			ring->m = NULL;
  			if (bwfm_pci_txdata(&sc->sc_sc, m))
@@ -1242,7 +1287,7 @@
  		break;
  	case MSGBUF_TYPE_FLOW_RING_DELETE_CMPLT:
  		fdr = (struct msgbuf_flowring_delete_resp *)buf;
-@@ -1753,7 +1967,8 @@
+@@ -1753,7 +2005,8 @@
  		if (m == NULL)
  			break;
  		m_adj(m, sc->sc_rx_dataoffset);
@@ -1252,7 +1297,7 @@
  		bwfm_rx(&sc->sc_sc, m, ml, BWFM_RX_FW_EVENT);
  		if_rxr_put(&sc->sc_event_ring, 1);
  		bwfm_pci_fill_rx_rings(sc);
-@@ -1767,7 +1982,7 @@
+@@ -1767,7 +2020,7 @@
  		m_freem(m);
  		if (sc->sc_tx_pkts_full) {
  			sc->sc_tx_pkts_full = 0;
@@ -1261,7 +1306,7 @@
  		}
  		break;
  	case MSGBUF_TYPE_RX_CMPLT:
-@@ -1780,7 +1995,8 @@
+@@ -1780,7 +2033,8 @@
  			m_adj(m, letoh16(rx->data_offset));
  		else if (sc->sc_rx_dataoffset)
  			m_adj(m, sc->sc_rx_dataoffset);
@@ -1271,7 +1316,7 @@
  		bwfm_rx(&sc->sc_sc, m, ml, BWFM_RX_FRAME);
  		if_rxr_put(&sc->sc_rxbuf_ring, 1);
  		bwfm_pci_fill_rx_rings(sc);
-@@ -1789,7 +2005,7 @@
+@@ -1789,7 +2043,7 @@
  		d2h = (struct msgbuf_d2h_mailbox_data *)buf;
  		if (d2h->data & BWFM_PCI_D2H_DEV_D3_ACK) {
  			sc->sc_mbdata_done = 1;
@@ -1280,7 +1325,7 @@
  		}
  		break;
  	default:
-@@ -1866,7 +2082,7 @@
+@@ -1866,7 +2120,7 @@
  	bwfm_pci_select_core(sc, BWFM_AGENT_CORE_CHIPCOMMON);
  	bus_space_write_4(sc->sc_reg_iot, sc->sc_reg_ioh,
  	    BWFM_CHIP_REG_WATCHDOG, 4);
@@ -1289,7 +1334,7 @@
  
  	bwfm_pci_select_core(sc, BWFM_AGENT_CORE_PCIE2);
  	pci_conf_write(sc->sc_pc, sc->sc_tag,
-@@ -1899,8 +2115,10 @@
+@@ -1899,8 +2153,10 @@
  			    BWFM_PCI_PCIE2REG_CONFIGDATA, reg);
  		}
  	}
@@ -1301,7 +1346,7 @@
  
  	reg = bwfm_pci_intr_status(sc);
  	if (reg != 0xffffffff)
-@@ -1937,7 +2155,7 @@
+@@ -1937,7 +2193,7 @@
  	int flowid, prio, fifo;
  	int i, found;
  
@@ -1310,7 +1355,7 @@
  	fifo = bwfm_pci_prio2fifo[prio];
  
  	switch (ic->ic_opmode)
-@@ -1996,7 +2214,7 @@
+@@ -1996,7 +2252,7 @@
  	int flowid, prio, fifo;
  	int i, found;
  
@@ -1319,7 +1364,7 @@
  	fifo = bwfm_pci_prio2fifo[prio];
  
  	switch (ic->ic_opmode)
-@@ -2054,7 +2272,6 @@
+@@ -2054,7 +2310,6 @@
  	struct msgbuf_tx_flowring_create_req *req;
  	struct bwfm_pci_msgring *ring;
  	uint8_t *da, *sa;
@@ -1327,7 +1372,7 @@
  
  	da = mtod(cmd->m, char *) + 0 * ETHER_ADDR_LEN;
  	sa = mtod(cmd->m, char *) + 1 * ETHER_ADDR_LEN;
-@@ -2070,11 +2287,11 @@
+@@ -2070,11 +2325,11 @@
  		return;
  	}
  
@@ -1341,7 +1386,7 @@
  		return;
  	}
  
-@@ -2102,7 +2319,7 @@
+@@ -2102,7 +2357,7 @@
  	req->len_item = letoh16(48);
  
  	bwfm_pci_ring_write_commit(sc, &sc->sc_ctrl_submit);
@@ -1350,7 +1395,7 @@
  }
  
  void
-@@ -2110,7 +2327,7 @@
+@@ -2110,7 +2365,7 @@
  {
  	struct msgbuf_tx_flowring_delete_req *req;
  	struct bwfm_pci_msgring *ring;
@@ -1359,7 +1404,7 @@
  
  	ring = &sc->sc_flowrings[flowid];
  	if (ring->status != RING_OPEN) {
-@@ -2118,11 +2335,11 @@
+@@ -2118,11 +2373,11 @@
  		return;
  	}
  
@@ -1373,7 +1418,7 @@
  		return;
  	}
  
-@@ -2135,9 +2352,13 @@
+@@ -2135,9 +2390,13 @@
  	req->reason = 0;
  
  	bwfm_pci_ring_write_commit(sc, &sc->sc_ctrl_submit);
@@ -1389,7 +1434,7 @@
  	if (ring->status != RING_CLOSED)
  		printf("%s: flowring not closing\n", DEVNAME(sc));
  }
-@@ -2151,8 +2372,11 @@
+@@ -2151,8 +2410,11 @@
  
  	ring = &sc->sc_flowrings[cmd->flowid];
  	bwfm_pci_dmamem_free(sc, ring->ring);
@@ -1402,7 +1447,7 @@
  }
  
  void
-@@ -2176,6 +2400,7 @@
+@@ -2176,6 +2438,7 @@
  	struct bwfm_pci_msgring *ring;
  	int i;
  
@@ -1410,7 +1455,7 @@
  	/* If we are transitioning, we cannot send. */
  	for (i = 0; i < sc->sc_max_flowrings; i++) {
  		ring = &sc->sc_flowrings[i];
-@@ -2233,7 +2458,7 @@
+@@ -2233,7 +2496,7 @@
  	tx->msg.msgtype = MSGBUF_TYPE_TX_POST;
  	tx->msg.ifidx = 0;
  	tx->flags = BWFM_MSGBUF_PKT_FLAGS_FRAME_802_3;
@@ -1419,7 +1464,7 @@
  	    BWFM_MSGBUF_PKT_FLAGS_PRIO_SHIFT;
  	tx->seg_cnt = 1;
  	memcpy(tx->txhdr, mtod(m, char *), ETHER_HDR_LEN);
-@@ -2275,7 +2500,7 @@
+@@ -2275,7 +2538,7 @@
  		    sc->sc_htod_mb_data_addr);
  		if (reg == 0)
  			break;
@@ -1428,7 +1473,7 @@
  	}
  	if (i == 100) {
  		DPRINTF(("%s: MB transaction already pending\n", DEVNAME(sc)));
-@@ -2308,7 +2533,7 @@
+@@ -2308,7 +2571,7 @@
  
  	if (reg & BWFM_PCI_D2H_DEV_D3_ACK) {
  		sc->sc_mbdata_done = 1;
@@ -1437,7 +1482,7 @@
  	}
  
  	/* TODO: support more events */
-@@ -2316,15 +2541,25 @@
+@@ -2316,15 +2579,25 @@
  		printf("%s: handle MB data 0x%08x\n", DEVNAME(sc), reg);
  }
  
@@ -1467,7 +1512,7 @@
  	while (newidx != sc->sc_console_readidx) {
  		uint8_t ch = bus_space_read_1(sc->sc_tcm_iot, sc->sc_tcm_ioh,
  		    sc->sc_console_buf_addr + sc->sc_console_readidx);
-@@ -2333,28 +2568,156 @@
+@@ -2333,28 +2606,156 @@
  			sc->sc_console_readidx = 0;
  		if (ch == '\r')
  			continue;
@@ -1634,7 +1679,7 @@
  
  	bwfm_pci_intr_disable(sc);
  	bwfm_pci_intr_ack(sc, status);
-@@ -2372,17 +2735,19 @@
+@@ -2372,17 +2773,19 @@
  		bwfm_pci_ring_rx(sc, &sc->sc_ctrl_complete, &ml);
  		bwfm_pci_ring_rx(sc, &sc->sc_rx_complete, &ml);
  		bwfm_pci_ring_rx(sc, &sc->sc_tx_complete, &ml);
@@ -1662,7 +1707,7 @@
  }
  
  void
-@@ -2470,10 +2835,10 @@
+@@ -2470,10 +2873,10 @@
  	uint32_t pktid;
  	paddr_t paddr;
  	size_t buflen;
@@ -1675,7 +1720,7 @@
  	if (m == NULL)
  		return 1;
  	m->m_len = m->m_pkthdr.len = buflen;
-@@ -2483,22 +2848,32 @@
+@@ -2483,22 +2886,32 @@
  	else
  		memset(mtod(m, char *), 0, buflen);
  
@@ -1712,7 +1757,7 @@
  	ctl->transid = sc->sc_ioctl_transid++;
  	TAILQ_INSERT_TAIL(&sc->sc_ioctlq, ctl, next);
  
-@@ -2515,18 +2890,53 @@
+@@ -2515,18 +2928,53 @@
  	req->req_buf_addr.low_addr = htole32(paddr & 0xffffffff);
  
  	bwfm_pci_ring_write_commit(sc, &sc->sc_ctrl_submit);
@@ -1770,7 +1815,7 @@
  	if (buf)
  		m_copydata(ctl->m, 0, *len, buf);
  	m_freem(ctl->m);
-@@ -2563,23 +2973,24 @@
+@@ -2563,23 +3011,24 @@
  		ctl->m = m;
  		ctl->retlen = letoh16(resp->resp_len);
  		ctl->status = letoh16(resp->compl_hdr.status);
@@ -1800,7 +1845,7 @@
  		return ENOBUFS;
  	}
  
-@@ -2590,7 +3001,7 @@
+@@ -2590,7 +3039,7 @@
  	req->data = data;
  
  	bwfm_pci_ring_write_commit(sc, &sc->sc_ctrl_submit);

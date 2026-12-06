@@ -719,6 +719,47 @@ test_srom12(void)
 	CHECK(has_line(txt, "pa2ga2=0x1d63,0xccef,0x0,0x1125"), "pa2ga2");
 	CHECK(has_line(txt, "rxgainerr5ga0=50,50,50,52"), "array, decimal");
 
+	/* the bisection modes */
+	{
+		static char t2[BWFM_SROM_NVRAM_MAX];
+		int m;
+
+		(void) memcpy(t2, txt, n + 1);
+		CHECK(bwfm_nvram_filter(t2, n, BWFM_NVRAM_FULL) == n,
+		    "full: all");
+		m = bwfm_nvram_filter(t2, n, BWFM_NVRAM_NOALIAS);
+		CHECK(m > 0 && m < n && m == (int)strlen(t2) &&
+		    strstr(t2, "pa5gbw") == NULL &&
+		    strstr(t2, "pa2gccka0") == NULL &&
+		    strstr(t2, "\npa5ga0=") != NULL &&
+		    has_line(t2, "sromrev=12"), "no aliases");
+		(void) memcpy(t2, txt, n + 1);
+		m = bwfm_nvram_filter(t2, n, BWFM_NVRAM_MIN);
+		CHECK(m == (int)strlen(t2) &&
+		    has_line(t2, "macaddr=00:00:5e:00:53:01") &&
+		    has_line(t2, "boardtype=0x157") &&
+		    has_line(t2, "boardrev=0x1108") &&
+		    has_line(t2, "boardflags=0x10401001") &&
+		    has_line(t2, "boardflags2=0x800002") &&
+		    has_line(t2, "boardflags3=0xa000005") &&
+		    has_line(t2, "boardflags4=0x18") &&
+		    has_line(t2, "ccode=X3") && has_line(t2, "regrev=245") &&
+		    has_line(t2, "aa2g=7") && has_line(t2, "aa5g=7") &&
+		    has_line(t2, "txchain=7") && has_line(t2, "rxchain=7"),
+		    "minimal: the set");
+		CHECK(strstr(t2, "sromrev") == NULL &&
+		    strstr(t2, "pa2ga") == NULL && strstr(t2, "aga0") == NULL,
+		    "minimal: nothing else");
+		CHECK(m < 400, "minimal: small");
+		(void) memcpy(t2, txt, n + 1);
+		CHECK(bwfm_nvram_filter(t2, n, BWFM_NVRAM_OFF) == 0 &&
+		    t2[0] == '\0', "off: nothing");
+		/* a last line without a newline */
+		(void) strcpy(t2, "aa2g=3\nfoo=1\naa5g=3");
+		CHECK(bwfm_nvram_filter(t2, strlen(t2), BWFM_NVRAM_MIN) == 13 &&
+		    strcmp(t2, "aa2g=3\naa5g=3") == 0, "unterminated line");
+	}
+
 	s[2 * 64] = 0x77;
 	CHECK(bwfm_srom12_check(s, sizeof (s)) == -1, "wrong signature");
 	srom_put16(s, 2 * 64, 0x9999);

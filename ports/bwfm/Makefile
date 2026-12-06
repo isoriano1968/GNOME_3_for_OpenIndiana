@@ -111,7 +111,11 @@ GATE_ARCHIVE_URL=	\
 # 23512.7: revision 12 SROM images (512 words; the MacBook Pro 14,3's,
 # Apple's signature 0x9999, no CRC) by Broadcom's tables; the shadow dump
 # off by default (bwfm_srom_dump)
-PKG_VERSION=		$(OSNET_VERSION).7
+# 23512.8: the 43602 firmware did not come up with the full 5442-byte
+# NVRAM of 23512.7: bwfm_nvram_mode (0 none, 1 minimal set = default,
+# 2 all, 3 all but the bandwidth-variant PA aliases) to bisect it; the
+# NVRAM size, place and token logged, the text with bwfm_srom_dump
+PKG_VERSION=		$(OSNET_VERSION).8
 REPO?=			$(HOME)/oi-local-repo
 GATE?=			$(HOME)/src/oi-userland/tools/oi-manifest-gate
 ARCHIVE_DIR?=		$(HOME)/src/oi-userland/archives

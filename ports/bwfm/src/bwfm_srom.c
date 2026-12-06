@@ -989,3 +989,55 @@ bwfm_srom12_nvram(const uint8_t *s, size_t len, uint16_t vendid,
 			return (-1);
 	return ((int)pos);
 }
+
+static const char *bwfm_nvram_min[] = {
+	"macaddr", "boardtype", "boardrev", "boardflags", "boardflags2",
+	"boardflags3", "boardflags4", "ccode", "regrev", "aa2g", "aa5g",
+	"txchain", "rxchain", NULL
+};
+static const char *bwfm_nvram_alias[] = {
+	"pa2gccka0", "pa5gbw40a0", "pa5gbw80a0", "pa5gbw4080a0",
+	"pa5gbw4080a1", NULL
+};
+
+static int
+nv_listed(const char *line, size_t nl, const char **list)
+{
+	size_t k;
+
+	for (; *list != NULL; list++) {
+		k = strlen(*list);
+		if (k < nl && strncmp(line, *list, k) == 0 && line[k] == '=')
+			return (1);
+	}
+	return (0);
+}
+
+int
+bwfm_nvram_filter(char *txt, int len, int mode)
+{
+	int i = 0, o = 0, nl, keep;
+
+	if (mode == BWFM_NVRAM_FULL)
+		return (len);
+	while (i < len) {
+		for (nl = 0; i + nl < len && txt[i + nl] != '\n'; nl++)
+			;
+		if (i + nl < len)
+			nl++;			/* the newline */
+		if (mode == BWFM_NVRAM_MIN)
+			keep = nv_listed(txt + i, nl, bwfm_nvram_min);
+		else if (mode == BWFM_NVRAM_NOALIAS)
+			keep = !nv_listed(txt + i, nl, bwfm_nvram_alias);
+		else
+			keep = 0;
+		if (keep) {
+			(void) memmove(txt + o, txt + i, nl);
+			o += nl;
+		}
+		i += nl;
+	}
+	if (o < len)
+		txt[o] = '\0';
+	return (o);
+}

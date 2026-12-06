@@ -115,6 +115,19 @@ int	bwfm_srom11_nvram(const uint8_t *, size_t, uint16_t, char *, size_t,
 #define	BWFM_SROM12_SIG_APPLE	0x9999
 #define	BWFM_SROM12_MACADDR	72		/* word */
 int	bwfm_srom12_check(const uint8_t *, size_t);
+/*
+ * bwfm_nvram_filter: keep the lines of an NVRAM text the mode asks for,
+ * in place; returns the new length.  BWFM_NVRAM_MIN: MAC address, board
+ * type/revision/flags, country, antennas and chains only;
+ * BWFM_NVRAM_NOALIAS: all but the revision 11 bandwidth-variant PA
+ * aliases (pa2gccka0, pa5gbw40a0, pa5gbw80a0, pa5gbw4080a0/a1);
+ * BWFM_NVRAM_FULL: all.
+ */
+#define	BWFM_NVRAM_OFF		0
+#define	BWFM_NVRAM_MIN		1
+#define	BWFM_NVRAM_FULL		2
+#define	BWFM_NVRAM_NOALIAS	3
+int	bwfm_nvram_filter(char *, int, int);
 int	bwfm_srom12_nvram(const uint8_t *, size_t, uint16_t, char *, size_t,
 	    uint8_t *);
 

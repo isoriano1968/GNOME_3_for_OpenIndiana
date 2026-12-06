@@ -1088,6 +1088,13 @@ e.rep("""	if (nvram) {
 		for (i = 0; i < nvlen; i++)
 			bus_space_write_1(sc->sc_tcm_iot, sc->sc_tcm_ioh,
 			    addr + i, nvram[i]);
+		/* illumos: where the NVRAM went, for the 43602 bisection */
+		printf("%s: NVRAM %u bytes at 0x%x-0x%x (firmware 0x%x-0x%x),"
+		    " token 0x%08x\\n", DEVNAME(sc), (uint32_t)nvlen, addr,
+		    addr + (uint32_t)nvlen - 1, bwfm->sc_chip.ch_rambase,
+		    bwfm->sc_chip.ch_rambase + (uint32_t)size - 1,
+		    bus_space_read_4(sc->sc_tcm_iot, sc->sc_tcm_ioh,
+		    bwfm->sc_chip.ch_rambase + bwfm->sc_chip.ch_ramsize - 4));
 	}
 
 	if (nvram && bwfm->sc_chip.ch_chip != BRCM_CC_43602_CHIP_ID) {
@@ -1128,6 +1135,16 @@ e.s = e.s[:a] + """/*
 #define	BWFM_BRCM_VENDOR	0x14e4	/* "vendid": the chip's, not Apple's */
 
 int bwfm_srom_dump = 0;
+/*
+ * bwfm_nvram_mode: which board variables go to the firmware (the
+ * 23512.7 full set did not let the 43602 firmware come up): 0 none (as
+ * 23512.6), 1 the minimal set (default), 2 all, 3 all but the revision
+ * 11 bandwidth-variant PA aliases.  "set bwfm:bwfm_nvram_mode = 2" in
+ * /etc/system.  With bwfm_srom_dump, the first BWFM_NVRAM_DUMP_LINES
+ * lines are logged.
+ */
+int bwfm_nvram_mode = BWFM_NVRAM_MIN;
+#define	BWFM_NVRAM_DUMP_LINES	64
 
 static void
 bwfm_pci_shadow_read(struct bwfm_pci_softc *sc, struct bwfm_core *core,
@@ -1341,6 +1358,29 @@ bwfm_pci_srom_nvram(struct bwfm_pci_softc *sc, u_char **nvram,
 		return 1;
 	}
 
+	/* what goes to the firmware: bwfm_nvram_mode (bwfm_util.h) */
+	k = n;
+	n = bwfm_nvram_filter(txt, n, bwfm_nvram_mode);
+	printf("%s: board data: MAC %02x:%02x:%02x:%02x:%02x:%02x, "
+	    "NVRAM mode %d: %d of %d bytes\\n", DEVNAME(sc), mac[0], mac[1],
+	    mac[2], mac[3], mac[4], mac[5], bwfm_nvram_mode, n, k);
+	if (bwfm_srom_dump) {
+		for (i = 0, j = 0, k = 0; i < n && k < BWFM_NVRAM_DUMP_LINES;
+		    i++) {
+			if (txt[i] != '\\n')
+				continue;
+			txt[i] = '\\0';
+			printf("%s: NVRAM %s\\n", DEVNAME(sc), txt + j);
+			txt[i] = '\\n';
+			j = i + 1;
+			k++;
+		}
+	}
+	if (n <= 0) {
+		free(txt, M_TEMP, BWFM_SROM_NVRAM_MAX);
+		return 1;
+	}
+
 	*nvram = malloc(n, M_DEVBUF, M_WAITOK);
 	memcpy(*nvram, txt, n);
 	free(txt, M_TEMP, BWFM_SROM_NVRAM_MAX);
@@ -1350,13 +1390,16 @@ bwfm_pci_srom_nvram(struct bwfm_pci_softc *sc, u_char **nvram,
 		*nvram = NULL;
 		return 1;
 	}
-	printf("%s: board data: MAC %02x:%02x:%02x:%02x:%02x:%02x,"
-	    " %d bytes of NVRAM\\n", DEVNAME(sc), mac[0], mac[1], mac[2],
-	    mac[3], mac[4], mac[5], n);
 	return 0;
 }
 
 """ + e.s[a:]
+
+# illumos: the last RAM word when the firmware does not come up (its
+# NVRAM token unchanged: the firmware stopped before handing over)
+e.rep("""		printf("%s: firmware did not come up\\n", DEVNAME(sc));""",
+"""		printf("%s: firmware did not come up (last RAM word 0x%08x)\\n",
+		    DEVNAME(sc), shared);""")
 
 e.s = re.sub(r"(?<![_a-zA-Z])delay\(", "DELAY(", e.s)
 e.save()
