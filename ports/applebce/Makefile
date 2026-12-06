@@ -59,8 +59,13 @@ OSNET_VERSION=		0.5.11-2026.0.0.23512
 # 23512.9: the internal keyboard's Fn combinations as Linux hid-apple
 # (Fn+Backspace = Delete, Fn+Return = Insert, Fn+arrows = Page Up/Down,
 # Home/End), chosen when a key goes down (applebce_fn_keys = 0 turns
-# them off)
-PKG_VERSION=		$(OSNET_VERSION).9
+# them off);
+# 23512.10: endpoints stay on the T2 after their pipe closes (until the
+# device goes, SET_INTERFACE/SET_CONFIGURATION or another alternate
+# setting replaces them), as Linux; the T2's TRANSFER_REQUEST after
+# appletbfb's detach no longer gets lost, so the Touch Bar display
+# attaches again (its first bulk OUT timed out before)
+PKG_VERSION=		$(OSNET_VERSION).10
 REPO?=			$(HOME)/oi-local-repo
 GATE?=			$(HOME)/src/oi-userland/tools/oi-manifest-gate
 PROTO=			$(BUILD_DIR)/proto

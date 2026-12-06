@@ -831,3 +831,25 @@ kept while it is held (release matches press even if Fn goes up first); a
 key already down when Fn goes down keeps its own meaning.  Modifiers pass
 unchanged (Shift+Fn+Backspace = Shift+Delete).  `set applebce:applebce_fn_keys = 0`
 in /etc/system turns the translation off.
+
+## 2026-12-06: Touch Bar display after a detach (applebce 23512.10)
+
+- Symptom (config 2 of 05ac:8302, boot 22:58): appletbfb0 attached and
+  drew (GINF/REDY/CLRD), was detached ~40 s later (its detach sends CLRD
+  and closes the pipes), and every re-attach (every ~5 s) failed:
+  "device 7 endpoint 0x1: timeout in state 4", "bulk OUT of 32 bytes:
+  rv -1 cr 12", "no display information (5)".
+- Between: "transfer message 0x1000 for unknown endpoint 0x107": the
+  T2's TRANSFER_REQUEST for device 7 endpoint 0x01 (ready for the next
+  OUT data, sent after CLRD) came after pipe close had sent
+  ENDPOINT_DESTROY.  The T2 does not ask again for the endpoint created
+  anew with the same address, so its first OUT waits forever.
+- Reference: Linux calls drop_endpoint only from usb_hcd_alloc_bandwidth
+  (new configuration or alternate setting); a driver unbind only
+  disables the endpoint (apple-bce has no endpoint_disable), so the
+  transfer queue and a request in its evq survive until the next URB.
+- applebce 23512.10: pipe close no longer destroys the endpoint; it
+  stays until device fini, or is created anew at the next open after
+  SET_INTERFACE/SET_CONFIGURATION on endpoint 0 (that interface's
+  endpoints; usbvc's stop) or for another descriptor.  A request that
+  comes while the pipe is closed is kept in ve_fw_req.
