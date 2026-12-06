@@ -287,11 +287,15 @@ int appleaudio_playahead_ms = 30;
 static uint_t aa_ts_count;
 int appleaudio_softvol = 0;	/* 1: a framework soft volume control */
 /*
- * Capture engine (Digital Mic): 0 off.  START_IO for the mic alone, after
- * a stop of both devices, killed the T2 (2026-12-03).  With 1 the mic
- * starts only while the speaker runs.
+ * Capture engine (Digital Mic): 1 on, 0 off.  It was off from 2026-12-03,
+ * when a START_IO for the mic alone got no reply and the T2 went down;
+ * that START_IO was sent from the framework's periodic soft interrupt at
+ * DDI_IPL_8 and waited there, which held back the BCE interrupt with the
+ * reply and the timestamp tick (the T2 deaths fixed in 23512.4, the same
+ * for the speaker).  START_IO/STOP_IO now run on aa_worktq, and the mic
+ * starts on its own, as aaudio's capture PCM (nonatomic trigger).
  */
-int appleaudio_record = 0;
+int appleaudio_record = 1;
 /* Minimum time from a device's STOP_IO reply to its next START_IO. */
 int appleaudio_restart_ms = 500;
 static void *aa_statep;
@@ -982,15 +986,6 @@ aa_io_task(void *arg)
 	if (!want || p->ap_io || d == NULL)
 		return;
 
-	/*
-	 * The mic never alone: its START_IO after both devices stopped got
-	 * no reply and took the T2 down.
-	 */
-	if (!p->ap_play && !aa->aa_play.ap_io) {
-		dev_err(aa->aa_dip, CE_NOTE, "!%s: not started without the "
-		    "speaker", d->ad_uid);
-		return;
-	}
 	/* Let the T2 settle after this device's last STOP_IO. */
 	wait = d->ad_tstop + MSEC2NSEC(appleaudio_restart_ms) - gethrtime();
 	if (d->ad_tstop != 0 && wait > 0) {
@@ -1034,11 +1029,6 @@ aa_eng_start(void *arg)
 
 	if (p->ap_dev == NULL)
 		return (EIO);
-	if (!p->ap_play && !aa->aa_play.ap_want) {
-		dev_err(aa->aa_dip, CE_NOTE, "!%s: not started without the "
-		    "speaker", p->ap_dev->ad_uid);
-		return (EIO);
-	}
 	mutex_enter(&aa->aa_lock);
 	p->ap_want = B_TRUE;
 	mutex_exit(&aa->aa_lock);

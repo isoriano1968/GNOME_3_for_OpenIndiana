@@ -738,3 +738,26 @@ queue, which sends STOP_IO/START_IO in order (restart gap, mic-only-with-
 speaker rule kept; the position stays frozen until START_IO is answered).
 Teardown waits for the task queue first.  Also in the default BE
 23512-3 (appleaudio .3): the same boot-time hazard.
+
+## 2026-12-06: no microphone (appleaudio 23512.5)
+
+- Symptom (boot 12:26, appleaudio 23512.4): PulseAudio has
+  macbook_speakers only; `module-oss ... record=1` fails, kernel
+  "appleaudio#0: open failed (rv 19)".
+- Cause: rv 19 = ENODEV from auimpl_engine_setup(): no engine with
+  ENGINE_INPUT_CAP.  appleaudio_record defaulted to 0 since c1cd5a7e
+  (12-03), so no capture engine was registered; with 1 the mic was also
+  refused unless the speaker already ran (aa_eng_start EIO, aa_io_task
+  dropped the START_IO without retry).  That rule came from the 12-03
+  14:34 wedge ("START_IO for the mic alone"), but every START_IO then
+  was sent and waited for in the framework's periodic soft interrupt at
+  DDI_IPL_8, the T2-death cause found 12-04 and fixed in 23512.4 for all
+  devices.  aaudio starts the capture PCM on its own (nonatomic trigger,
+  aaudio_cmd_start_io per device).
+- appleaudio 23512.5: capture engine on by default (appleaudio_record=1,
+  0 turns it off), the mic starts on its own; the 500 ms restart gap stays.
+- PulseAudio: the user's ~/.config/pulse/default.pa still loads module-oss
+  on appleaudio itself (old line, no fragments), so the package snippet
+  /etc/pulse/default.pa.d/appleaudio.pa (macbook_speakers + macbook_mic,
+  3 x 2048 fragments) fails with the device busy; the user's line should go
+  (with the user's agreement).

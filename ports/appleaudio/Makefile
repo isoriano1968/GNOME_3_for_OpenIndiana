@@ -51,8 +51,11 @@ ARCHIVE_DIR?=		$(HOME)/src/oi-userland/archives
 # framework's start/stop (its periodic soft interrupt at DDI_IPL_8 blocked
 # waiting for the T2's reply, which held back the BCE interrupt and the
 # timestamp tick on that CPU: the T2 USB host gave up at the GDM
-# greeter's first sound)
-PKG_VERSION=		$(OSNET_VERSION).4
+# greeter's first sound); 23512.5: the capture engine (Digital Mic) on by
+# default and started on its own, as aaudio (the 12-03 "mic alone" T2
+# death was the IPL 8 wait fixed in .4); without it PulseAudio had no
+# macbook_mic (open of the input: ENODEV)
+PKG_VERSION=		$(OSNET_VERSION).5
 REPO?=			$(HOME)/oi-local-repo
 GATE?=			$(HOME)/src/oi-userland/tools/oi-manifest-gate
 
