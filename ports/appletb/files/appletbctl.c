@@ -24,6 +24,8 @@
  *   mode         fn (Esc, F1-F12), media (brightness, media, volume),
  *                esc (Esc only), off
  *   bright       on, dim, off (the backlight now; not saved)
+ *   kbd-backlight  0 (off) to kbd-backlight-max: the T2 Macs' keyboard
+ *                backlight now (not saved; GNOME/UPower keep it)
  *   dim-timeout  seconds without input before the bar dims, 0 never
  *   off-timeout  seconds after dimming before it goes off, 0 never
  *
@@ -160,7 +162,7 @@ ctl_ioctl(int cmd, appletb_settings_t *st, int quiet)
 }
 
 static int
-set_driver(int mode, int bright)
+set_driver(int mode, int bright, int kbl)
 {
 	appletb_settings_t st;
 
@@ -168,6 +170,7 @@ set_driver(int mode, int bright)
 	st.ats_vers = APPLETB_SETTINGS_VERS;
 	st.ats_mode = mode;
 	st.ats_bright = bright;
+	st.ats_kbd_bl = kbl;
 	return (ctl_ioctl(APPLETB_IOC_SET, &st, 0));
 }
 
@@ -187,6 +190,9 @@ show(void)
 		    st.ats_bright < 3 ? brights[st.ats_bright] : "?");
 		(void) printf("keys=%d\nbacklight=%d\n",
 		    (st.ats_present & 1) != 0, (st.ats_present & 2) != 0);
+		if ((st.ats_present & 4) != 0)
+			(void) printf("kbd-backlight=%d\nkbd-backlight-max=%d\n",
+			    st.ats_kbd_bl, st.ats_kbd_bl_max);
 	} else {
 		(void) printf("mode=%s\n", s.mode >= 0 ? modes[s.mode] : "?");
 		(void) printf("keys=0\nbacklight=0\n");
@@ -199,7 +205,7 @@ int
 main(int argc, char **argv)
 {
 	saved_t s;
-	int i, mode = -1, bright = -1, persist = 0, err = 0;
+	int i, mode = -1, bright = -1, kbl = -1, persist = 0, err = 0;
 
 	if (argc == 1)
 		return (show());
@@ -207,12 +213,12 @@ main(int argc, char **argv)
 	if (strcmp(argv[1], "apply") == 0 && argc == 2) {
 		if (s.mode < 0)
 			return (0);
-		return (set_driver(s.mode, -1) == 0 ? 0 : 1);
+		return (set_driver(s.mode, -1, -1) == 0 ? 0 : 1);
 	}
 	if (strcmp(argv[1], "set") != 0 || argc < 3) {
 		(void) fprintf(stderr, "usage: appletbctl [set key=value ... | "
 		    "apply]\n  mode=fn|media|esc|off bright=on|dim|off "
-		    "dim-timeout=S off-timeout=S\n");
+		    "dim-timeout=S off-timeout=S kbd-backlight=N\n");
 		return (2);
 	}
 	for (i = 2; i < argc; i++) {
@@ -230,6 +236,9 @@ main(int argc, char **argv)
 		} else if (strcmp(k, "bright") == 0 &&
 		    (bright = lookup(v, brights, 3)) >= 0) {
 			/* runtime only */
+		} else if (strcmp(k, "kbd-backlight") == 0 &&
+		    (kbl = seconds(v)) >= 0) {
+			/* runtime only */
 		} else if (strcmp(k, "dim-timeout") == 0 && seconds(v) >= 0) {
 			s.dim = seconds(v);
 			persist = 1;
@@ -244,7 +253,8 @@ main(int argc, char **argv)
 	}
 	if (err)
 		return (2);
-	if ((mode >= 0 || bright >= 0) && set_driver(mode, bright) != 0)
+	if ((mode >= 0 || bright >= 0 || kbl >= 0) &&
+	    set_driver(mode, bright, kbl) != 0)
 		err = 1;
 	if (persist && geteuid() == 0 && save(&s) != 0)
 		err = 1;

@@ -74,8 +74,11 @@ GTAR=			/usr/bin/gtar
 # codes the X keyboard driver and xkb map to XF86MonBrightness*,
 # XF86KbdBrightness* and XF86Audio*; the 8302's second configuration has
 # only two interfaces (0 = digitizer, 1 = display, seen on the
-# MacBookPro16,1): config2.0 goes to appletbfb, not appletb
-PKG_VERSION=		$(OSNET_VERSION).7
+# MacBookPro16,1): config2.0 goes to appletbfb, not appletb; 23512.8:
+# the T2 keyboard backlight (the 8102's magic backlight interface, as
+# Linux hid-apple) through /dev/appletb/ctl settings version 2 and
+# appletbctl kbd-backlight
+PKG_VERSION=		$(OSNET_VERSION).8
 REPO?=			$(HOME)/oi-local-repo
 # the publish gate (tools/oi-manifest-gate.sh): new version, no
 # build-host paths or names

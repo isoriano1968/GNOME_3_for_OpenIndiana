@@ -63,6 +63,14 @@ typedef struct appletb_report {
 	uint_t		ar_auxsize;
 } appletb_report_t;
 
+/* a report of the keyboard backlight: value field 0, flags field 1 */
+typedef struct appletb_kbl_report {
+	uint8_t		kr_rid;
+	uint_t		kr_bits;	/* without the report id */
+	uint_t		kr_pos0, kr_size0;
+	uint_t		kr_pos1, kr_size1;
+} appletb_kbl_report_t;
+
 typedef struct appletb {
 	dev_info_t		*atb_dip;
 	int			atb_inst;
@@ -81,12 +89,19 @@ typedef struct appletb {
 	int			atb_sent_mode;	/* last sent, -1 none */
 	int			atb_sent_state;	/* last display state, -1 */
 	boolean_t		atb_fn_reg;	/* receives applebce's Fn */
+	/* the T2 keyboard backlight (8102): -1 not found */
+	int			atb_kbl_if;
+	appletb_kbl_report_t	atb_kbl_bright;	/* feature report 1 */
+	appletb_kbl_report_t	atb_kbl_power;	/* feature report 3 */
+	int32_t			atb_kbl_max;
+	int			atb_kbl_sent;	/* last sent, -1 none */
 } appletb_t;
 
 
 
 extern int appletb_mode;
 extern int appletb_bright;
+extern int appletb_kbd_bl;
 
 /* appletb.c */
 extern void appletb_apply_all(void);

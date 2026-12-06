@@ -69,6 +69,28 @@ static const uint8_t tb[] = {
 	0xc0
 };
 
+/*
+ * A keyboard-backlight interface as Linux hid-apple's magic backlight
+ * expects it (vendor application 0xff00:0x0f; feature reports 1 =
+ * brightness and 3 = power, each field 0 = the value and field 1 = the
+ * flags and rate), with a padding item between the two fields of report 1.
+ */
+static const uint8_t kbl[] = {
+	0x06, 0x00, 0xff, 0x09, 0x0f, 0xa1, 0x01,	/* 0xff00:000f app */
+	0x85, 0x01,					/* report id 1 */
+	0x09, 0x01, 0x15, 0x00, 0x26, 0xff, 0x01,	/* max 511 */
+	0x75, 0x10, 0x95, 0x01, 0xb1, 0x02,		/* 16-bit value */
+	0x75, 0x08, 0x95, 0x01, 0xb1, 0x03,		/* padding */
+	0x09, 0x02, 0x26, 0xff, 0x7f,
+	0x75, 0x10, 0x95, 0x01, 0xb1, 0x02,		/* flags + rate */
+	0x85, 0x03,					/* report id 3 */
+	0x09, 0x03, 0x25, 0x01,
+	0x75, 0x10, 0x95, 0x01, 0xb1, 0x02,
+	0x09, 0x02, 0x26, 0xff, 0x7f,
+	0x75, 0x10, 0x95, 0x01, 0xb1, 0x02,
+	0xc0
+};
+
 int
 main(void)
 {
@@ -113,6 +135,32 @@ main(void)
 	/* truncated descriptors: no overrun, not found */
 	CHECK(!appletb_find_usage(tb, 25, 0x00010006, 0x00ff0004, &f));
 	CHECK(!appletb_find_usage(tb, 0, 0x00010006, 0x00ff0004, &f));
+
+	/* application usages */
+	CHECK(appletb_app_usage(tb, sizeof (tb)) == 0x00010006);
+	CHECK(appletb_app_usage(kbl, sizeof (kbl)) == 0xff00000f);
+	CHECK(appletb_app_usage(kbl, 5) == 0);
+	/* magic backlight fields: padding skipped, lengths with it */
+	{
+		uint_t pos, sz, bits;
+		int32_t lmax;
+
+		bits = appletb_report_field(kbl, sizeof (kbl), REPORT_FEATURE,
+		    1, 0, &pos, &sz, &lmax);
+		CHECK(bits == 40 && pos == 0 && sz == 16 && lmax == 511);
+		bits = appletb_report_field(kbl, sizeof (kbl), REPORT_FEATURE,
+		    1, 1, &pos, &sz, &lmax);
+		CHECK(bits == 40 && pos == 24 && sz == 16 && lmax == 32767);
+		bits = appletb_report_field(kbl, sizeof (kbl), REPORT_FEATURE,
+		    3, 0, &pos, &sz, &lmax);
+		CHECK(bits == 32 && pos == 0 && lmax == 1);
+		CHECK(appletb_report_field(kbl, sizeof (kbl), REPORT_FEATURE,
+		    1, 2, &pos, &sz, &lmax) == 0);
+		CHECK(appletb_report_field(kbl, sizeof (kbl), REPORT_INPUT,
+		    1, 0, &pos, &sz, &lmax) == 0);
+		CHECK(appletb_report_field(tb, sizeof (tb), REPORT_FEATURE,
+		    1, 0, &pos, &sz, &lmax) == 0);
+	}
 
 	(void) printf("appletb hid lookup: %d tests, %d failures\n", tests,
 	    failures);

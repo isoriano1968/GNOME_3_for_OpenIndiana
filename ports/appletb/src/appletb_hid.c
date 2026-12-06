@@ -292,4 +292,126 @@ appletb_report_max(const uint8_t *d, size_t len, uint8_t rtype)
 #undef	ATB_MAX_RIDS
 }
 
+/*
+ * The usage of the first top-level (application) collection: what a HID
+ * interface is (Linux hid_device collection[0].usage).  0 when none.
+ */
+uint32_t
+appletb_app_usage(const uint8_t *d, size_t len)
+{
+	uint32_t page = 0, usage = 0;
+	uint_t i;
+	size_t off = 0;
+
+	while (off < len) {
+		uint8_t pfx = d[off++];
+		uint_t size = pfx & 0x3, type = (pfx >> 2) & 0x3;
+		uint_t tag = pfx >> 4;
+		uint32_t v = 0;
+
+		if (pfx == 0xfe) {
+			if (off + 2 > len)
+				break;
+			off += 2 + d[off];
+			continue;
+		}
+		if (size == 3)
+			size = 4;
+		if (off + size > len)
+			break;
+		for (i = 0; i < size; i++)
+			v |= (uint32_t)d[off + i] << (8 * i);
+		off += size;
+		if (type == 1 && tag == 0x0)
+			page = v;
+		else if (type == 2 && tag == 0x0 && usage == 0)
+			usage = size == 4 ? v : (page << 16) | v;
+		else if (type == 0 && tag == 0xa)
+			return (usage);
+		else if (type == 0)
+			usage = 0;
+	}
+	return (0);
+}
+
+/*
+ * Field `idx' (the idx-th main item with usages, as Linux's
+ * report->field[idx]; padding is no field) of
+ * report (type, rid): the bit offset and size of its first element and
+ * its logical maximum.  Returns the report length in bits (without the
+ * id byte), 0 when the report has no such field.
+ */
+uint_t
+appletb_report_field(const uint8_t *d, size_t len, uint8_t rtype,
+    uint8_t want_rid, uint_t idx, uint_t *pos, uint_t *fsize, int32_t *lmax)
+{
+	uint32_t rsize = 0, rcount = 0;
+	int32_t lmaxv = 0;
+	uint_t bits = 0, n = 0, i;
+	boolean_t found = B_FALSE, used = B_FALSE;
+	uint8_t rid = 0;
+	size_t off = 0;
+
+	while (off < len) {
+		uint8_t pfx = d[off++];
+		uint_t size = pfx & 0x3, type = (pfx >> 2) & 0x3;
+		uint_t tag = pfx >> 4;
+		uint32_t v = 0;
+
+		if (pfx == 0xfe) {
+			if (off + 2 > len)
+				break;
+			off += 2 + d[off];
+			continue;
+		}
+		if (size == 3)
+			size = 4;
+		if (off + size > len)
+			break;
+		for (i = 0; i < size; i++)
+			v |= (uint32_t)d[off + i] << (8 * i);
+		off += size;
+		if (type == 1) {
+			if (tag == 0x2) {		/* logical maximum */
+				if (size == 1)
+					lmaxv = (int8_t)v;
+				else if (size == 2)
+					lmaxv = (int16_t)v;
+				else
+					lmaxv = (int32_t)v;
+			} else if (tag == 0x7)
+				rsize = v;
+			else if (tag == 0x8)
+				rid = v & 0xff;
+			else if (tag == 0x9)
+				rcount = v;
+			continue;
+		}
+		if (type == 2 && tag <= 0x2) {		/* usage, min, max */
+			used = B_TRUE;
+			continue;
+		}
+		if (type == 0 && (tag == 0x8 || tag == 0x9 || tag == 0xb)) {
+			uint8_t t = tag == 0x8 ? REPORT_INPUT :
+			    tag == 0x9 ? REPORT_OUTPUT : REPORT_FEATURE;
+
+			/* a main item without usages is padding, no field */
+			if (t == rtype && rid == want_rid) {
+				if (used && n == idx && rcount > 0) {
+					*pos = bits;
+					*fsize = rsize;
+					*lmax = lmaxv;
+					found = B_TRUE;
+				}
+				if (used)
+					n++;
+				bits += rsize * rcount;
+			}
+		}
+		if (type == 0)
+			used = B_FALSE;
+	}
+	return (found ? bits : 0);
+}
+
 /* appletb hid lookup: end */

@@ -33,7 +33,12 @@ extern "C" {
 #define	APPLETB_IOC_GET			(APPLETB_IOC | 1)
 #define	APPLETB_IOC_SET			(APPLETB_IOC | 2)
 
-#define	APPLETB_SETTINGS_VERS		1
+/*
+ * 2: ats_kbd_bl, ats_kbd_bl_max (23512.8); a SET of version 1 leaves the
+ * keyboard backlight alone (its fields were spare, sent as 0).
+ */
+#define	APPLETB_SETTINGS_VERS		2
+#define	APPLETB_SETTINGS_VERS1		1
 
 /* ats_mode: what the bar shows */
 #define	APPLETB_MODE_ESC		0	/* Esc only */
@@ -46,12 +51,22 @@ extern "C" {
 #define	APPLETB_BRIGHT_DIM		1
 #define	APPLETB_BRIGHT_ON		2
 
+/*
+ * ats_kbd_bl: the keyboard backlight of the T2 Macs (the 8102 device's
+ * keyboard backlight interface, Linux hid-apple's magic backlight,
+ * "apple::kbd_backlight" / ":white:kbd_backlight"), 0 (off) to
+ * ats_kbd_bl_max; ats_kbd_bl_max is GET only, 0 without one (present bit
+ * 2).  The T1 Macs' keyboard backlight is atopcase(4D)'s.
+ */
 typedef struct appletb_settings {
 	uint32_t	ats_vers;
 	int32_t		ats_mode;
 	int32_t		ats_bright;
-	int32_t		ats_present;	/* GET: bit 0 mode, bit 1 backlight */
-	int32_t		ats_spare[4];
+	int32_t		ats_present;	/* GET: bit 0 mode, bit 1 backlight, */
+					/* bit 2 keyboard backlight */
+	int32_t		ats_kbd_bl;
+	int32_t		ats_kbd_bl_max;
+	int32_t		ats_spare[2];
 } appletb_settings_t;
 
 #ifdef __cplusplus

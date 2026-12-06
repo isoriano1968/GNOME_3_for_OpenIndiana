@@ -91,6 +91,8 @@
  */
 int appletb_mode = APPLETB_MODE_SPCL;	/* Linux appletb-kbd's default */
 int appletb_bright = APPLETB_BRIGHT_ON;
+/* the T2 keyboard backlight: off at attach, as Linux's magic backlight */
+int appletb_kbd_bl = 0;
 
 /* HID class */
 #define	APPLETB_HID_CLASS	3
@@ -104,6 +106,16 @@ int appletb_bright = APPLETB_BRIGHT_ON;
 #define	USAGE_APPLE_APP		0xff120001	/* application collection */
 #define	USAGE_TB_DISP		0xff120021
 #define	USAGE_KBD_LCTRL		0x000700e0
+/*
+ * The T2 keyboard backlight interface of the 8102 device (Linux hid-apple
+ * APPLE_MAGIC_BACKLIGHT: collection[0].usage 0xff00000f, feature report 1
+ * the brightness, 3 the power; field 0 the value, field 1 0x5e | rate << 8
+ * "mimic Windows")
+ */
+#define	USAGE_MAGIC_BL		0xff00000f
+#define	MAGIC_RID_BRIGHTNESS	1
+#define	MAGIC_RID_POWER		3
+#define	MAGIC_FLAGS		0x5e
 
 #define	APPLETB_DISP_REPORT_LEN	11
 
@@ -162,6 +174,28 @@ appletb_layout(const uint8_t *d, size_t len, const appletb_field_t *af,
 }
 
 /*
+ * A keyboard backlight feature report as Linux's magic backlight needs
+ * it: two fields (value, flags); the value's logical maximum is the
+ * backlight's maximum.
+ */
+static boolean_t
+appletb_kbl_layout(const uint8_t *d, size_t len, uint8_t rid,
+    appletb_kbl_report_t *kr, int32_t *max)
+{
+	int32_t lmax0, lmax1;
+
+	kr->kr_rid = rid;
+	kr->kr_bits = appletb_report_field(d, len, REPORT_FEATURE, rid, 0,
+	    &kr->kr_pos0, &kr->kr_size0, &lmax0);
+	if (kr->kr_bits == 0 || appletb_report_field(d, len, REPORT_FEATURE,
+	    rid, 1, &kr->kr_pos1, &kr->kr_size1, &lmax1) == 0)
+		return (B_FALSE);
+	if (max != NULL)
+		*max = lmax0;
+	return (B_TRUE);
+}
+
+/*
  * Look at every HID interface of the current configuration for the Touch
  * Bar's mode report (the T1's Touch Bar interface; the T2's 8302 keyboard
  * interface) and its display report (the T1's light sensor interface;
@@ -176,6 +210,7 @@ appletb_find_touchbar(appletb_t *atb)
 
 	atb->atb_tb_if = -1;
 	atb->atb_disp_if = -1;
+	atb->atb_kbl_if = -1;
 	if (cfg == NULL)
 		return;
 	for (i = 0; i < cfg->cfg_n_if; i++) {
@@ -202,8 +237,10 @@ appletb_find_touchbar(appletb_t *atb)
 		(void) appletb_find_usage(mp->b_rptr, MBLKL(mp),
 		    USAGE_APPLE_APP, USAGE_TB_DISP, &disp);
 		dev_err(atb->atb_dip, CE_CONT, "?interface %u: report "
-		    "descriptor %lu bytes%s%s\n", id->bInterfaceNumber,
-		    (ulong_t)MBLKL(mp), mode.af_found ? ", touch bar mode" : "",
+		    "descriptor %lu bytes, application 0x%08x%s%s\n",
+		    id->bInterfaceNumber, (ulong_t)MBLKL(mp),
+		    appletb_app_usage(mp->b_rptr, MBLKL(mp)),
+		    mode.af_found ? ", touch bar mode" : "",
 		    disp.af_found ? ", touch bar display" : "");
 		if (mode.af_found && atb->atb_tb_if < 0) {
 			appletb_field_t keys;
@@ -223,6 +260,17 @@ appletb_find_touchbar(appletb_t *atb)
 			atb->atb_disp = disp;
 			appletb_layout(mp->b_rptr, MBLKL(mp), &disp,
 			    USAGE_TB_DISP, &atb->atb_disp_rep);
+		}
+		if (atb->atb_t2 && atb->atb_kbl_if < 0 &&
+		    appletb_app_usage(mp->b_rptr, MBLKL(mp)) == USAGE_MAGIC_BL &&
+		    appletb_kbl_layout(mp->b_rptr, MBLKL(mp),
+		    MAGIC_RID_BRIGHTNESS, &atb->atb_kbl_bright, &atb->atb_kbl_max) &&
+		    appletb_kbl_layout(mp->b_rptr, MBLKL(mp), MAGIC_RID_POWER,
+		    &atb->atb_kbl_power, NULL) && atb->atb_kbl_max > 0) {
+			atb->atb_kbl_if = id->bInterfaceNumber;
+			dev_err(atb->atb_dip, CE_CONT, "?interface %u: keyboard "
+			    "backlight, 0-%d\n", id->bInterfaceNumber,
+			    atb->atb_kbl_max);
 		}
 		freemsg(mp);
 	}
@@ -350,6 +398,28 @@ appletb_send_field(appletb_t *atb, int ifno, const appletb_report_t *ar,
 	appletb_setbits(buf + hdr, ar->ar_pos, ar->ar_size, v);
 	return (appletb_send_report(atb, ifno, ar->ar_type, ar->ar_rid, buf,
 	    hdr + n));
+}
+
+/*
+ * One keyboard backlight report (Linux apple_magic_backlight_report_set):
+ * field 0 the value, field 1 0x5e | rate << 8.
+ */
+static int
+appletb_send_kbl(appletb_t *atb, const appletb_kbl_report_t *kr, uint32_t v,
+    uint_t rate)
+{
+	uint8_t buf[64];
+	uint_t n = (kr->kr_bits + 7) / 8;
+
+	if (n == 0 || 1 + n > sizeof (buf))
+		return (ENOTSUP);
+	bzero(buf, sizeof (buf));
+	buf[0] = kr->kr_rid;
+	appletb_setbits(buf + 1, kr->kr_pos0, kr->kr_size0, v);
+	appletb_setbits(buf + 1, kr->kr_pos1, kr->kr_size1,
+	    MAGIC_FLAGS | (rate << 8));
+	return (appletb_send_report(atb, atb->atb_kbl_if, REPORT_FEATURE,
+	    kr->kr_rid, buf, 1 + n));
 }
 
 /*
@@ -508,6 +578,28 @@ appletb_apply(appletb_t *atb, boolean_t force)
 			dev_err(atb->atb_dip, CE_WARN, "!cannot set the touch "
 			    "bar mode to %d (%d)", mode, ret);
 	}
+	if (atb->atb_kbl_if >= 0) {
+		int kbl = MIN(appletb_kbd_bl, atb->atb_kbl_max);
+
+		if (force || atb->atb_kbl_sent != kbl) {
+			/*
+			 * As Linux apple_magic_backlight_set(): the power
+			 * report, then the brightness when not off; rate 1
+			 * (a short fade) except at attach (0)
+			 */
+			uint_t rate = force ? 0 : 1;
+
+			ret = appletb_send_kbl(atb, &atb->atb_kbl_power,
+			    kbl != 0 ? 1 : 0, rate);
+			if (ret == 0 && kbl != 0)
+				ret = appletb_send_kbl(atb,
+				    &atb->atb_kbl_bright, kbl, rate);
+			atb->atb_kbl_sent = ret == 0 ? kbl : -1;
+			if (ret != 0)
+				dev_err(atb->atb_dip, CE_WARN, "!cannot set the "
+				    "keyboard backlight to %d (%d)", kbl, ret);
+		}
+	}
 	mutex_exit(&atb->atb_lock);
 }
 
@@ -566,15 +658,24 @@ appletb_ctl_get(appletb_settings_t *st)
 			st->ats_present |= 1;
 		if (appletb_inst[i]->atb_disp_if >= 0)
 			st->ats_present |= 2;
+		if (appletb_inst[i]->atb_kbl_if >= 0) {
+			st->ats_present |= 4;
+			st->ats_kbd_bl_max = appletb_inst[i]->atb_kbl_max;
+		}
 	}
 	mutex_exit(&appletb_glock);
+	st->ats_kbd_bl = st->ats_kbd_bl_max > 0 ?
+	    MIN(appletb_kbd_bl, st->ats_kbd_bl_max) : 0;
 	return (0);
 }
 
 int
 appletb_ctl_set(const appletb_settings_t *st)
 {
-	if (st->ats_vers != APPLETB_SETTINGS_VERS ||
+	boolean_t v2 = st->ats_vers == APPLETB_SETTINGS_VERS;
+
+	if ((!v2 && st->ats_vers != APPLETB_SETTINGS_VERS1) ||
+	    (v2 && st->ats_kbd_bl < -1) ||
 	    (st->ats_mode != -1 && (st->ats_mode < APPLETB_MODE_ESC ||
 	    st->ats_mode > APPLETB_MODE_OFF)) ||
 	    (st->ats_bright != -1 && (st->ats_bright < APPLETB_BRIGHT_OFF ||
@@ -584,6 +685,8 @@ appletb_ctl_set(const appletb_settings_t *st)
 		appletb_mode = st->ats_mode;
 	if (st->ats_bright != -1)
 		appletb_bright = st->ats_bright;
+	if (v2 && st->ats_kbd_bl != -1)
+		appletb_kbd_bl = st->ats_kbd_bl;	/* capped per device */
 	appletb_apply_async();
 	return (0);
 }
@@ -705,6 +808,8 @@ appletb_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
 	atb->atb_disp_if = -1;
 	atb->atb_sent_mode = -1;
 	atb->atb_sent_state = -1;
+	atb->atb_kbl_if = -1;
+	atb->atb_kbl_sent = -1;
 
 	if (usb_client_attach(dip, USBDRV_VERSION, 0) != USB_SUCCESS) {
 		ddi_soft_state_free(appletb_statep, instance);
@@ -763,7 +868,8 @@ appletb_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
 	}
 
 	appletb_find_touchbar(atb);
-	if (atb->atb_tb_if < 0 && atb->atb_disp_if < 0) {
+	if (atb->atb_tb_if < 0 && atb->atb_disp_if < 0 &&
+	    atb->atb_kbl_if < 0) {
 		dev_err(dip, CE_WARN, "no touch bar interface found");
 	} else {
 		dev_err(dip, CE_CONT, "?%s touch bar: mode on interface %d "
