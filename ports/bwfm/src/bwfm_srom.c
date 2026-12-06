@@ -995,9 +995,20 @@ static const char *bwfm_nvram_min[] = {
 	"boardflags3", "boardflags4", "ccode", "regrev", "aa2g", "aa5g",
 	"txchain", "rxchain", NULL
 };
+static const char *bwfm_nvram_r11min[] = {
+	"macaddr", "boardtype", "boardrev", "boardflags", "boardflags2",
+	"boardflags3", "boardflags4", "ccode", "regrev", "aa2g", "aa5g",
+	"txchain", "rxchain", "boardnum", "xtalfreq", NULL
+};
 static const char *bwfm_nvram_alias[] = {
 	"pa2gccka0", "pa5gbw40a0", "pa5gbw80a0", "pa5gbw4080a0",
 	"pa5gbw4080a1", NULL
+};
+static const char *bwfm_nvram_mac[] = { "macaddr", NULL };
+/* names of the revision 12 tables, a path number follows */
+static const char *bwfm_nvram_r12path[] = {
+	"maxp2ga", "maxp5gb0a", "maxp5gb1a", "maxp5gb2a", "maxp5gb3a",
+	"maxp5gb4a", "pa2ga", "pa2g40a", "pa5ga", "pa5g40a", "pa5g80a", NULL
 };
 
 static int
@@ -1013,10 +1024,55 @@ nv_listed(const char *line, size_t nl, const char **list)
 	return (0);
 }
 
+/* "<name><digit>=" */
+static int
+nv_listed_path(const char *line, size_t nl, const char **list)
+{
+	size_t k;
+
+	for (; *list != NULL; list++) {
+		k = strlen(*list);
+		if (k + 1 < nl && strncmp(line, *list, k) == 0 &&
+		    line[k] >= '0' && line[k] <= '9' && line[k + 1] == '=')
+			return (1);
+	}
+	return (0);
+}
+
+static int
+nv_keep(const char *line, size_t nl, int mode)
+{
+	static const char *hdr[] = { "sromrev", "vendid", "devid", NULL };
+	static const char *ident[] = { "boardtype", "boardrev", "subvid",
+	    NULL };
+
+	switch (mode) {
+	case BWFM_NVRAM_FULL:
+		return (1);
+	case BWFM_NVRAM_MIN:
+		return (nv_listed(line, nl, bwfm_nvram_min));
+	case BWFM_NVRAM_NOALIAS:
+		return (!nv_listed(line, nl, bwfm_nvram_alias));
+	case BWFM_NVRAM_MAC:
+		return (nv_listed(line, nl, bwfm_nvram_mac));
+	case BWFM_NVRAM_R11MIN:
+		return (nv_listed(line, nl, bwfm_nvram_r11min));
+	case BWFM_NVRAM_R11:
+		return (!nv_listed(line, nl, bwfm_nvram_alias) &&
+		    !nv_listed(line, nl, hdr) &&
+		    !nv_listed_path(line, nl, bwfm_nvram_r12path));
+	case BWFM_NVRAM_R11REF:
+		return (nv_keep(line, nl, BWFM_NVRAM_R11) &&
+		    !nv_listed(line, nl, ident));
+	default:
+		return (0);
+	}
+}
+
 int
 bwfm_nvram_filter(char *txt, int len, int mode)
 {
-	int i = 0, o = 0, nl, keep;
+	int i = 0, o = 0, nl;
 
 	if (mode == BWFM_NVRAM_FULL)
 		return (len);
@@ -1025,13 +1081,7 @@ bwfm_nvram_filter(char *txt, int len, int mode)
 			;
 		if (i + nl < len)
 			nl++;			/* the newline */
-		if (mode == BWFM_NVRAM_MIN)
-			keep = nv_listed(txt + i, nl, bwfm_nvram_min);
-		else if (mode == BWFM_NVRAM_NOALIAS)
-			keep = !nv_listed(txt + i, nl, bwfm_nvram_alias);
-		else
-			keep = 0;
-		if (keep) {
+		if (nv_keep(txt + i, nl, mode)) {
 			(void) memmove(txt + o, txt + i, nl);
 			o += nl;
 		}
@@ -1040,4 +1090,43 @@ bwfm_nvram_filter(char *txt, int len, int mode)
 	if (o < len)
 		txt[o] = '\0';
 	return (o);
+}
+
+int
+bwfm_nvram_r11_header(char *txt, int len, size_t size, int mode,
+    uint16_t vendid, uint16_t devid)
+{
+	char hdr[128];
+	int n;
+
+	n = snprintf(hdr, sizeof (hdr), "sromrev=11\nvendid=0x%x\ndevid=0x%x\n"
+	    "%s", vendid, devid, mode == BWFM_NVRAM_R11REF ?
+	    "subvid=0x14e4\nboardtype=0x61b\nboardrev=0x1421\n" : "");
+	if (len < 0 || (size_t)(len + n + 1) > size)
+		return (-1);
+	(void) memmove(txt + n, txt, len);
+	(void) memcpy(txt, hdr, n);
+	txt[len + n] = '\0';
+	return (len + n);
+}
+
+int
+bwfm_nvram_setmac(uint8_t *nv, size_t len, const uint8_t *mac)
+{
+	static const char key[] = "macaddr=";
+	char val[18];
+	size_t i, k = sizeof (key) - 1, e;
+
+	for (i = 0; i + k <= len; i = e + 1) {
+		for (e = i; e < len && nv[e] != '\0'; e++)
+			;
+		if (e - i != k + 17 || memcmp(nv + i, key, k) != 0)
+			continue;
+		(void) snprintf(val, sizeof (val),
+		    "%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2],
+		    mac[3], mac[4], mac[5]);
+		(void) memcpy(nv + i + k, val, 17);
+		return (0);
+	}
+	return (-1);
 }

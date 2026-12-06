@@ -754,6 +754,71 @@ test_srom12(void)
 		(void) memcpy(t2, txt, n + 1);
 		CHECK(bwfm_nvram_filter(t2, n, BWFM_NVRAM_OFF) == 0 &&
 		    t2[0] == '\0', "off: nothing");
+		(void) memcpy(t2, txt, n + 1);
+		m = bwfm_nvram_filter(t2, n, BWFM_NVRAM_MAC);
+		CHECK(m == 26 && strcmp(t2, "macaddr=00:00:5e:00:53:01\n") == 0,
+		    "mac only");
+		(void) memcpy(t2, txt, n + 1);
+		m = bwfm_nvram_filter(t2, n, BWFM_NVRAM_R11MIN);
+		m = bwfm_nvram_r11_header(t2, m, sizeof (t2), BWFM_NVRAM_R11,
+		    0x14e4, 0x43ba);
+		CHECK(m == (int)strlen(t2) &&
+		    strncmp(t2, "sromrev=11\nvendid=0x14e4\ndevid=0x43ba\n",
+		    38) == 0 && strstr(t2, "sromrev=12") == NULL &&
+		    has_line(t2, "macaddr=00:00:5e:00:53:01") &&
+		    has_line(t2, "boardnum=21249") &&
+		    has_line(t2, "xtalfreq=40000") &&
+		    has_line(t2, "txchain=7") && strstr(t2, "pa2ga") == NULL,
+		    "r11 minimal");
+		(void) memcpy(t2, txt, n + 1);
+		m = bwfm_nvram_filter(t2, n, BWFM_NVRAM_R11);
+		m = bwfm_nvram_r11_header(t2, m, sizeof (t2), BWFM_NVRAM_R11,
+		    0x14e4, 0x43ba);
+		CHECK(m == (int)strlen(t2) && has_line(t2, "sromrev=11") &&
+		    strstr(t2, "sromrev=12") == NULL &&
+		    strstr(t2, "vendid") == t2 + 11 &&
+		    strstr(t2, "\npa2ga0=") == NULL &&
+		    strstr(t2, "\npa5g80a2=") == NULL &&
+		    strstr(t2, "\nmaxp2ga1=") == NULL &&
+		    strstr(t2, "\nmaxp5gb4a0=") == NULL &&
+		    strstr(t2, "pa5gbw") == NULL &&
+		    has_line(t2, "mcsbw202gpo=2536714240") &&
+		    has_line(t2, "noiselvl5ga0=18,18,18,20") &&
+		    has_line(t2, "rxgains5ghtrisoa2=8") &&
+		    has_line(t2, "pdoffsetcck=1057") &&
+		    has_line(t2, "macaddr=00:00:5e:00:53:01"),
+		    "r11: the public Apple 43602 set");
+		(void) memcpy(t2, txt, n + 1);
+		m = bwfm_nvram_filter(t2, n, BWFM_NVRAM_R11REF);
+		m = bwfm_nvram_r11_header(t2, m, sizeof (t2), BWFM_NVRAM_R11REF,
+		    0x14e4, 0x43ba);
+		CHECK(m == (int)strlen(t2) && has_line(t2, "boardtype=0x61b") &&
+		    has_line(t2, "boardrev=0x1421") &&
+		    has_line(t2, "subvid=0x14e4") &&
+		    strstr(t2, "0x157") == NULL && strstr(t2, "0x106b") == NULL &&
+		    has_line(t2, "sromrev=11") &&
+		    has_line(t2, "mcsbw202gpo=2536714240"),
+		    "r11 with the reference identity");
+		CHECK(bwfm_nvram_r11_header(t2, m, m + 10, BWFM_NVRAM_R11,
+		    0x14e4, 0x43ba) ==
+		    -1, "r11 header: no room");
+	}
+	{
+		static const uint8_t mac2[6] = { 0x00, 0x00, 0x5e, 0x00, 0x53,
+		    0x02 };
+		uint8_t nv[] = "sromrev=11\0macaddr=xx:xx:xx:xx:xx:xx\0"
+		    "boardnum=1\0\0";
+		uint8_t nv2[] = "macaddr=1\0aa2g=7\0\0";
+
+		CHECK(bwfm_nvram_setmac(nv, sizeof (nv), mac2) == 0 &&
+		    memcmp(nv + 11, "macaddr=00:00:5e:00:53:02", 26) == 0 &&
+		    memcmp(nv + 37, "boardnum=1", 11) == 0, "setmac");
+		CHECK(bwfm_nvram_setmac(nv2, sizeof (nv2), mac2) == -1,
+		    "setmac: no 17-character macaddr");
+	}
+	{
+		static char t2[64];
+
 		/* a last line without a newline */
 		(void) strcpy(t2, "aa2g=3\nfoo=1\naa5g=3");
 		CHECK(bwfm_nvram_filter(t2, strlen(t2), BWFM_NVRAM_MIN) == 13 &&

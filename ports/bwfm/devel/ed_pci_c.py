@@ -1062,16 +1062,43 @@ e.rep("""		host_cap = sc->sc_shared_version;
 e.rep("""int		 bwfm_pci_read_otp(struct bwfm_pci_softc *);
 """, """int		 bwfm_pci_read_otp(struct bwfm_pci_softc *);
 int		 bwfm_pci_srom_nvram(struct bwfm_pci_softc *, u_char **,
-		    size_t *, size_t *);
+		    size_t *, size_t *, uint8_t *);
+extern int	 bwfm_nvram_mode;
 """)
 e.rep("""	    &nvram, &nvsize, &nvlen) != 0)
 		return 1;
 """, """	    &nvram, &nvsize, &nvlen) != 0)
 		return 1;
-	if (nvram == NULL &&
-	    bwfm->sc_chip.ch_chip == BRCM_CC_43602_CHIP_ID &&
-	    bwfm_pci_srom_nvram(sc, &nvram, &nvsize, &nvlen) != 0)
-		printf("%s: no board data, firmware defaults\\n", DEVNAME(sc));
+	if (bwfm->sc_chip.ch_chip == BRCM_CC_43602_CHIP_ID &&
+	    bwfm_nvram_mode == BWFM_NVRAM_FILE) {
+		/* the installed NVRAM file with the board's MAC address */
+		if (nvram == NULL)
+			printf("%s: NVRAM mode 6: no NVRAM file, firmware "
+			    "defaults\\n", DEVNAME(sc));
+		else if (bwfm_pci_srom_nvram(sc, NULL, NULL, NULL,
+		    srommac) != 0 ||
+		    bwfm_nvram_setmac(nvram, nvlen, srommac) != 0)
+			printf("%s: NVRAM mode 6: the file as it is (no board "
+			    "MAC address, or no 17-character macaddr)\\n",
+			    DEVNAME(sc));
+		else
+			printf("%s: NVRAM mode 6: the file with MAC "
+			    "%02x:%02x:%02x:%02x:%02x:%02x\\n", DEVNAME(sc),
+			    srommac[0], srommac[1], srommac[2], srommac[3],
+			    srommac[4], srommac[5]);
+	} else if (bwfm->sc_chip.ch_chip == BRCM_CC_43602_CHIP_ID) {
+		if (nvram != NULL) {
+			printf("%s: NVRAM file not used (bwfm_nvram_mode "
+			    "%d)\\n", DEVNAME(sc), bwfm_nvram_mode);
+			free(nvram, M_DEVBUF, nvsize);
+			nvram = NULL;
+			nvsize = nvlen = 0;
+		}
+		if (bwfm_pci_srom_nvram(sc, &nvram, &nvsize, &nvlen,
+		    srommac) != 0)
+			printf("%s: no NVRAM, firmware defaults\\n",
+			    DEVNAME(sc));
+	}
 """)
 # the random seed before the NVRAM: only for the chips Linux gives one
 # (WCC_SEED in brcmf_pcie_devid_table); the BCM43602 firmware has none
@@ -1136,14 +1163,19 @@ e.s = e.s[:a] + """/*
 
 int bwfm_srom_dump = 0;
 /*
- * bwfm_nvram_mode: which board variables go to the firmware (the
- * 23512.7 full set did not let the 43602 firmware come up): 0 none (as
- * 23512.6), 1 the minimal set (default), 2 all, 3 all but the revision
- * 11 bandwidth-variant PA aliases.  "set bwfm:bwfm_nvram_mode = 2" in
- * /etc/system.  With bwfm_srom_dump, the first BWFM_NVRAM_DUMP_LINES
- * lines are logged.
+ * bwfm_nvram_mode: the BCM43602's host NVRAM (bwfm_util.h).  With the
+ * SROM's revision 12 variables as they are (23512.7, mode 2) or only a
+ * minimal set of them (23512.8, mode 1) the firmware does not come up;
+ * with none it does (mode 0, the default until a mode is found that
+ * works).  1 minimal, 2 all, 3 all but the aliases, 4 MAC address only,
+ * 5 minimal under a revision 11 header (sromrev=11, vendid, devid),
+ * 6 the installed NVRAM file with the SROM's MAC address, 7 the
+ * variables of the public Apple 43602 NVRAMs under a revision 11 header,
+ * 8 as 7 with their board identity.  In the other modes an NVRAM file is
+ * not used.  "set bwfm:bwfm_nvram_mode = 6" in /etc/system.  With
+ * bwfm_srom_dump, the first BWFM_NVRAM_DUMP_LINES lines are logged.
  */
-int bwfm_nvram_mode = BWFM_NVRAM_MIN;
+int bwfm_nvram_mode = BWFM_NVRAM_OFF;
 #define	BWFM_NVRAM_DUMP_LINES	64
 
 static void
@@ -1210,7 +1242,7 @@ bwfm_pci_shadow_dump(struct bwfm_pci_softc *sc, const char *view,
 
 int
 bwfm_pci_srom_nvram(struct bwfm_pci_softc *sc, u_char **nvram,
-    size_t *nvsize, size_t *nvlen)
+    size_t *nvsize, size_t *nvlen, uint8_t *macp)
 {
 	static const char *viewname[2] = { "SROM shadow", "OTP shadow" };
 	struct bwfm_softc *bwfm = (void *)sc;
@@ -1358,9 +1390,22 @@ bwfm_pci_srom_nvram(struct bwfm_pci_softc *sc, u_char **nvram,
 		return 1;
 	}
 
+	memcpy(macp, mac, sizeof (mac));
+	if (nvram == NULL) {
+		/* the MAC address only (bwfm_nvram_mode 6) */
+		free(txt, M_TEMP, BWFM_SROM_NVRAM_MAX);
+		return 0;
+	}
+
 	/* what goes to the firmware: bwfm_nvram_mode (bwfm_util.h) */
 	k = n;
 	n = bwfm_nvram_filter(txt, n, bwfm_nvram_mode);
+	if (bwfm_nvram_mode == BWFM_NVRAM_R11MIN ||
+	    bwfm_nvram_mode == BWFM_NVRAM_R11 ||
+	    bwfm_nvram_mode == BWFM_NVRAM_R11REF)
+		n = bwfm_nvram_r11_header(txt, n, BWFM_SROM_NVRAM_MAX,
+		    bwfm_nvram_mode, BWFM_BRCM_VENDOR,
+		    pci_conf_read(sc->sc_pc, sc->sc_tag, 0) >> 16);
 	printf("%s: board data: MAC %02x:%02x:%02x:%02x:%02x:%02x, "
 	    "NVRAM mode %d: %d of %d bytes\\n", DEVNAME(sc), mac[0], mac[1],
 	    mac[2], mac[3], mac[4], mac[5], bwfm_nvram_mode, n, k);
@@ -1394,6 +1439,14 @@ bwfm_pci_srom_nvram(struct bwfm_pci_softc *sc, u_char **nvram,
 }
 
 """ + e.s[a:]
+
+# illumos: the board's MAC address for an NVRAM file (bwfm_nvram_mode 6)
+e.rep("""	u_char *ucode, *nvram;
+	size_t size, nvsize, nvlen;
+	uint32_t d2h_w_idx_ptr, d2h_r_idx_ptr;""", """	u_char *ucode, *nvram;
+	size_t size, nvsize, nvlen;
+	uint8_t srommac[6];
+	uint32_t d2h_w_idx_ptr, d2h_r_idx_ptr;""")
 
 # illumos: the last RAM word when the firmware does not come up (its
 # NVRAM token unchanged: the firmware stopped before handing over)

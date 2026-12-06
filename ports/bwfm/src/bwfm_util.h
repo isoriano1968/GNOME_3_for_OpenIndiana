@@ -116,18 +116,48 @@ int	bwfm_srom11_nvram(const uint8_t *, size_t, uint16_t, char *, size_t,
 #define	BWFM_SROM12_MACADDR	72		/* word */
 int	bwfm_srom12_check(const uint8_t *, size_t);
 /*
- * bwfm_nvram_filter: keep the lines of an NVRAM text the mode asks for,
- * in place; returns the new length.  BWFM_NVRAM_MIN: MAC address, board
- * type/revision/flags, country, antennas and chains only;
- * BWFM_NVRAM_NOALIAS: all but the revision 11 bandwidth-variant PA
- * aliases (pa2gccka0, pa5gbw40a0, pa5gbw80a0, pa5gbw4080a0/a1);
- * BWFM_NVRAM_FULL: all.
+ * The BCM43602 host NVRAM, by bwfm_nvram_mode.  bwfm_nvram_filter keeps
+ * the lines of an NVRAM text (from the SROM) the mode asks for, in
+ * place, and returns the new length:
+ *   BWFM_NVRAM_OFF      nothing (no NVRAM: the firmware's defaults);
+ *   BWFM_NVRAM_MIN      MAC address, board type/revision/flags, country,
+ *                       antennas and chains;
+ *   BWFM_NVRAM_FULL     all;
+ *   BWFM_NVRAM_NOALIAS  all but the revision 11 bandwidth-variant PA
+ *                       aliases (pa2gccka0, pa5gbw40a0, pa5gbw80a0,
+ *                       pa5gbw4080a0/a1);
+ *   BWFM_NVRAM_MAC      the MAC address only;
+ *   BWFM_NVRAM_R11MIN   the minimal set with board number and crystal,
+ *                       under a revision 11 header (below);
+ *   BWFM_NVRAM_FILE     an installed NVRAM file, with the SROM's MAC
+ *                       address (bwfm_nvram_setmac; not filtered here);
+ *   BWFM_NVRAM_R11      all but the revision 12 per-path power and PA
+ *                       tables and the aliases, under a revision 11
+ *                       header: the variables the public Apple 43602
+ *                       NVRAMs (sromrev=11) have;
+ *   BWFM_NVRAM_R11REF   as BWFM_NVRAM_R11, but with the board identity
+ *                       of those public NVRAMs (boardtype 0x61b,
+ *                       boardrev 0x1421, subvid 0x14e4: Broadcom's
+ *                       reference board) in place of Apple's.
+ * bwfm_nvram_r11_header puts "sromrev=11", "vendid" and "devid" (and
+ * for BWFM_NVRAM_R11REF the reference identity) in front of the text
+ * for the revision 11 modes; returns the new length, or -1 if it does
+ * not fit in size.  bwfm_nvram_setmac overwrites the value of
+ * "macaddr=" (17 characters) in a converted (NUL-separated) NVRAM;
+ * returns -1 if there is no such entry.
  */
 #define	BWFM_NVRAM_OFF		0
 #define	BWFM_NVRAM_MIN		1
 #define	BWFM_NVRAM_FULL		2
 #define	BWFM_NVRAM_NOALIAS	3
+#define	BWFM_NVRAM_MAC		4
+#define	BWFM_NVRAM_R11MIN	5
+#define	BWFM_NVRAM_FILE		6
+#define	BWFM_NVRAM_R11		7
+#define	BWFM_NVRAM_R11REF	8
 int	bwfm_nvram_filter(char *, int, int);
+int	bwfm_nvram_r11_header(char *, int, size_t, int, uint16_t, uint16_t);
+int	bwfm_nvram_setmac(uint8_t *, size_t, const uint8_t *);
 int	bwfm_srom12_nvram(const uint8_t *, size_t, uint16_t, char *, size_t,
 	    uint8_t *);
 

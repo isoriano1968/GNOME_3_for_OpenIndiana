@@ -115,7 +115,12 @@ GATE_ARCHIVE_URL=	\
 # NVRAM of 23512.7: bwfm_nvram_mode (0 none, 1 minimal set = default,
 # 2 all, 3 all but the bandwidth-variant PA aliases) to bisect it; the
 # NVRAM size, place and token logged, the text with bwfm_srom_dump
-PKG_VERSION=		$(OSNET_VERSION).8
+# 23512.9: modes 1 and 2 also stop the firmware (any NVRAM so far):
+# modes 4 (MAC only), 5 (minimal, revision 11 header), 6 (an installed
+# NVRAM file with the SROM's MAC), 7 (the public Apple 43602 NVRAM set
+# from the SROM, revision 11), 8 (as 7, reference board identity);
+# default mode 0 (no NVRAM, works)
+PKG_VERSION=		$(OSNET_VERSION).9
 REPO?=			$(HOME)/oi-local-repo
 GATE?=			$(HOME)/src/oi-userland/tools/oi-manifest-gate
 ARCHIVE_DIR?=		$(HOME)/src/oi-userland/archives
