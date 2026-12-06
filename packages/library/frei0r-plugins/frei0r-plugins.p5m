@@ -1,0 +1,203 @@
+#
+# This file and its contents are supplied under the terms of the
+# Common Development and Distribution License ("CDDL"), version 1.0.
+# You may only use this file in accordance with the terms of version
+# 1.0 of the CDDL.
+#
+# A full copy of the text of the CDDL should have accompanied this
+# source.  A copy of the CDDL is also available via the Internet at
+# http://www.illumos.org/license/CDDL.
+#
+
+#
+# Copyright 2026 isoriano1968
+#
+# Generated with gmake sample-manifest (tools/oi-pipeline.sh).
+#
+
+set name=pkg.fmri value=pkg:/$(COMPONENT_FMRI)@$(IPS_COMPONENT_VERSION),$(BUILD_VERSION)
+set name=pkg.human-version value=$(HUMAN_VERSION)
+set name=pkg.summary value="$(COMPONENT_SUMMARY)"
+set name=info.classification value="$(COMPONENT_CLASSIFICATION)"
+set name=info.upstream-url value=$(COMPONENT_PROJECT_URL)
+set name=info.source-url value=$(COMPONENT_ARCHIVE_URL)
+set name=org.opensolaris.consolidation value=$(CONSOLIDATION)
+
+license $(COMPONENT_LICENSE_FILE) license='$(COMPONENT_LICENSE)'
+
+file path=usr/include/frei0r.h
+file path=usr/include/frei0r.hpp
+file path=usr/include/frei0r/blur.h
+file path=usr/include/frei0r/bundle.h
+file path=usr/include/frei0r/cairo.h
+file path=usr/include/frei0r/cfc.h
+file path=usr/include/frei0r/colorspace.h
+file path=usr/include/frei0r/math.h
+file path=usr/lib/$(MACH64)/frei0r-1/3dflippo.so
+file path=usr/lib/$(MACH64)/frei0r-1/3dperspective.so
+file path=usr/lib/$(MACH64)/frei0r-1/B.so
+file path=usr/lib/$(MACH64)/frei0r-1/G.so
+file path=usr/lib/$(MACH64)/frei0r-1/IIRblur.so
+file path=usr/lib/$(MACH64)/frei0r-1/R.so
+file path=usr/lib/$(MACH64)/frei0r-1/RGB.so
+file path=usr/lib/$(MACH64)/frei0r-1/addition.so
+file path=usr/lib/$(MACH64)/frei0r-1/addition_alpha.so
+file path=usr/lib/$(MACH64)/frei0r-1/aech0r.so
+file path=usr/lib/$(MACH64)/frei0r-1/alpha0ps_alpha0ps.so
+file path=usr/lib/$(MACH64)/frei0r-1/alpha0ps_alphagrad.so
+file path=usr/lib/$(MACH64)/frei0r-1/alpha0ps_alphaspot.so
+file path=usr/lib/$(MACH64)/frei0r-1/alphaatop.so
+file path=usr/lib/$(MACH64)/frei0r-1/alphain.so
+file path=usr/lib/$(MACH64)/frei0r-1/alphainjection.so
+file path=usr/lib/$(MACH64)/frei0r-1/alphaout.so
+file path=usr/lib/$(MACH64)/frei0r-1/alphaover.so
+file path=usr/lib/$(MACH64)/frei0r-1/alphaxor.so
+file path=usr/lib/$(MACH64)/frei0r-1/balanc0r.so
+file path=usr/lib/$(MACH64)/frei0r-1/baltan.so
+file path=usr/lib/$(MACH64)/frei0r-1/bgsubtract0r.so
+file path=usr/lib/$(MACH64)/frei0r-1/blend.so
+file path=usr/lib/$(MACH64)/frei0r-1/bluescreen0r.so
+file path=usr/lib/$(MACH64)/frei0r-1/brightness.so
+file path=usr/lib/$(MACH64)/frei0r-1/burn.so
+file path=usr/lib/$(MACH64)/frei0r-1/bw0r.so
+file path=usr/lib/$(MACH64)/frei0r-1/c0rners.so
+file path=usr/lib/$(MACH64)/frei0r-1/cairoaffineblend.so
+file path=usr/lib/$(MACH64)/frei0r-1/cairoblend.so
+file path=usr/lib/$(MACH64)/frei0r-1/cairogradient.so
+file path=usr/lib/$(MACH64)/frei0r-1/cairoimagegrid.so
+file path=usr/lib/$(MACH64)/frei0r-1/camerashake.so
+file path=usr/lib/$(MACH64)/frei0r-1/cartoon.so
+file path=usr/lib/$(MACH64)/frei0r-1/cluster.so
+file path=usr/lib/$(MACH64)/frei0r-1/colgate.so
+file path=usr/lib/$(MACH64)/frei0r-1/color_only.so
+file path=usr/lib/$(MACH64)/frei0r-1/coloradj_RGB.so
+file path=usr/lib/$(MACH64)/frei0r-1/colordistance.so
+file path=usr/lib/$(MACH64)/frei0r-1/colorenhance.so
+file path=usr/lib/$(MACH64)/frei0r-1/colorhalftone.so
+file path=usr/lib/$(MACH64)/frei0r-1/colorize.so
+file path=usr/lib/$(MACH64)/frei0r-1/colortap.so
+file path=usr/lib/$(MACH64)/frei0r-1/composition.so
+file path=usr/lib/$(MACH64)/frei0r-1/contrast0r.so
+file path=usr/lib/$(MACH64)/frei0r-1/curves.so
+file path=usr/lib/$(MACH64)/frei0r-1/d90stairsteppingfix.so
+file path=usr/lib/$(MACH64)/frei0r-1/darken.so
+file path=usr/lib/$(MACH64)/frei0r-1/defish0r.so
+file path=usr/lib/$(MACH64)/frei0r-1/delay0r.so
+file path=usr/lib/$(MACH64)/frei0r-1/delaygrab.so
+file path=usr/lib/$(MACH64)/frei0r-1/denoise_hqdn3d.so
+file path=usr/lib/$(MACH64)/frei0r-1/difference.so
+file path=usr/lib/$(MACH64)/frei0r-1/distort0r.so
+file path=usr/lib/$(MACH64)/frei0r-1/dither.so
+file path=usr/lib/$(MACH64)/frei0r-1/divide.so
+file path=usr/lib/$(MACH64)/frei0r-1/dodge.so
+file path=usr/lib/$(MACH64)/frei0r-1/edgeglow.so
+file path=usr/lib/$(MACH64)/frei0r-1/elastic_scale.so
+file path=usr/lib/$(MACH64)/frei0r-1/emboss.so
+file path=usr/lib/$(MACH64)/frei0r-1/equaliz0r.so
+file path=usr/lib/$(MACH64)/frei0r-1/euclid_eraser.so
+file path=usr/lib/$(MACH64)/frei0r-1/filmgrain.so
+file path=usr/lib/$(MACH64)/frei0r-1/flarefx.so
+file path=usr/lib/$(MACH64)/frei0r-1/flippo.so
+file path=usr/lib/$(MACH64)/frei0r-1/gamma.so
+file path=usr/lib/$(MACH64)/frei0r-1/gateweave.so
+file path=usr/lib/$(MACH64)/frei0r-1/glitch0r.so
+file path=usr/lib/$(MACH64)/frei0r-1/glow.so
+file path=usr/lib/$(MACH64)/frei0r-1/grain_extract.so
+file path=usr/lib/$(MACH64)/frei0r-1/grain_merge.so
+file path=usr/lib/$(MACH64)/frei0r-1/hardlight.so
+file path=usr/lib/$(MACH64)/frei0r-1/harris0r.so
+file path=usr/lib/$(MACH64)/frei0r-1/heatmap0r.so
+file path=usr/lib/$(MACH64)/frei0r-1/hue.so
+file path=usr/lib/$(MACH64)/frei0r-1/hueshift0r.so
+file path=usr/lib/$(MACH64)/frei0r-1/invert0r.so
+file path=usr/lib/$(MACH64)/frei0r-1/ising0r.so
+file path=usr/lib/$(MACH64)/frei0r-1/kaleid0sc0pe.so
+file path=usr/lib/$(MACH64)/frei0r-1/keyspillm0pup.so
+file path=usr/lib/$(MACH64)/frei0r-1/lenscorrection.so
+file path=usr/lib/$(MACH64)/frei0r-1/letterb0xed.so
+file path=usr/lib/$(MACH64)/frei0r-1/levels.so
+file path=usr/lib/$(MACH64)/frei0r-1/lighten.so
+file path=usr/lib/$(MACH64)/frei0r-1/lightgraffiti.so
+file path=usr/lib/$(MACH64)/frei0r-1/lissajous0r.so
+file path=usr/lib/$(MACH64)/frei0r-1/luminance.so
+file path=usr/lib/$(MACH64)/frei0r-1/mask0mate.so
+file path=usr/lib/$(MACH64)/frei0r-1/measure_pr0be.so
+file path=usr/lib/$(MACH64)/frei0r-1/measure_pr0file.so
+file path=usr/lib/$(MACH64)/frei0r-1/medians.so
+file path=usr/lib/$(MACH64)/frei0r-1/mirr0r.so
+file path=usr/lib/$(MACH64)/frei0r-1/motiondiff0r.so
+file path=usr/lib/$(MACH64)/frei0r-1/multiply.so
+file path=usr/lib/$(MACH64)/frei0r-1/ndvi.so
+file path=usr/lib/$(MACH64)/frei0r-1/nervous.so
+file path=usr/lib/$(MACH64)/frei0r-1/nois0r.so
+file path=usr/lib/$(MACH64)/frei0r-1/normaliz0r.so
+file path=usr/lib/$(MACH64)/frei0r-1/nosync0r.so
+file path=usr/lib/$(MACH64)/frei0r-1/ntsc.so
+file path=usr/lib/$(MACH64)/frei0r-1/onecol0r.so
+file path=usr/lib/$(MACH64)/frei0r-1/overlay.so
+file path=usr/lib/$(MACH64)/frei0r-1/partik0l.so
+file path=usr/lib/$(MACH64)/frei0r-1/perspective.so
+file path=usr/lib/$(MACH64)/frei0r-1/pixeliz0r.so
+file path=usr/lib/$(MACH64)/frei0r-1/pixels0rt.so
+file path=usr/lib/$(MACH64)/frei0r-1/pixs0r.so
+file path=usr/lib/$(MACH64)/frei0r-1/plasma.so
+file path=usr/lib/$(MACH64)/frei0r-1/posterize.so
+file path=usr/lib/$(MACH64)/frei0r-1/premultiply.so
+file path=usr/lib/$(MACH64)/frei0r-1/primaries.so
+file path=usr/lib/$(MACH64)/frei0r-1/rgbnoise.so
+file path=usr/lib/$(MACH64)/frei0r-1/rgbsplit0r.so
+file path=usr/lib/$(MACH64)/frei0r-1/saturat0r.so
+file path=usr/lib/$(MACH64)/frei0r-1/saturation.so
+file path=usr/lib/$(MACH64)/frei0r-1/scanline0r.so
+file path=usr/lib/$(MACH64)/frei0r-1/screen.so
+file path=usr/lib/$(MACH64)/frei0r-1/select0r.so
+file path=usr/lib/$(MACH64)/frei0r-1/shake0scillate.so
+file path=usr/lib/$(MACH64)/frei0r-1/sharpness.so
+file path=usr/lib/$(MACH64)/frei0r-1/sigmoidaltransfer.so
+file path=usr/lib/$(MACH64)/frei0r-1/sleid0r_push-down.so
+file path=usr/lib/$(MACH64)/frei0r-1/sleid0r_push-left.so
+file path=usr/lib/$(MACH64)/frei0r-1/sleid0r_push-right.so
+file path=usr/lib/$(MACH64)/frei0r-1/sleid0r_push-up.so
+file path=usr/lib/$(MACH64)/frei0r-1/sleid0r_slide-down.so
+file path=usr/lib/$(MACH64)/frei0r-1/sleid0r_slide-left.so
+file path=usr/lib/$(MACH64)/frei0r-1/sleid0r_slide-right.so
+file path=usr/lib/$(MACH64)/frei0r-1/sleid0r_slide-up.so
+file path=usr/lib/$(MACH64)/frei0r-1/sleid0r_wipe-barn-door-h.so
+file path=usr/lib/$(MACH64)/frei0r-1/sleid0r_wipe-barn-door-v.so
+file path=usr/lib/$(MACH64)/frei0r-1/sleid0r_wipe-circle.so
+file path=usr/lib/$(MACH64)/frei0r-1/sleid0r_wipe-down.so
+file path=usr/lib/$(MACH64)/frei0r-1/sleid0r_wipe-left.so
+file path=usr/lib/$(MACH64)/frei0r-1/sleid0r_wipe-rect.so
+file path=usr/lib/$(MACH64)/frei0r-1/sleid0r_wipe-right.so
+file path=usr/lib/$(MACH64)/frei0r-1/sleid0r_wipe-up.so
+file path=usr/lib/$(MACH64)/frei0r-1/slitscan0r.so
+file path=usr/lib/$(MACH64)/frei0r-1/sobel.so
+file path=usr/lib/$(MACH64)/frei0r-1/softglow.so
+file path=usr/lib/$(MACH64)/frei0r-1/softlight.so
+file path=usr/lib/$(MACH64)/frei0r-1/sopsat.so
+file path=usr/lib/$(MACH64)/frei0r-1/spillsupress.so
+file path=usr/lib/$(MACH64)/frei0r-1/squareblur.so
+file path=usr/lib/$(MACH64)/frei0r-1/squigglevision.so
+file path=usr/lib/$(MACH64)/frei0r-1/subtract.so
+file path=usr/lib/$(MACH64)/frei0r-1/tehroxx0r.so
+file path=usr/lib/$(MACH64)/frei0r-1/test_pat_B.so
+file path=usr/lib/$(MACH64)/frei0r-1/test_pat_C.so
+file path=usr/lib/$(MACH64)/frei0r-1/test_pat_G.so
+file path=usr/lib/$(MACH64)/frei0r-1/test_pat_I.so
+file path=usr/lib/$(MACH64)/frei0r-1/test_pat_L.so
+file path=usr/lib/$(MACH64)/frei0r-1/test_pat_R.so
+file path=usr/lib/$(MACH64)/frei0r-1/three_point_balance.so
+file path=usr/lib/$(MACH64)/frei0r-1/threelay0r.so
+file path=usr/lib/$(MACH64)/frei0r-1/threshold0r.so
+file path=usr/lib/$(MACH64)/frei0r-1/timeout.so
+file path=usr/lib/$(MACH64)/frei0r-1/tint0r.so
+file path=usr/lib/$(MACH64)/frei0r-1/transparency.so
+file path=usr/lib/$(MACH64)/frei0r-1/twolay0r.so
+file path=usr/lib/$(MACH64)/frei0r-1/uvmap.so
+file path=usr/lib/$(MACH64)/frei0r-1/value.so
+file path=usr/lib/$(MACH64)/frei0r-1/vertigo.so
+file path=usr/lib/$(MACH64)/frei0r-1/vignette.so
+file path=usr/lib/$(MACH64)/frei0r-1/water.so
+file path=usr/lib/$(MACH64)/frei0r-1/whirlpinch0r.so
+file path=usr/lib/$(MACH64)/frei0r-1/xfade0r.so
+file path=usr/lib/$(MACH64)/pkgconfig/frei0r.pc

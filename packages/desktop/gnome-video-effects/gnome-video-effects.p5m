@@ -25,6 +25,14 @@ set name=org.opensolaris.consolidation value=$(CONSOLIDATION)
 
 license $(COMPONENT_LICENSE_FILE) license='$(COMPONENT_LICENSE)'
 
+# The effects are GStreamer elements of gst-plugins-good and -bad and
+# frei0r plugins (through gst-plugins-bad's frei0r element): installed with
+# the effect descriptions, removable (as Debian's Recommends).  plugin/bad
+# is encumbered and may not be a dependency here (pkglint
+# userland.manifest1001); it comes with Cheese's installation.
+depend type=group fmri=library/audio/gstreamer/plugin/good
+depend type=group fmri=library/video/frei0r-plugins
+
 file path=usr/share/gnome-video-effects/bulge.effect
 file path=usr/share/gnome-video-effects/cartoon.effect
 file path=usr/share/gnome-video-effects/cheguevara.effect

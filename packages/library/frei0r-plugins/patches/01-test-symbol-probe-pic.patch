@@ -1,0 +1,16 @@
+--- frei0r-3.7.1/test/CMakeLists.txt
++++ frei0r-3.7.1/test/CMakeLists.txt
+@@ -145,6 +145,13 @@
+ )
+ set_target_properties(bundle-symbol-probe PROPERTIES
+   C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
++# Every object of the shared library must be position independent; on
++# compilers that do not build PIE by default (illumos gcc) the registry and
++# brightness objects were not.
++set_target_properties(bundle-prototype-registry
++  runtime-smoke-brightness runtime-smoke-brightness-descriptor
++  bundle-prototype-addition-descriptor
++  PROPERTIES POSITION_INDEPENDENT_CODE ON)
+ add_test(NAME bundle-symbol-probe-exports
+   COMMAND ${CMAKE_COMMAND}
+     -DPROBE=$<TARGET_FILE:bundle-symbol-probe>

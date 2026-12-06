@@ -24,6 +24,7 @@ include ../../../make-rules/shared-macros.mk
 
 COMPONENT_NAME=		gnome-video-effects
 HUMAN_VERSION=		0.6.0
+COMPONENT_REVISION=	2
 COMPONENT_SUMMARY=	GStreamer effect descriptions for GNOME camera applications
 COMPONENT_PROJECT_URL=	https://gitlab.gnome.org/GNOME/gnome-video-effects
 COMPONENT_ARCHIVE_HASH=	\
