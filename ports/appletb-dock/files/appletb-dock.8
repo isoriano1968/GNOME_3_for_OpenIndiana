@@ -1,0 +1,134 @@
+.\"
+.\" This file and its contents are supplied under the terms of the
+.\" Common Development and Distribution License ("CDDL"), version 1.0.
+.\" You may only use this file in accordance with the terms of version
+.\" 1.0 of the CDDL.
+.\"
+.\" A full copy of the text of the CDDL should have accompanied this
+.\" source.  A copy of the CDDL is also available via the Internet at
+.\" http://www.illumos.org/license/CDDL.
+.\"
+.\" Copyright 2026 isoriano1968
+.\"
+.Dd December 7, 2026
+.Dt APPLETB-DOCK 8
+.Os
+.Sh NAME
+.Nm appletb-dock
+.Nd draw the T2 Touch Bar from the GNOME session
+.Sh SYNOPSIS
+.Nm /usr/lib/appletb/appletb-dock
+.Nm /usr/lib/appletb/appletb-dock
+.Fl -png Ar file Op Ar desktop-id Ns Op , Ns Ar ...
+.Nm /usr/lib/appletb/appletb-dock
+.Fl -self-test
+.Sh DESCRIPTION
+.Nm
+draws the Touch Bar of the 2018-2020 MacBook Pros with an Apple T2 chip
+when the bar is in its display mode
+.Pq Nm appletb-display Cm custom ,
+and turns touches into key presses and actions, as Linux's tiny-dfr does.
+It starts with the GNOME session
+.Pq Pa /etc/xdg/autostart/appletb-dock.desktop .
+.Pp
+The bar has three layers, all as long as the display reports
+.Pq 2008 pixels on the MacBookPro16,1 :
+.Bl -tag -width "media layer"
+.It media layer
+screen brightness down and up, keyboard light down and up, previous,
+play/pause, next, mute, volume down and up, and the apps key.
+.It F-key layer
+F1 to F12.
+.It apps layer
+the OpenIndiana logo
+.Pq the Activities overview ,
+the apps of the GNOME dock
+.Pq tap: switch to the app, or start it ,
+and back.
+It gives way to the first layer after
+.Cm apps-timeout
+seconds without a touch, or after a tap.
+.El
+.Pp
+With
+.Nm appletbctl Cm mode=media
+.Pq the default
+the bar shows the media layer and, while Fn is held, the F-key layer;
+with
+.Cm mode=fn
+the other way round.
+Esc is on the bar only where the keyboard has none
+.Pq Cm esc = auto .
+.Pp
+A key is down while it is touched.
+The keys go to the console keyboard through
+.Pa /dev/appletb/keys
+.Pq Xr appletb 4D
+with the codes of the T2's own Touch Bar keys, so X and GNOME treat them
+alike
+.Pq screen and keyboard brightness, media and volume keys, F-keys ;
+without that node they go to the X server through XTEST.
+A touch while the bar is dimmed or off only wakes it.
+.Sh OPTIONS
+.Bl -tag -width "--self-test"
+.It Fl -png Ar file
+Draw the three layers with the default settings into the PNG
+.Ar file ,
+the apps layer with the given desktop ids or the dock's favourites.
+.It Fl -self-test
+Run the unit tests.
+.El
+.Sh FILES
+.Bl -tag -width Pa
+.It Pa /etc/appletb/dock.conf
+The settings, section
+.Cm [dock] ,
+read at start and within five seconds of a change:
+.Bl -tag -width "fn-double-press"
+.It Cm media-keys
+The media layer's keys, left to right, separated by spaces or commas,
+from
+.Cm esc , bright-down , bright-up , kbd-down , kbd-up , prev , play ,
+.Cm next , mute , vol-down , vol-up
+and
+.Cm F1
+to
+.Cm F12 .
+Default: all but
+.Cm esc
+and the F-keys, in this order.
+.It Cm apps
+.Cm yes
+.Pq default
+or
+.Cm no :
+the apps key at the end of the media layer.
+.It Cm apps-timeout
+Seconds, default 5.
+.It Cm esc
+.Cm auto
+.Pq default: only on the Macs without a physical Esc key, the 2170-pixel bars ,
+.Cm yes
+or
+.Cm no .
+.It Cm fn-double-press
+Milliseconds; a second Fn press within them swaps the media and F-key
+layers.
+Default 0, off.
+.El
+.It Pa ~/.config/appletb-dock.conf
+The same settings per user; they override the system file.
+.It Pa /dev/appletb/display , Pa /dev/appletb/touch
+The display and the digitizer
+.Pq appletbfb .
+.It Pa /dev/appletb/keys
+The keys, for the console user
+.Pq appletb 23512.9 or later .
+.El
+.Pp
+Messages go to the session log
+.Pq Pa ~/.cache/gdm/session.log .
+.Sh SEE ALSO
+.Xr appletb 4D ,
+.Xr appletb-display 8 ,
+.Xr appletbctl 8

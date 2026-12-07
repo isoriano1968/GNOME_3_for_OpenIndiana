@@ -16,13 +16,16 @@
 set name=pkg.fmri value=pkg:/desktop/appletb-dock@$(PKG_VERSION)
 set name=pkg.summary value="Touch Bar dock: the GNOME dock's apps on the T2 Touch Bar"
 set name=pkg.description \
-    value="Draws the Touch Bar of the 2018-2020 MacBook Pros from the GNOME session: the OpenIndiana logo (the Activities overview), the apps of the dock (favourites and running apps; a tap switches to the app or starts it) and the media keys (brightness, play/pause, mute, volume); while Fn is held, Esc and F1-F12. Needs the Touch Bar in its display mode (appletb-display custom, driver/input/appletb)"
+    value="Draws the Touch Bar of the 2018-2020 MacBook Pros from the GNOME session, with Linux tiny-dfr's layers: the media keys (screen brightness, keyboard light, previous/play-pause/next, mute, volume) and, while Fn is held, F1-F12 (Esc only on the Macs without a physical one); the apps key shows the OpenIndiana logo (the Activities overview) and the apps of the dock (a tap switches to the app or starts it). Keys go to the console keyboard as the Touch Bar's own; /etc/appletb/dock.conf chooses them (appletb-dock(8)). Needs the Touch Bar in its display mode (appletb-display custom, driver/input/appletb)"
 set name=pkg.human-version value=$(COMPONENT_VERSION)
 set name=info.classification \
     value="org.opensolaris.category.2008:Applications/System Utilities"
 set name=org.opensolaris.consolidation value=userland
 set name=variant.arch value=i386
 dir path=etc group=sys mode=0755 owner=root
+dir path=etc/appletb group=sys mode=0755 owner=root
+file path=etc/appletb/dock.conf group=sys mode=0644 owner=root \
+    preserve=true
 dir path=etc/xdg group=sys mode=0755 owner=root
 dir path=etc/xdg/autostart group=sys mode=0755 owner=root
 file path=etc/xdg/autostart/appletb-dock.desktop group=sys mode=0444 \
@@ -31,6 +34,10 @@ dir path=usr group=sys mode=0755 owner=root
 dir path=usr/lib group=bin mode=0755 owner=root
 dir path=usr/lib/appletb group=bin mode=0755 owner=root
 file path=usr/lib/appletb/appletb-dock group=bin mode=0555 owner=root
+dir path=usr/share group=sys mode=0755 owner=root
+dir path=usr/share/man group=bin mode=0755 owner=root
+dir path=usr/share/man/man8 group=bin mode=0755 owner=root
+file path=usr/share/man/man8/appletb-dock.8 group=bin mode=0444 owner=root
 license appletb-dock.license license="$(COMPONENT_LICENSE)"
 depend type=require fmri=pkg:/driver/input/appletb@$(APPLETB_VERSION)
 depend type=require fmri=pkg:/runtime/python-39

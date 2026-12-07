@@ -16,29 +16,39 @@
 
 """appletb-dock: draws the T2 Touch Bar from the GNOME session.
 
-The bar shows, from the left: the OpenIndiana logo (tap: the Activities
-overview, as the Super key), the apps of the GNOME dock (the favourites of
-org.gnome.shell favorite-apps, then the other running apps, as
-dash-to-dock orders them; tap: switch to the app's window, or start it)
-and on the right the media keys (brightness, play/pause, mute, volume).
-While Fn is held it shows Esc and F1-F12.
+The layers are tiny-dfr's: the media keys (screen brightness, keyboard
+light, previous / play-pause / next, mute, volume) and, while Fn is held,
+F1-F12; with appletbctl mode=fn the other way round (tiny-dfr's
+MediaLayerDefault).  Esc is on the bar only on the Macs without a
+physical Esc key (the 2170-pixel bars; esc = auto).  The last key of the
+media layer, apps, shows the apps layer: the OpenIndiana logo (tap: the
+Activities overview, as the Super key), the apps of the GNOME dock (the
+favourites of org.gnome.shell favorite-apps, then the other running apps,
+as dash-to-dock orders them; tap: switch to the app's window, or start
+it) and back; it goes back by itself after apps-timeout seconds without
+a touch.  /etc/appletb/dock.conf and ~/.config/appletb-dock.conf choose
+the keys (appletb-dock(8)).
 
 It is the OpenIndiana counterpart of Linux's tiny-dfr: the display and the
 touches come from appletbfb(4D) (/dev/appletb/display, /dev/appletb/touch;
-appletb-display(8) puts the Touch Bar into that mode), the keys go to the X
-session through XTEST (where tiny-dfr writes to uinput), play/pause goes to
-the media players over MPRIS and brightness to gnome-settings-daemon when
-the keymap has no key for them.  Drawing follows tiny-dfr: a 2170x60
-landscape picture rotated into the 60x2170 framebuffer, rounded grey
-buttons, the touched one lighter; keys are pressed while touched, apps
-act when the finger leaves the button lifted.  A touch while appletb has
+appletb-display(8) puts the Touch Bar into that mode), the bar's length
+from the display (2008 pixels on the MacBookPro16,1), the keys go to the
+console keyboard through /dev/appletb/keys (appletb(4D) 23512.9, where
+tiny-dfr writes to uinput) with the codes the T2's own keys have, so X
+and GNOME take them as those; without it through XTEST, play/pause then
+to the media players over MPRIS and brightness to gnome-settings-daemon
+when the keymap has no key for them.  Drawing follows tiny-dfr: a
+landscape picture rotated into the portrait framebuffer, rounded grey
+buttons, the touched one lighter; keys are down while touched, apps act
+when the finger leaves the button lifted.  A touch while appletb has
 dimmed or turned off the bar only wakes it (as tiny-dfr ignores touches
 while the backlight is off).
 
 Started with the session (/etc/xdg/autostart/appletb-dock.desktop).
   appletb-dock              run
-  appletb-dock --png FILE   draw both layers into FILE (no Touch Bar needed)
-  appletb-dock --self-test  unit tests (HID parsing, rotation, layout)
+  appletb-dock --png FILE   draw the layers into FILE (no Touch Bar needed)
+  appletb-dock --self-test  unit tests (HID parsing, rotation, layout,
+                            layers, configuration)
 """
 
 import ctypes
@@ -85,6 +95,12 @@ ATB_IOC = (ord("a") << 16) | (ord("t") << 8)
 ATB_IOC_GET = ATB_IOC | 1
 ATB_FMT = "<Iiii4i"
 ATB_BRIGHT_ON = 2
+ATB_MODE_FN = 1
+# /dev/appletb/keys (appletb_io.h APPLETB_IOC_KEY, appletb 23512.9)
+KEYS_DEV = "/dev/appletb/keys"
+ATB_IOC_KEY = ATB_IOC | 3
+ATB_KEY_VERS = 1
+KEY_FMT = "<IIii"
 
 # landscape geometry and tiny-dfr's look.  The bar's length comes from
 # the display (APPLETBFB_IOC_INFO), as tiny-dfr takes the DRM mode size:
@@ -294,10 +310,12 @@ class Digitizer:
 
 class Button:
     def __init__(self, kind, x0, x1, **kw):
-        self.kind = kind            # logo, app, key
+        self.kind = kind            # logo, app, key, apps, back
         self.x0, self.x1 = x0, x1
         self.active = False
         self.dirty = True
+        self.icon = self.badge = None
+        self.label = ""
         self.__dict__.update(kw)
 
     def hit(self, x, y, height=BAR_H):
@@ -305,52 +323,165 @@ class Button:
         return self.x0 <= x <= self.x1 and 0.1 * height <= y <= 0.9 * height
 
 
-MEDIA_KEYS = [
-    # label, icon, keysym, fallback
-    ("brightness down", "display-brightness-symbolic", "XF86MonBrightnessDown",
-     "bright-down", "-"),
-    ("brightness up", "display-brightness-symbolic", "XF86MonBrightnessUp",
-     "bright-up", "+"),
-    ("play/pause", "media-playback-start-symbolic", "XF86AudioPlay",
-     "mpris-playpause", None),
-    ("mute", "audio-volume-muted-symbolic", "XF86AudioMute", None, None),
-    ("volume down", "audio-volume-low-symbolic", "XF86AudioLowerVolume",
-     None, None),
-    ("volume up", "audio-volume-high-symbolic", "XF86AudioRaiseVolume",
-     None, None),
-]
+# The keys of the bar: name -> (label, icon, badge, HID keyboard-page
+# usage for /dev/appletb/keys, X keysym and D-Bus fallback for the XTEST
+# path).  The usages are those appletb sends in its special-keys mode
+# (appletb_kbd.c), so X and GNOME treat them as the T2's own keys.
+KEY_DEFS = {
+    "esc": ("esc", None, None, 0x29, "Escape", None),
+    "bright-down": ("brightness down", "display-brightness-symbolic", "-",
+                    0xa5, "XF86MonBrightnessDown", "bright-down"),
+    "bright-up": ("brightness up", "display-brightness-symbolic", "+",
+                  0xa6, "XF86MonBrightnessUp", "bright-up"),
+    "kbd-down": ("keyboard light down", "keyboard-brightness-symbolic", "-",
+                 0xa7, "XF86KbdBrightnessDown", None),
+    "kbd-up": ("keyboard light up", "keyboard-brightness-symbolic", "+",
+               0xa8, "XF86KbdBrightnessUp", None),
+    "prev": ("previous", "media-skip-backward-symbolic", None, 0xea,
+             "XF86AudioPrev", None),
+    "play": ("play/pause", "media-playback-start-symbolic", None, 0xe8,
+             "XF86AudioPlay", "mpris-playpause"),
+    "next": ("next", "media-skip-forward-symbolic", None, 0xeb,
+             "XF86AudioNext", None),
+    "mute": ("mute", "audio-volume-muted-symbolic", None, 0x7f,
+             "XF86AudioMute", None),
+    "vol-down": ("volume down", "audio-volume-low-symbolic", None, 0x81,
+                 "XF86AudioLowerVolume", None),
+    "vol-up": ("volume up", "audio-volume-high-symbolic", None, 0x80,
+               "XF86AudioRaiseVolume", None),
+}
+for _i in range(1, 13):
+    KEY_DEFS["F%d" % _i] = ("F%d" % _i, None, None, 0x3a + _i - 1,
+                            "F%d" % _i, None)
 
-FN_KEYS = ["Escape"] + ["F%d" % i for i in range(1, 13)]
+# tiny-dfr's MediaLayerKeys without mic mute and search (no such keys in
+# appletb's set), as appletb's special-keys mode shows them
+DEFAULT_MEDIA_KEYS = ["bright-down", "bright-up", "kbd-down", "kbd-up",
+                      "prev", "play", "next", "mute", "vol-down", "vol-up"]
+FN_KEYS = ["F%d" % i for i in range(1, 13)]
+DOCK_CONF = ("/etc/appletb/dock.conf",
+             os.path.expanduser("~/.config/appletb-dock.conf"))
 
 
-def layout_dock(apps, width=BAR_W):
-    """The main layer: logo, apps (as many as fit), media keys."""
+class Config:
+    """/etc/appletb/dock.conf, then ~/.config/appletb-dock.conf (its
+    settings win), section [dock]; see appletb-dock(8)."""
+
+    def __init__(self, paths=DOCK_CONF):
+        self.paths = paths
+        self.media_keys = list(DEFAULT_MEDIA_KEYS)
+        self.apps = True
+        self.apps_timeout = 5.0
+        self.esc = "auto"
+        self.fn_double_press = 0
+        self.stamp = None
+        self.load()
+
+    def _stamp(self):
+        st = []
+        for p in self.paths:
+            try:
+                st.append(os.stat(p).st_mtime)
+            except OSError:
+                st.append(None)
+        return tuple(st)
+
+    def changed(self):
+        return self._stamp() != self.stamp
+
+    def load(self):
+        import configparser
+        self.stamp = self._stamp()
+        cp = configparser.ConfigParser()
+        try:
+            cp.read(self.paths)
+        except configparser.Error as e:
+            log("config:", e)
+            return
+        if not cp.has_section("dock"):
+            return
+        d = cp["dock"]
+        try:
+            if "media-keys" in d:
+                keys = [k.strip() for k in d["media-keys"].replace(
+                    ",", " ").split() if k.strip()]
+                bad = [k for k in keys if k not in KEY_DEFS]
+                if bad:
+                    log("config: unknown keys", ", ".join(bad))
+                keys = [k for k in keys if k in KEY_DEFS]
+                if keys:
+                    self.media_keys = keys
+            if "apps" in d:
+                self.apps = d.getboolean("apps")
+            if "apps-timeout" in d:
+                self.apps_timeout = max(1.0, d.getfloat("apps-timeout"))
+            if "esc" in d:
+                v = d["esc"].strip().lower()
+                if v in ("auto", "yes", "no"):
+                    self.esc = v
+                else:
+                    log("config: esc =", v, "(auto, yes or no)")
+            if "fn-double-press" in d:
+                self.fn_double_press = max(0, d.getint("fn-double-press"))
+        except ValueError as e:
+            log("config:", e)
+
+    def show_esc(self, width):
+        # tiny-dfr adds Esc on the 2170-pixel bars, the Macs without a
+        # physical Esc key (the 16,1's 2008-pixel bar has one beside it)
+        if self.esc == "auto":
+            return width >= 2170
+        return self.esc == "yes"
+
+
+def key_button(name, x0, x1):
+    label, icon, badge, usage, keysym, fallback = KEY_DEFS[name]
+    return Button("key", x0, x1, name=name, label=label, icon=icon,
+                  badge=badge, usage=usage, keysym=keysym, fallback=fallback)
+
+
+def layout_row(specs, width=BAR_W):
+    """tiny-dfr's FunctionLayer geometry: equal buttons with
+    BUTTON_SPACING_PX between them over the whole bar."""
+    n = len(specs)
+    w = (width - SPACING * (n - 1)) / n
+    btns = []
+    for i, s in enumerate(specs):
+        x0 = math.floor(i * (w + SPACING))
+        if s == "apps":
+            btns.append(Button("apps", x0, x0 + w, label="apps",
+                               icon="view-app-grid-symbolic"))
+        else:
+            btns.append(key_button(s, x0, x0 + w))
+    return btns
+
+
+def layout_media(cfg, width=BAR_W):
+    """tiny-dfr's media layer (and the apps key)."""
+    specs = (["esc"] if cfg.show_esc(width) else []) + cfg.media_keys
+    if cfg.apps:
+        specs.append("apps")
+    return layout_row(specs, width)
+
+
+def layout_fn(cfg, width=BAR_W):
+    """tiny-dfr's primary layer: F1-F12 (Esc first when shown)."""
+    return layout_row((["esc"] if cfg.show_esc(width) else []) + FN_KEYS,
+                      width)
+
+
+def layout_apps(apps, width=BAR_W):
+    """The apps layer: logo, the dock's apps (as many as fit), back."""
     btns = [Button("logo", 0, LOGO_W)]
-    right = width - len(MEDIA_KEYS) * KEY_W - (len(MEDIA_KEYS) - 1) * SPACING
+    right = width - KEY_W
     x = LOGO_W + SPACING
     room = right - SPACING - x
     n = max(0, min(len(apps), (room + 8) // (APP_W + 8)))
     for app in apps[:n]:
         btns.append(Button("app", x, x + APP_W, app=app))
         x += APP_W + 8
-    x = right
-    for label, icon, keysym, fallback, badge in MEDIA_KEYS:
-        btns.append(Button("key", x, x + KEY_W, label=label, icon=icon,
-                           keysym=keysym, fallback=fallback, badge=badge))
-        x += KEY_W + SPACING
-    return btns
-
-
-def layout_fn(width=BAR_W):
-    """The Fn layer: Esc and F1-F12 over the whole bar (tiny-dfr)."""
-    n = len(FN_KEYS)
-    w = (width - SPACING * (n - 1)) / n
-    btns = []
-    for i, k in enumerate(FN_KEYS):
-        x0 = math.floor(i * (w + SPACING))
-        btns.append(Button("key", x0, x0 + w, label="esc" if k == "Escape"
-                           else k, icon=None, keysym=k, fallback=None,
-                           badge=None))
+    btns.append(Button("back", right, width, label="back",
+                       icon="go-previous-symbolic"))
     return btns
 
 
@@ -359,6 +490,17 @@ def find(btns, x, y):
         if b.hit(x, y):
             return i
     return None
+
+
+def layer_name(media_first, fn, apps_shown):
+    """Which layer shows: Fn held gives the other of the two key layers
+    (tiny-dfr: layer 1 while Fn is down), else the apps layer if the apps
+    key opened it, else the first one (appletbctl mode=fn: F-keys)."""
+    if fn:
+        return "fn" if media_first else "media"
+    if apps_shown:
+        return "apps"
+    return "media" if media_first else "fn"
 
 
 # ---------------------------------------------------------------------------
@@ -499,13 +641,16 @@ class Painter:
 
     def _draw_key(self, cr, b):
         cx = (b.x0 + b.x1) / 2
-        if b.icon:
-            pb = self.icon(b.icon, 28, symbolic=True)
+        pb = self.icon(b.icon, 28, symbolic=True) if b.icon else None
+        if pb is not None:
             self._blit(cr, pb, cx - (6 if b.badge else 0), BAR_H / 2)
             if b.badge:
                 self._text(cr, b.badge, cx + 16, 22)
         else:
             self._text(cr, b.label, cx, 32)
+
+    _draw_apps = _draw_key          # the apps key and back: icons too
+    _draw_back = _draw_key
 
     @staticmethod
     def _text(cr, s, cx, size):
@@ -849,13 +994,21 @@ class Dock:
         self.xwin = XWin()
         self.apps = Apps(self.xwin)
         self.painter = Painter()
+        self.cfg = Config()
         self.width = BAR_W          # the bar's length, from the display
         self.landscape = None
         self.portrait = None
-        self.dfd = self.tfd = None
+        self.dfd = self.tfd = self.kfd = None
+        self.keys_warned = False
         self.dig = None
         self.fn = False
-        self.layers = [[], layout_fn()]
+        self.fn_last = 0.0          # last Fn press (fn-double-press)
+        self.swapped = False        # fn-double-press swapped the layers
+        self.media_first = True     # appletbctl mode: media (or fn)
+        self.apps_shown = False
+        self.apps_tid = 0
+        self.layers = {}
+        self.cur = None             # the layer shown (name)
         self.touches = {}           # contact id -> (layer, button index)
         self.swallow = set()        # contacts that only woke the bar
         self.watches = []
@@ -863,6 +1016,50 @@ class Dock:
         self.redraw_id = 0
         self.refresh_id = 0
         self.app_list = []
+        self.relayout()
+
+    # layers
+    def relayout(self):
+        self.layers = {
+            "media": layout_media(self.cfg, self.width),
+            "fn": layout_fn(self.cfg, self.width),
+            "apps": layout_apps(self.app_list, self.width),
+        }
+        self.touches.clear()
+        self.cur = self.layer_now()
+        self.schedule_redraw(full=True)
+
+    def layer_now(self):
+        first = self.media_first != self.swapped
+        return layer_name(first, self.fn, self.apps_shown and self.cfg.apps)
+
+    def show_layer(self):
+        name = self.layer_now()
+        if name != self.cur:
+            self.release_all()
+            self.cur = name
+            self.schedule_redraw(full=True)
+
+    def layer(self):
+        return self.layers[self.cur]
+
+    def set_apps_shown(self, on):
+        if self.apps_tid:
+            GLib.source_remove(self.apps_tid)
+            self.apps_tid = 0
+        self.apps_shown = on
+        if on:
+            self.apps_tid = GLib.timeout_add(
+                int(self.cfg.apps_timeout * 1000), self.apps_timeout)
+        self.show_layer()
+
+    def apps_timeout(self):
+        self.apps_tid = 0
+        if self.touches:            # a finger still on it: wait again
+            self.set_apps_shown(True)
+        else:
+            self.set_apps_shown(False)
+        return False
 
     # devices
     def open_devices(self):
@@ -891,47 +1088,93 @@ class Dock:
         self.landscape = cairo.ImageSurface(cairo.FORMAT_RGB24, self.width,
                                             BAR_H)
         self.portrait = cairo.ImageSurface(cairo.FORMAT_RGB24, fb_w, fb_h)
-        self.layers = [layout_dock(self.app_list, self.width),
-                       layout_fn(self.width)]
-        self.touches.clear()
         self.dfd, self.tfd = dfd, tfd
+        self.open_keys()
+        self.read_mode()
+        self.relayout()
         self.watches.append(GLib.io_add_watch(
             tfd, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP |
             GLib.IO_ERR, self.on_touch))
-        self.full = True
-        log("Touch Bar %dx%d, digitizer descriptor %d bytes" % (
-            fb_h, fb_w, n))
+        log("Touch Bar %dx%d, digitizer descriptor %d bytes, keys %s" % (
+            fb_h, fb_w, n, "through " + KEYS_DEV if self.kfd is not None
+            else "through XTEST"))
         return 0
+
+    def open_keys(self):
+        """/dev/appletb/keys (appletb 23512.9): the keys go to the
+        console keyboard as the Touch Bar's own; XTEST without it."""
+        if self.kfd is not None:
+            return
+        try:
+            self.kfd = os.open(KEYS_DEV, os.O_RDWR)
+        except OSError as e:
+            if not self.keys_warned:
+                log("%s: %s, keys through XTEST" % (KEYS_DEV,
+                                                    os.strerror(e.errno)))
+                self.keys_warned = True
 
     def close_devices(self):
         for w in self.watches:
             GLib.source_remove(w)
         self.watches = []
-        for fd in (self.dfd, self.tfd):
+        self.release_all()
+        for fd in (self.dfd, self.tfd, self.kfd):
             if fd is not None:
                 try:
                     os.close(fd)
                 except OSError:
                     pass
-        self.dfd = self.tfd = None
+        self.dfd = self.tfd = self.kfd = None
         self.touches.clear()
 
     def try_open(self):
+        """Every 5 s: the devices, the settings (dock.conf, appletbctl
+        mode)."""
+        if self.cfg.changed():
+            self.cfg.load()
+            self.relayout()
         if self.dfd is None:
             err = self.open_devices()
-            if err == 0:
-                self.schedule_redraw(full=True)
-            elif err not in (errno.ENOENT, errno.ENXIO, errno.EBUSY):
+            if err not in (0, errno.ENOENT, errno.ENXIO, errno.EBUSY):
                 log("open:", os.strerror(err))
+        elif self.read_mode():
+            self.relayout()
         return True                 # keep the timer
+
+    def ctl_get(self):
+        try:
+            fd = os.open(APPLETB_CTL, os.O_RDONLY)
+        except OSError:
+            return None
+        try:
+            return struct.unpack(ATB_FMT, fcntl.ioctl(
+                fd, ATB_IOC_GET, bytes(struct.calcsize(ATB_FMT))))
+        except OSError:
+            return None
+        finally:
+            os.close(fd)
+
+    def read_mode(self):
+        """appletbctl mode=fn puts the F-keys first (tiny-dfr's
+        MediaLayerDefault = false); any other mode the media keys.
+        True if it changed."""
+        st = self.ctl_get()
+        if st is None:
+            return False
+        first = st[1] != ATB_MODE_FN
+        if first == self.media_first:
+            return False
+        self.media_first = first
+        return True
 
     # contents
     def refresh_apps(self, *a):
         self.refresh_id = 0
         self.app_list = self.apps.list()
-        self.layers[0] = layout_dock(self.app_list, self.width)
-        self.touches.clear()
-        self.schedule_redraw(full=True)
+        self.layers["apps"] = layout_apps(self.app_list, self.width)
+        if self.cur == "apps":
+            self.release_all()
+            self.schedule_redraw(full=True)
         return False
 
     def schedule_refresh(self):
@@ -942,9 +1185,6 @@ class Dock:
         self.full = self.full or full
         if not self.redraw_id:
             self.redraw_id = GLib.idle_add(self.redraw)
-
-    def layer(self):
-        return self.layers[1 if self.fn else 0]
 
     def redraw(self):
         self.redraw_id = 0
@@ -1011,33 +1251,30 @@ class Dock:
     def set_fn(self, held):
         if held == self.fn:
             return
-        self.release_all()
+        if held and self.cfg.fn_double_press > 0:
+            # tiny-dfr's DoublePressSwitchLayers: swap the two key layers
+            now = time.monotonic()
+            if (now - self.fn_last) * 1000 < self.cfg.fn_double_press:
+                self.swapped = not self.swapped
+            self.fn_last = now
         self.fn = held
-        self.schedule_redraw(full=True)
+        self.show_layer()
 
     def bar_awake(self):
-        try:
-            fd = os.open(APPLETB_CTL, os.O_RDONLY)
-        except OSError:
-            return True
-        try:
-            st = struct.unpack(ATB_FMT, fcntl.ioctl(
-                fd, ATB_IOC_GET, bytes(struct.calcsize(ATB_FMT))))
-            return st[2] == ATB_BRIGHT_ON
-        except OSError:
-            return True
-        finally:
-            os.close(fd)
+        st = self.ctl_get()
+        return st is None or st[2] == ATB_BRIGHT_ON
 
     def on_contacts(self, contacts):
         btns = self.layer()
-        lay = 1 if self.fn else 0
+        lay = self.cur
         for cid in list(self.touches):
             if cid not in contacts:
                 self.touch_up(cid)
         for cid in list(self.swallow):
             if cid not in contacts:
                 self.swallow.discard(cid)
+        if contacts and self.apps_tid:
+            self.set_apps_shown(True)       # the timeout starts again
         for cid, (x, y) in contacts.items():
             if cid in self.swallow:
                 continue
@@ -1063,12 +1300,12 @@ class Dock:
 
     def touch_up(self, cid):
         lay, i = self.touches.pop(cid)
-        if lay != (1 if self.fn else 0):
+        if lay != self.cur:
             return
         b = self.layer()[i]
         was = b.active
         self.set_active(b, False)
-        if was and b.kind in ("app", "logo"):
+        if was and b.kind != "key":
             self.act(b)
 
     def release_all(self):
@@ -1087,11 +1324,39 @@ class Dock:
 
     # actions
     def press_key(self, b, down):
-        kc = self.xwin.keycode(b.keysym)
-        if kc:
-            self.xwin.key(kc, down)
+        """A key is down while touched (tiny-dfr's set_active); the
+        console keyboard repeats it.  Through /dev/appletb/keys if there,
+        else XTEST (then D-Bus for keys the keymap lacks)."""
+        if down:
+            b.via = None
+            if self.kfd is not None:
+                try:
+                    fcntl.ioctl(self.kfd, ATB_IOC_KEY, struct.pack(
+                        KEY_FMT, ATB_KEY_VERS, b.usage, 1, 0))
+                    b.via = "keys"
+                    return
+                except OSError as e:
+                    log("%s: %s" % (KEYS_DEV, e.strerror))
+            kc = self.xwin.keycode(b.keysym)
+            if kc:
+                self.xwin.key(kc, True)
+                b.via = kc
+                return
+            self.fallback(b)
             return
-        if not down or not b.fallback:
+        via = getattr(b, "via", None)
+        b.via = None
+        if via == "keys" and self.kfd is not None:
+            try:
+                fcntl.ioctl(self.kfd, ATB_IOC_KEY, struct.pack(
+                    KEY_FMT, ATB_KEY_VERS, b.usage, 0, 0))
+            except OSError as e:
+                log("%s: %s" % (KEYS_DEV, e.strerror))
+        elif isinstance(via, int):
+            self.xwin.key(via, False)
+
+    def fallback(self, b):
+        if not b.fallback:
             return
         try:
             if b.fallback == "mpris-playpause":
@@ -1102,13 +1367,21 @@ class Dock:
             log(b.label + ":", e.message)
 
     def act(self, b):
+        if b.kind == "apps":
+            self.set_apps_shown(True)
+            return
+        if b.kind == "back":
+            self.set_apps_shown(False)
+            return
         if b.kind == "logo":
             kc = self.xwin.keycode("Super_L")
             if kc:
                 self.xwin.key(kc, True)
                 self.xwin.key(kc, False)
+            self.set_apps_shown(False)
             return
         app = b.app
+        self.set_apps_shown(False)
         wins = [w for w in app.windows]
         if wins:
             act = self.xwin.active()
@@ -1151,7 +1424,7 @@ class Dock:
 # ---------------------------------------------------------------------------
 # PNG of the layout, without a Touch Bar
 
-def render_png(path, app_ids=None):
+def render_png(path, app_ids=None, width=2008):
     painter = Painter()
     if app_ids is None:
         apps = Apps(None)
@@ -1168,19 +1441,24 @@ def render_png(path, app_ids=None):
         lst[0].running = True
     if len(lst) > 3:
         lst[3].running = True
+    cfg = Config(())                # the defaults
     gap, pad = 24, 24
-    out = cairo.ImageSurface(cairo.FORMAT_RGB24, BAR_W + 2 * pad,
-                             2 * BAR_H + gap + 2 * pad + 40)
+    out = cairo.ImageSurface(cairo.FORMAT_RGB24, width + 2 * pad,
+                             3 * (BAR_H + gap + 20) + 2 * pad)
     cr = cairo.Context(out)
     cr.set_source_rgb(0.12, 0.12, 0.13)
     cr.paint()
-    land = cairo.ImageSurface(cairo.FORMAT_RGB24, BAR_W, BAR_H)
-    port = cairo.ImageSurface(cairo.FORMAT_RGB24, BAR_H, BAR_W)
-    back = cairo.ImageSurface(cairo.FORMAT_RGB24, BAR_W, BAR_H)
+    land = cairo.ImageSurface(cairo.FORMAT_RGB24, width, BAR_H)
+    port = cairo.ImageSurface(cairo.FORMAT_RGB24, BAR_H, width)
+    back = cairo.ImageSurface(cairo.FORMAT_RGB24, width, BAR_H)
     y = pad
-    for title, btns in (("Touch Bar: dock layer", layout_dock(lst)),
-                        ("Fn held: Esc, F1-F12", layout_fn())):
-        if title.startswith("Touch"):
+    for title, btns in (
+            ("Touch Bar (%d pixels): media keys" % width,
+             layout_media(cfg, width)),
+            ("Fn held: F1-F12", layout_fn(cfg, width)),
+            ("apps key: the dock's apps (back after %g s)" %
+             cfg.apps_timeout, layout_apps(lst, width))):
+        if title.startswith("apps") and len(btns) > 2:
             btns[1].active = True       # one touched app, as it looks
         painter.draw(cairo.Context(land), btns, True)
         # through the framebuffer and back: what the bar shows
@@ -1275,13 +1553,16 @@ def self_test():
     check(not known, "other report id")
     # the 16,1's 2008-pixel bar: a touch at the middle is pixel 1004
     dig16 = Digitizer(TEST_RDESC, 2008)
-    known, c = dig16.contacts(report([(1, 3, 34720 // 2, 128), (0, 0, 0, 0)], 1))
+    known, c = dig16.contacts(report([(1, 3, 34720 // 2, 128),
+                                      (0, 0, 0, 0)], 1))
     check(c and abs(c[3][0] - 1004) < 1, "2008 wide: %r" % (c,))
-    dock16 = layout_dock([], 2008)
-    check(dock16[-1].x1 <= 2008, "dock fits 2008")
-    known, c = dig16.contacts(report([(1, 3, 34720 - 50, 128), (0, 0, 0, 0)], 1))
-    check(c and find(dock16, *c[3]) == len(dock16) - 1,
-          "right end is volume up on 2008")
+    cfg = Config(())
+    med16 = layout_media(cfg, 2008)
+    check(med16[-1].x1 <= 2008 + 1, "media layer fits 2008")
+    known, c = dig16.contacts(report([(1, 3, 34720 - 50, 128),
+                                      (0, 0, 0, 0)], 1))
+    check(c and find(med16, *c[3]) == len(med16) - 1,
+          "right end is the apps key on 2008")
 
     # rotation: landscape (X, Y) -> framebuffer (59 - Y, X), and back
     land = cairo.ImageSurface(cairo.FORMAT_RGB24, BAR_W, BAR_H)
@@ -1310,21 +1591,78 @@ def self_test():
     unrotate_into(back, port)
     check(bytes(back.get_data()) == bytes(land.get_data()), "round trip")
 
-    # layouts: dock fits, nothing overlaps, hit tests
+    # layouts: nothing overlaps, everything fits, hit tests
     class FakeApp:
         running = False
         gicon = None
-    dock = layout_dock([FakeApp() for _ in range(30)])
-    xs = [(b.x0, b.x1) for b in dock]
-    check(all(a[1] <= b[0] for a, b in zip(xs, xs[1:])), "no overlap")
-    check(dock[-1].x1 <= BAR_W, "fits the bar")
-    napps = sum(1 for b in dock if b.kind == "app")
-    check(napps >= 15, "room for %d apps" % napps)
-    check(find(dock, 10, 30) == 0, "logo hit")
-    check(find(dock, BAR_W - 5, 30) == len(dock) - 1, "volume up hit")
-    check(find(dock, BAR_W - 5, 2) is None, "outside the box")
-    fn = layout_fn()
-    check(len(fn) == 13 and fn[-1].x1 <= BAR_W + 1, "Fn layer")
+
+    def tidy(btns, width, what):
+        xs = [(b.x0, b.x1) for b in btns]
+        check(all(a[1] <= b[0] for a, b in zip(xs, xs[1:])),
+              what + ": no overlap")
+        check(xs[0][0] >= 0 and xs[-1][1] <= width + 1, what + ": fits")
+    for width in (2008, 2170):
+        med, fn = layout_media(cfg, width), layout_fn(cfg, width)
+        apps = layout_apps([FakeApp() for _ in range(30)], width)
+        for btns, what in ((med, "media"), (fn, "fn"), (apps, "apps")):
+            tidy(btns, width, "%s %d" % (what, width))
+        # Esc auto: tiny-dfr shows it on the 2170 bars (no physical Esc)
+        esc = width >= 2170
+        names = [getattr(b, "name", b.kind) for b in med]
+        check(names == (["esc"] if esc else []) + DEFAULT_MEDIA_KEYS +
+              ["apps"], "media keys %d: %r" % (width, names))
+        check([b.name for b in fn] == (["esc"] if esc else []) + FN_KEYS,
+              "F-keys %d" % width)
+        # tiny-dfr's geometry: equal buttons, 16 pixels apart
+        w0 = med[0].x1 - med[0].x0
+        check(all(abs((b.x1 - b.x0) - w0) < 1e-6 for b in med),
+              "equal buttons %d" % width)
+        check(find(med, med[0].x0 + 1, 30) == 0, "first key hit")
+        check(find(med, med[0].x1 + SPACING / 2, 30) is None,
+              "the gap is no button")
+        check(find(med, med[0].x0 + 1, 2) is None, "outside the box")
+        napps = sum(1 for b in apps if b.kind == "app")
+        check(napps >= 15, "room for %d apps" % napps)
+        check(apps[0].kind == "logo" and apps[-1].kind == "back",
+              "apps layer: logo .. back")
+    # the usages appletb sends (appletb_kbd.c, appletb_key_allowed())
+    allowed = set([0x29, 0x7f, 0x80, 0x81, 0xa5, 0xa6, 0xa7, 0xa8, 0xe8,
+                   0xea, 0xeb] + list(range(0x3a, 0x46)))
+    check(all(d[3] in allowed for d in KEY_DEFS.values()), "usages")
+    check(KEY_DEFS["F1"][3] == 0x3a and KEY_DEFS["F12"][3] == 0x45,
+          "F-key usages")
+    check(struct.calcsize(KEY_FMT) == 16, "appletb_key_t size")
+    check(ATB_IOC_KEY == 0x617403, "APPLETB_IOC_KEY")
+    # which layer shows
+    check(layer_name(True, False, False) == "media", "media first")
+    check(layer_name(True, True, False) == "fn", "Fn: F-keys")
+    check(layer_name(True, True, True) == "fn", "Fn over the apps")
+    check(layer_name(True, False, True) == "apps", "apps key")
+    check(layer_name(False, False, False) == "fn", "mode=fn: F-keys")
+    check(layer_name(False, True, False) == "media", "mode=fn, Fn: media")
+    # the config file
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        sysf, usrf = os.path.join(td, "dock.conf"), os.path.join(td, "u")
+        with open(sysf, "w") as f:
+            f.write("[dock]\nmedia-keys = mute vol-down, vol-up bogus\n"
+                    "esc = yes\napps-timeout = 8\n")
+        with open(usrf, "w") as f:
+            f.write("[dock]\napps = no\nfn-double-press = 250\n")
+        c2 = Config((sysf, usrf))
+        check(c2.media_keys == ["mute", "vol-down", "vol-up"],
+              "media-keys %r" % (c2.media_keys,))
+        check(c2.esc == "yes" and c2.show_esc(2008), "esc = yes")
+        check(c2.apps is False and c2.apps_timeout == 8.0,
+              "apps, apps-timeout")
+        check(c2.fn_double_press == 250, "fn-double-press")
+        check([b.name for b in layout_media(c2, 2008)] ==
+              ["esc", "mute", "vol-down", "vol-up"], "configured layer")
+        check(not c2.changed(), "unchanged")
+        os.utime(usrf, (1, 1))
+        check(c2.changed(), "changed")
+    check(Config(()).show_esc(2008) is False and
+          Config(()).show_esc(2170) is True, "esc auto")
 
     print("appletb-dock self-test: %d failures" % len(fails))
     for f in fails:
