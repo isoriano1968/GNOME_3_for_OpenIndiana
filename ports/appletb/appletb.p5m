@@ -51,7 +51,9 @@ file appletbfb path=kernel/drv/amd64/appletbfb group=sys mode=0755 \
 # usb5ac,1281: Apple's recovery-mode device.  appletb does not attach to
 # it; for the T1 (CPID:8002) it says, when it probes the device, that the Touch Bar
 # firmware is not running.
+# keys: the console user only, checked at open (appletb_io.h)
 driver name=appletb perms="ctl 0666 root sys" perms="keyboard 0600 root sys" \
+    perms="keys 0666 root sys" \
     alias=usbif5ac,8600.config1.$(TB_IF) \
     alias=usbif5ac,8600.config1.$(ALS_IF) alias=usb5ac,1281 \
     alias=usbif5ac,8302.config1.0 alias=usbif5ac,8102.config1.0 \

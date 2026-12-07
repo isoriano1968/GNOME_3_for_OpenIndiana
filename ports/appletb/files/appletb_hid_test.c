@@ -162,6 +162,21 @@ main(void)
 		    1, 0, &pos, &sz, &lmax) == 0);
 	}
 
+	/* the keys /dev/appletb/keys takes (appletb_key_allowed()) */
+	{
+		static const uint32_t ok[] = { 0x29, 0x3a, 0x45, 0x7f, 0x80,
+		    0x81, 0xa5, 0xa6, 0xa7, 0xa8, 0xe8, 0xea, 0xeb };
+		static const uint32_t no[] = { 0, 0x04, 0x28, 0x2a, 0x39,
+		    0x46, 0x7e, 0x82, 0xa4, 0xa9, 0xe0, 0xe7, 0xe9, 0xec,
+		    0x100, 0x10029 };
+		uint_t i;
+
+		for (i = 0; i < sizeof (ok) / sizeof (ok[0]); i++)
+			CHECK(appletb_key_allowed(ok[i]));
+		for (i = 0; i < sizeof (no) / sizeof (no[0]); i++)
+			CHECK(!appletb_key_allowed(no[i]));
+	}
+
 	(void) printf("appletb hid lookup: %d tests, %d failures\n", tests,
 	    failures);
 	return (failures == 0 ? 0 : 1);

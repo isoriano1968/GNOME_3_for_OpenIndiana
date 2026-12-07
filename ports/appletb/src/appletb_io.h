@@ -69,6 +69,30 @@ typedef struct appletb_settings {
 	int32_t		ats_spare[2];
 } appletb_settings_t;
 
+/*
+ * /dev/appletb/keys (23512.9): the keys of a Touch Bar drawn by the host
+ * (appletb-dock in the 8302's second configuration, which has no keyboard
+ * interface).  APPLETB_IOC_KEY presses (atk_down 1) or releases (0) one
+ * key of the HID keyboard page; appletb's virtual keyboard, linked under
+ * conskbd as the Touch Bar's own keys are, delivers it, so X and GNOME
+ * see the codes appletb sends in the special-keys mode: Esc, F1-F12,
+ * 0xa5/0xa6 screen brightness, 0xa7/0xa8 keyboard backlight,
+ * 0xea/0xe8/0xeb previous/play-pause/next, 0x7f/0x81/0x80 mute/volume
+ * down/up; nothing else (EINVAL).  The console user only (the owner of
+ * /dev/vt/console_user, as logindevperm gives the keyboard), one opener
+ * at a time; its keys still down are released at close.  Linux tiny-dfr
+ * writes the same through uinput.
+ */
+#define	APPLETB_IOC_KEY			(APPLETB_IOC | 3)
+#define	APPLETB_KEY_VERS		1
+
+typedef struct appletb_key {
+	uint32_t	atk_vers;
+	uint32_t	atk_usage;	/* HID keyboard page */
+	int32_t		atk_down;
+	int32_t		atk_spare;
+} appletb_key_t;
+
 #ifdef __cplusplus
 }
 #endif

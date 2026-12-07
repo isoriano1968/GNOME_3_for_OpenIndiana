@@ -35,6 +35,7 @@ extern uint_t appletb_report_layout(const uint8_t *, size_t, uint8_t,
     uint8_t, uint32_t, int *, uint_t *);
 extern uint_t appletb_report_max(const uint8_t *, size_t, uint8_t);
 extern uint32_t appletb_app_usage(const uint8_t *, size_t);
+extern boolean_t appletb_key_allowed(uint32_t);
 extern uint_t appletb_report_field(const uint8_t *, size_t, uint8_t, uint8_t,
     uint_t, uint_t *, uint_t *, int32_t *);
 

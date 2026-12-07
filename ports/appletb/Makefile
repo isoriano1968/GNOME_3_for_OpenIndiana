@@ -77,8 +77,10 @@ GTAR=			/usr/bin/gtar
 # MacBookPro16,1): config2.0 goes to appletbfb, not appletb; 23512.8:
 # the T2 keyboard backlight (the 8102's magic backlight interface, as
 # Linux hid-apple) through /dev/appletb/ctl settings version 2 and
-# appletbctl kbd-backlight
-PKG_VERSION=		$(OSNET_VERSION).8
+# appletbctl kbd-backlight; 23512.9: /dev/appletb/keys, a virtual
+# keyboard on the 8102's instance for the keys of the bar the host draws
+# (appletb-dock), the counterpart of tiny-dfr's uinput device
+PKG_VERSION=		$(OSNET_VERSION).9
 REPO?=			$(HOME)/oi-local-repo
 # the publish gate (tools/oi-manifest-gate.sh): new version, no
 # build-host paths or names

@@ -19,7 +19,8 @@
  * reaches all Touch Bar devices (the T2 has two), so the link names any of
  * them.  As ports/atopcase/files/atopcase_link.c.  And for appletbfb(4D),
  * the T2 Touch Bar's display and digitizer in its second configuration:
- * /dev/appletb/display and /dev/appletb/touch (one Touch Bar per Mac).
+ * /dev/appletb/display and /dev/appletb/touch (one Touch Bar per Mac);
+ * and /dev/appletb/keys, the keys of the bar the host draws (23512.9).
  */
 
 #include <string.h>
@@ -32,6 +33,8 @@ appletb_link(di_minor_t minor, di_node_t node)
 
 	if (name != NULL && strcmp(name, "ctl") == 0)
 		(void) devfsadm_mklink("appletb/ctl", node, minor, 0);
+	else if (name != NULL && strcmp(name, "keys") == 0)
+		(void) devfsadm_mklink("appletb/keys", node, minor, 0);
 	return (DEVFSADM_CONTINUE);
 }
 
@@ -59,7 +62,7 @@ static devfsadm_create_t appletb_cbt[] = {
 DEVFSADM_CREATE_INIT_V0(appletb_cbt);
 
 static devfsadm_remove_t appletb_remove_cbt[] = {
-	{ "pseudo", "^appletb/ctl$", RM_ALWAYS | RM_PRE | RM_HOT,
+	{ "pseudo", "^appletb/(ctl|keys)$", RM_ALWAYS | RM_PRE | RM_HOT,
 	    ILEVEL_0, devfsadm_rm_all
 	},
 	{ "pseudo", "^appletb/(display|touch)$", RM_ALWAYS | RM_PRE | RM_HOT,

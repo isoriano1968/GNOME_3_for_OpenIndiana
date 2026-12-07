@@ -414,4 +414,18 @@ appletb_report_field(const uint8_t *d, size_t len, uint8_t rtype,
 	return (found ? bits : 0);
 }
 
+/*
+ * The keys /dev/appletb/keys takes (appletb_io.h): Esc, F1-F12 and what
+ * the special-keys mode sends (appletb_kbd.c, appletb_spcl_map()).
+ */
+boolean_t
+appletb_key_allowed(uint32_t u)
+{
+	return (u == 0x29 ||			/* Esc */
+	    (u >= 0x3a && u <= 0x45) ||		/* F1-F12 */
+	    (u >= 0x7f && u <= 0x81) ||		/* mute, volume up/down */
+	    (u >= 0xa5 && u <= 0xa8) ||		/* brightness, kbd light */
+	    u == 0xe8 || u == 0xea || u == 0xeb);	/* media */
+}
+
 /* appletb hid lookup: end */

@@ -894,6 +894,14 @@ appletb_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
 	if (atb->atb_tb_if >= 0 && atb->atb_tb_if == atb->atb_own_if &&
 	    appletb_kbd_setup(atb) != 0)
 		dev_err(dip, CE_WARN, "!touch bar keys: no keyboard node");
+	/*
+	 * The keys of a Touch Bar drawn by the host (/dev/appletb/keys): a
+	 * keyboard on the T2 backlight device's instance, which is there
+	 * in both configurations of the 8302.
+	 */
+	if (atb->atb_t2 && atb->atb_dev_data->dev_descr->idProduct ==
+	    APPLETB_PID_T2_BL && appletb_vkbd_setup(atb) != 0)
+		dev_err(dip, CE_WARN, "!touch bar keys: no keys node");
 	/* the Touch Bar's mode: Fn of the internal keyboard switches it */
 	if (atb->atb_tb_if >= 0)
 		appletb_fn_attach(atb);
@@ -944,7 +952,7 @@ appletb_detach(dev_info_t *dip, ddi_detach_cmd_t cmd)
 	mutex_exit(&appletb_glock);
 	appletb_fn_detach(atb);
 	ddi_remove_minor_node(dip, NULL);
-	if (!atb->atb_kbd.ak_present)
+	if (!atb->atb_kbd.ak_present || atb->atb_kbd.ak_virtual)
 		appletb_drain_stop(atb);
 	appletb_kbd_fini(atb);
 	if (atb->atb_out_ph != NULL) {
