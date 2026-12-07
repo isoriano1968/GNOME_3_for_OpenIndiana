@@ -29,12 +29,17 @@
 # MacBookPro16,1); appletbfb serves them as /dev/appletb/touch and
 # /dev/appletb/display for a drawing daemon, choosing the role by the
 # interface class (the aliases 2.1 and 2.2 of earlier revisions stay
-# harmless).
+# harmless).  23512.10: the T1's second configuration (index 1, selected
+# with appletb-display(8)) is the T1's host-drawn Touch Bar: appletbfb
+# binds its digitizer $(T1_TOUCH_IF) and display $(T1_DISP_IF), appletb its
+# light sensor interface $(T1_ALS_IF) (display state, /dev/appletb/keys);
+# that configuration has no keyboard interface.  Fn from atopcase's
+# listeners (atopcase_fn_add(), 23512.3).
 
 set name=pkg.fmri value=pkg:/driver/input/appletb@$(PKG_VERSION)
 set name=pkg.summary value="Apple Touch Bar driver (MacBook Pro 2016-2020, T1 and T2)"
 set name=pkg.description \
-    value="Turns on the Touch Bar of the MacBook Pros with a Touch Bar (2016-2017 Apple T1 iBridge, USB 05ac:8600; 2018-2020 Apple T2, USB 05ac:8302/8102 through driver/usb/applebce) and chooses what it shows: Esc and F1-F12, or the special keys whose volume keys are the keyboard's volume keys. appletbctl(8) and the Mac Input settings app change the mode and the dim and off timeouts; a session agent dims the bar when idle. On the T2 Macs appletbfb drives the Touch Bar as a display drawn by the host, with its digitizer, for desktop/appletb-dock (appletb-display(8) selects it) (OpenIndiana project)"
+    value="Turns on the Touch Bar of the MacBook Pros with a Touch Bar (2016-2017 Apple T1 iBridge, USB 05ac:8600; 2018-2020 Apple T2, USB 05ac:8302/8102 through driver/usb/applebce) and chooses what it shows: Esc and F1-F12, or the special keys whose volume keys are the keyboard's volume keys. appletbctl(8) and the Mac Input settings app change the mode and the dim and off timeouts; a session agent dims the bar when idle. On the T1 and T2 Macs appletbfb drives the Touch Bar as a display drawn by the host, with its digitizer, for desktop/appletb-dock (appletb-display(8) selects it) (OpenIndiana project)"
 set name=info.classification value="org.opensolaris.category.2008:Drivers/Other Peripherals"
 set name=variant.arch value=i386
 set name=variant.opensolaris.zone value=global value=nonglobal
@@ -56,6 +61,7 @@ driver name=appletb perms="ctl 0666 root sys" perms="keyboard 0600 root sys" \
     perms="keys 0666 root sys" \
     alias=usbif5ac,8600.config1.$(TB_IF) \
     alias=usbif5ac,8600.config1.$(ALS_IF) alias=usb5ac,1281 \
+    alias=usbif5ac,8600.config2.$(T1_ALS_IF) \
     alias=usbif5ac,8302.config1.0 alias=usbif5ac,8102.config1.0 \
     variant.opensolaris.zone=global
 # The display and the digitizer: opened by the user's session daemon
@@ -63,7 +69,8 @@ driver name=appletb perms="ctl 0666 root sys" perms="keyboard 0600 root sys" \
 driver name=appletbfb perms="display 0666 root sys" \
     perms="touch 0666 root sys" alias=usbif5ac,8302.config2.0 \
     alias=usbif5ac,8302.config2.1 alias=usbif5ac,8302.config2.2 \
-    variant.opensolaris.zone=global
+    alias=usbif5ac,8600.config2.$(T1_TOUCH_IF) \
+    alias=usbif5ac,8600.config2.$(T1_DISP_IF) variant.opensolaris.zone=global
 
 file appletb_link.so path=usr/lib/devfsadm/linkmod/appletb_link.so \
     group=sys mode=0755 owner=root variant.opensolaris.zone=global
@@ -95,9 +102,10 @@ depend type=require fmri=driver/usb
 # appletbfb needs its Fn listeners and 512 KB bulk transfers (.7)
 depend type=optional \
     fmri=driver/usb/applebce@$(OSNET_VERSION).7
-# T1 Macs: Fn switches the Touch Bar only with atopcase's Fn function (.2)
+# T1 Macs: Fn switches the Touch Bar only with atopcase's Fn function (.2);
+# the host-drawn bar's Fn layer needs its Fn listeners (.3)
 depend type=optional \
-    fmri=driver/input/atopcase@$(OSNET_VERSION).2
+    fmri=driver/input/atopcase@$(OSNET_VERSION).3
 depend type=require fmri=runtime/python-39
 depend type=require fmri=x11/library/libxscrnsaver
 depend type=incorporate \

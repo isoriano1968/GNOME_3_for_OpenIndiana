@@ -14,9 +14,9 @@
 #
 
 set name=pkg.fmri value=pkg:/desktop/appletb-dock@$(PKG_VERSION)
-set name=pkg.summary value="Touch Bar dock: the GNOME dock's apps on the T2 Touch Bar"
+set name=pkg.summary value="Touch Bar dock: the GNOME dock's apps on the Touch Bar (T1 and T2 Macs)"
 set name=pkg.description \
-    value="Draws the Touch Bar of the 2018-2020 MacBook Pros from the GNOME session, with Linux tiny-dfr's layers: the media keys (screen brightness, keyboard light, previous/play-pause/next, mute, volume) and, while Fn is held, F1-F12 (Esc only on the Macs without a physical one); the apps key shows the OpenIndiana logo (the Activities overview) and the apps of the dock (a tap switches to the app or starts it). Keys go to the console keyboard as the Touch Bar's own; /etc/appletb/dock.conf chooses them (appletb-dock(8)). Needs the Touch Bar in its display mode (appletb-display custom, driver/input/appletb)"
+    value="Draws the Touch Bar of the 2016-2020 MacBook Pros (T1 and T2) from the GNOME session, with Linux tiny-dfr's layers: the media keys (screen brightness, keyboard light, previous/play-pause/next, mute, volume) and, while Fn is held, F1-F12 (Esc only on the Macs without a physical one); the apps key shows the OpenIndiana logo (the Activities overview) and the apps of the dock (a tap switches to the app or starts it). Keys go to the console keyboard as the Touch Bar's own; /etc/appletb/dock.conf chooses them (appletb-dock(8)). Needs the Touch Bar in its display mode (appletb-display custom, driver/input/appletb)"
 set name=pkg.human-version value=$(COMPONENT_VERSION)
 set name=info.classification \
     value="org.opensolaris.category.2008:Applications/System Utilities"

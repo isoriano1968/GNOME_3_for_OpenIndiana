@@ -58,7 +58,9 @@
  * configurations) is then a virtual keyboard as well (its "keyboard"
  * node, linked under conskbd like the keys' one), fed by APPLETB_IOC_KEY
  * on its "keys" node with the codes above: the counterpart of the uinput
- * device of Linux tiny-dfr.
+ * device of Linux tiny-dfr.  On the T1 (23512.10) the light sensor
+ * interface's instance has that role in the iBridge's second
+ * configuration, which has no keyboard interface either.
  */
 
 #include <sys/types.h>

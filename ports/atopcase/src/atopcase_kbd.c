@@ -237,6 +237,47 @@ static kmutex_t atopcase_fn_lock;	/* zeroed: an adaptive mutex */
 static atopcase_fn_cb_t atopcase_fn_cb;
 static boolean_t atopcase_fn_state;
 
+/*
+ * More listeners (23512.3): appletbfb's touch node gives Fn to the
+ * daemon that draws the T1 Touch Bar (its Fn layer, as tiny-dfr's), as
+ * applebce_fn_add() does on the T2 Macs.  atopcase_fn_add() returns 0 or
+ * ENOSPC; after atopcase_fn_remove() returns no call to that function is
+ * running.
+ */
+#define	ATOPCASE_FN_LISTENERS	4
+static atopcase_fn_cb_t atopcase_fn_more[ATOPCASE_FN_LISTENERS];
+
+int
+atopcase_fn_add(atopcase_fn_cb_t cb)
+{
+	uint_t i;
+	int rv = ENOSPC;
+
+	mutex_enter(&atopcase_fn_lock);
+	for (i = 0; i < ATOPCASE_FN_LISTENERS; i++) {
+		if (atopcase_fn_more[i] == NULL) {
+			atopcase_fn_more[i] = cb;
+			rv = 0;
+			break;
+		}
+	}
+	mutex_exit(&atopcase_fn_lock);
+	return (rv);
+}
+
+void
+atopcase_fn_remove(atopcase_fn_cb_t cb)
+{
+	uint_t i;
+
+	mutex_enter(&atopcase_fn_lock);
+	for (i = 0; i < ATOPCASE_FN_LISTENERS; i++) {
+		if (atopcase_fn_more[i] == cb)
+			atopcase_fn_more[i] = NULL;
+	}
+	mutex_exit(&atopcase_fn_lock);
+}
+
 void
 atopcase_fn_register(atopcase_fn_cb_t cb)
 {
@@ -253,8 +294,14 @@ atopcase_fn_report(boolean_t fn)
 	mutex_enter(&atopcase_fn_lock);
 	if (fn != atopcase_fn_state) {
 		atopcase_fn_state = fn;
+		uint_t i;
+
 		if (atopcase_fn_cb != NULL)
 			atopcase_fn_cb(fn);
+		for (i = 0; i < ATOPCASE_FN_LISTENERS; i++) {
+			if (atopcase_fn_more[i] != NULL)
+				atopcase_fn_more[i](fn);
+		}
 	}
 	mutex_exit(&atopcase_fn_lock);
 }

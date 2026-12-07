@@ -79,8 +79,16 @@ GTAR=			/usr/bin/gtar
 # Linux hid-apple) through /dev/appletb/ctl settings version 2 and
 # appletbctl kbd-backlight; 23512.9: /dev/appletb/keys, a virtual
 # keyboard on the 8102's instance for the keys of the bar the host draws
-# (appletb-dock), the counterpart of tiny-dfr's uinput device
-PKG_VERSION=		$(OSNET_VERSION).9
+# (appletb-dock), the counterpart of tiny-dfr's uinput device;
+# 23512.10: the T1's Touch Bar drawn by the host (the iBridge's second
+# configuration): appletbfb binds its digitizer and display with the T1's
+# protocol differences (endpoint halt cleared, answer preambles read over,
+# the previous frame's timestamp) and sends macOS's wake requests
+# (appletbfb_t1_activate); appletb binds the light sensor interface there
+# and is the virtual keyboard of /dev/appletb/keys; Fn from atopcase's
+# listeners (atopcase 23512.3); appletb-display(8) selects the T1's
+# configuration too
+PKG_VERSION=		$(OSNET_VERSION).10
 REPO?=			$(HOME)/oi-local-repo
 # the publish gate (tools/oi-manifest-gate.sh): new version, no
 # build-host paths or names
@@ -92,6 +100,15 @@ GATE?=		$(HOME)/src/oi-userland/tools/oi-manifest-gate
 # prtconf -v (usb-raw-cfg-descriptors) on 2026-12-06.
 TB_IF?=			2
 ALS_IF?=		3
+# The iBridge's second configuration (bConfigurationValue 2, cfgadm
+# configuration index 1): digitizer 2, display 3 (class 0x10), light
+# sensor 6; camera 0 and 1, CDC-NCM 4 and 5, Secure Enclave 7.  From the
+# MacBookPro13,2's descriptors (github.com/Seborider/mbp-t1-touchbar
+# docs/protocol.md); to be checked on the MacBookPro14,3 when that
+# configuration is first selected (prtconf -v).
+T1_TOUCH_IF?=		2
+T1_DISP_IF?=		3
+T1_ALS_IF?=		6
 
 BUILD_DIR=		$(CURDIR)/build
 HDR_DIR=		$(BUILD_DIR)/$(COMPONENT_SRC)/usr/src/uts
@@ -239,6 +256,8 @@ publish: check
 	/usr/sbin/svccfg validate files/appletb-settings.xml
 	/usr/bin/pkgmogrify -D PKG_VERSION=$(PKG_VERSION) \
 	    -D OSNET_VERSION=$(OSNET_VERSION) -D ALS_IF=$(ALS_IF) -D TB_IF=$(TB_IF) \
+	    -D T1_TOUCH_IF=$(T1_TOUCH_IF) -D T1_DISP_IF=$(T1_DISP_IF) \
+	    -D T1_ALS_IF=$(T1_ALS_IF) \
 	    -D COMPONENT_LICENSE="$(COMPONENT_LICENSE)" \
 	    $(COMPONENT_NAME).p5m > $(BUILD_DIR)/manifest
 	/usr/bin/pkglint $(BUILD_DIR)/manifest

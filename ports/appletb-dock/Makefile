@@ -46,7 +46,9 @@ GATE?=			$(HOME)/src/oi-userland/tools/oi-manifest-gate
 # mode=fn the other way round, Esc only without a physical one), the apps
 # as a layer behind the apps key, keys through /dev/appletb/keys (appletb
 # 23512.9), /etc/appletb/dock.conf, appletb-dock(8)
-PKG_VERSION=		$(COMPONENT_VERSION)-2026.0.0.3
+# 1.0-2026.0.0.4: the T1 Touch Bar (appletb 23512.10): unit test of the
+# T1 digitizer's reports (no report id, X 0..32767, Y 0..127)
+PKG_VERSION=		$(COMPONENT_VERSION)-2026.0.0.4
 
 all: $(BUILD_DIR)/.built
 

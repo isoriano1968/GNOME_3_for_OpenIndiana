@@ -14,8 +14,9 @@
  */
 
 /*
- * appletbfb: the Touch Bar of the T2 MacBook Pros (2018-2020) as a
- * display that the host draws, and its digitizer.
+ * appletbfb: the Touch Bar of the T2 MacBook Pros (2018-2020) and of the
+ * T1 MacBook Pros (2016-2017) as a display that the host draws, and its
+ * digitizer.
  *
  * The Touch Bar device behind the T2 (USB 05ac:8302, through applebce)
  * has two configurations.  In the first (the default) it has one HID
@@ -65,6 +66,30 @@
  *
  * The protocol encoding is in appletbfb_proto.c (unit tested on the
  * build host); the Linux sources were a hardware description only.
+ *
+ * The T1 (23512.10): the Apple T1 "iBridge" (USB 05ac:8600) has the same
+ * display and digitizer in its second configuration (bConfigurationValue
+ * 2, cfgadm configuration index 1), as interfaces 3 (class 0x10, bulk OUT
+ * 0x02, bulk IN 0x85) and 2 (the digitizer, interrupt IN 0x83, ten
+ * fingers, X 0-32767, Y 0-127, 52-byte reports without a report id, no
+ * feature reports), next to the camera (0, 1), a CDC-NCM link (4, 5), the
+ * light sensor interface (6, appletb) and the Secure Enclave (7).  As
+ * the T1 patch of appletbdrm (github.com/Seborider/mbp-t1-touchbar,
+ * tested on a MacBookPro13,2; a hardware description only) the display
+ * speaks the T2's protocol with three differences, all taken only when
+ * the device is the 8600:
+ *   - both bulk endpoints get CLEAR_FEATURE(ENDPOINT_HALT) before the
+ *     first GET_INFORMATION (the pipes may be halted or hold a stale
+ *     transfer of an earlier configuration);
+ *   - every answer is preceded by a 16-byte preamble transfer: an IN
+ *     transfer of another length than the expected answer is read over,
+ *     up to ATBFB_T1_ATTEMPTS transfers per answer;
+ *   - UPDATE_COMPLETE carries the previous frame's timestamp, so it is
+ *     not compared.
+ * And the panel stays dark until the host replays the wake requests
+ * macOS sends (atbfb_t1_activate(), after the display's set-up; which of
+ * them are needed is not known, appletbfb_t1_activate selects them).
+ * The Fn state comes from atopcase(4D), the T1 Macs' SPI keyboard.
  */
 
 #define	USBDRV_MAJOR_VER	2
@@ -112,6 +137,40 @@
 
 #define	ATBFB_NEV		128	/* touch event ring */
 
+#define	ATBFB_VID		0x05ac
+#define	ATBFB_PID_T1		0x8600	/* the T1 iBridge */
+#define	ATBFB_T1_ATTEMPTS	8	/* IN transfers per answer */
+#define	ATBFB_T1_IN_MAX		512	/* a high-speed bulk packet */
+
+/*
+ * The T1 wake requests, as macOS sends them (the T1 patch's
+ * touchbar-activate, frames 904-909 of a MacBookPro13,2 capture), one bit
+ * each, all on by default (/etc/system "set appletbfb:appletbfb_t1_activate
+ * = 0x..." to find out which are needed):
+ *   0x1  class request 0x8a (CDC-NCM SET_CRC_MODE, value 0) to the
+ *        CDC-NCM control interface (4);
+ *   0x2  SET_REPORT feature report 3, 03 02 f4 01 and 11 zero bytes, to
+ *        the light sensor interface (6);
+ *   0x4  SET_FEATURE(DEVICE_REMOTE_WAKEUP) to the device;
+ *   0x8  SET_INTERFACE alternate setting 1 of the CDC-NCM data interface
+ *        (5).
+ * The detach undoes 0x8 and 0x4 (alternate setting 0, CLEAR_FEATURE), as
+ * macOS does before sleep.
+ */
+#define	ATBFB_T1_ACT_CRC	0x1
+#define	ATBFB_T1_ACT_REPORT	0x2
+#define	ATBFB_T1_ACT_WAKEUP	0x4
+#define	ATBFB_T1_ACT_ALT	0x8
+int appletbfb_t1_activate = 0xf;
+
+#define	CDC_CLASS_COMM		0x02
+#define	CDC_SUBCLASS_NCM	0x0d
+#define	CDC_CLASS_DATA		0x0a
+#define	CDC_REQ_SET_CRC_MODE	0x8a
+#define	USAGE_APPLE_APP		0xff120001	/* light sensor interface */
+#define	ATBFB_T1_REPORT_ID	3
+#define	ATBFB_T1_REPORT_LEN	15
+
 typedef struct atbfb {
 	dev_info_t		*fb_dip;
 	int			fb_inst;
@@ -121,6 +180,9 @@ typedef struct atbfb {
 	kcondvar_t		fb_cv;
 	boolean_t		fb_open;
 	boolean_t		fb_gone;	/* disconnected */
+	boolean_t		fb_t1;		/* the T1 iBridge (8600) */
+	int			fb_t1_done;	/* wake requests that went */
+	int			fb_t1_data_if;	/* CDC-NCM data, -1 none */
 
 	/* display */
 	usb_pipe_handle_t	fb_out_ph;
@@ -152,6 +214,8 @@ static void *atbfb_statep;
 /* the touch instance that receives applebce's Fn (one Touch Bar) */
 static kmutex_t atbfb_fn_lock;
 static atbfb_t *atbfb_fn_inst;
+
+static int atbfb_get_rdesc_if(atbfb_t *, int, mblk_t **);
 
 /* minors: one per instance, named after its role */
 #define	ATBFB_MINOR(i)		((minor_t)(i))
@@ -199,6 +263,13 @@ atbfb_bulk_in(atbfb_t *fb, size_t len, mblk_t **mpp)
 	int rv;
 
 	*mpp = NULL;
+	/*
+	 * The T1 may send a transfer of another length than the answer
+	 * (its preamble, a stale answer): room for one whole packet, so a
+	 * longer one is read and passed over, not a babble error
+	 */
+	if (fb->fb_t1)
+		len = MAX(len, ATBFB_T1_IN_MAX);
 	if ((req = usb_alloc_bulk_req(fb->fb_dip, len, USB_FLAGS_SLEEP)) ==
 	    NULL)
 		return (ENOMEM);
@@ -223,7 +294,9 @@ atbfb_bulk_in(atbfb_t *fb, size_t len, mblk_t **mpp)
 /*
  * appletbdrm_read_response(): an answer of exactly len bytes with message
  * msg; one REDY before it is read over (the device's first answer after
- * the configuration is set).  The caller frees *mpp on success.
+ * the configuration is set).  The T1: transfers of another length (the
+ * 16-byte preamble before every answer) are read over too, up to
+ * ATBFB_T1_ATTEMPTS transfers in all.  The caller frees *mpp on success.
  */
 static int
 atbfb_read_response(atbfb_t *fb, size_t len, uint32_t msg, mblk_t **mpp)
@@ -231,11 +304,29 @@ atbfb_read_response(atbfb_t *fb, size_t len, uint32_t msg, mblk_t **mpp)
 	boolean_t ready_seen = B_FALSE;
 	mblk_t *mp;
 	uint32_t got;
+	uint_t n = 0;
 	int rv;
 
 	for (;;) {
 		if ((rv = atbfb_bulk_in(fb, len, &mp)) != 0)
 			return (rv);
+		n++;
+		if (fb->fb_t1 && MBLKL(mp) != len) {
+			if (fb->fb_nlog < 6) {
+				fb->fb_nlog++;
+				dev_err(fb->fb_dip, CE_CONT, "?T1: %lu byte "
+				    "transfer read over (answer %lu bytes)\n",
+				    (ulong_t)MBLKL(mp), (ulong_t)len);
+			}
+			freemsg(mp);
+			if (n >= ATBFB_T1_ATTEMPTS) {
+				dev_err(fb->fb_dip, CE_CONT, "?T1: no answer "
+				    "of %lu bytes in %u transfers\n",
+				    (ulong_t)len, n);
+				return (EBADMSG);
+			}
+			continue;
+		}
 		got = atbfb_response_msg(mp->b_rptr, MBLKL(mp));
 		if (got == ATBFB_MSG_REDY && !ready_seen) {
 			ready_seen = B_TRUE;
@@ -366,8 +457,11 @@ atbfb_flush(atbfb_t *fb, const appletbfb_flush_t *af, int mode)
 	if ((rv = atbfb_bulk_out(fb, req)) == 0 &&
 	    (rv = atbfb_read_response(fb, ATBFB_UPD_RESP_LEN,
 	    ATBFB_MSG_UDCL, &resp)) == 0) {
-		if ((e = atbfb_check_update(resp->b_rptr, MBLKL(resp), ts)) !=
-		    0) {
+		e = atbfb_check_update(resp->b_rptr, MBLKL(resp), ts);
+		/* the T1 answers with the previous frame's timestamp */
+		if (fb->fb_t1 && e == ATBFB_E_STAMP)
+			e = 0;
+		if (e != 0) {
 			/* appletbdrm logs it and goes on */
 			dev_err(fb->fb_dip, CE_CONT, "?update answer: check "
 			    "%d\n", e);
@@ -409,6 +503,25 @@ atbfb_display_init(atbfb_t *fb)
 		    NULL, NULL);
 		fb->fb_out_ph = NULL;
 		return (EIO);
+	}
+	/*
+	 * The T1: both endpoints out of a halt and back to DATA0 on both
+	 * sides before the first transfer (appletbdrm's T1 usb_clear_halt();
+	 * the pipes were just opened, so the host's toggles are DATA0 too)
+	 */
+	if (fb->fb_t1) {
+		if (usb_clr_feature(fb->fb_dip, USB_DEV_REQ_RCPT_EP,
+		    USB_EP_HALT, out->ep_descr.bEndpointAddress,
+		    USB_FLAGS_SLEEP, NULL, NULL) != USB_SUCCESS)
+			dev_err(fb->fb_dip, CE_CONT, "?T1: bulk OUT 0x%02x: "
+			    "no CLEAR_FEATURE(HALT)\n",
+			    out->ep_descr.bEndpointAddress);
+		if (usb_clr_feature(fb->fb_dip, USB_DEV_REQ_RCPT_EP,
+		    USB_EP_HALT, in->ep_descr.bEndpointAddress,
+		    USB_FLAGS_SLEEP, NULL, NULL) != USB_SUCCESS)
+			dev_err(fb->fb_dip, CE_CONT, "?T1: bulk IN 0x%02x: "
+			    "no CLEAR_FEATURE(HALT)\n",
+			    in->ep_descr.bEndpointAddress);
 	}
 	{
 		size_t max = 0;
@@ -464,6 +577,147 @@ fail:
 }
 
 /*
+ * The T1's wake requests (appletbfb_t1_activate)
+ */
+static int
+atbfb_ctrl_out(atbfb_t *fb, uchar_t type, uchar_t req, uint16_t value,
+    uint16_t index, const uint8_t *data, uint16_t len)
+{
+	usb_ctrl_setup_t setup;
+	usb_cr_t cr = USB_CR_OK;
+	usb_cb_flags_t cbf;
+	mblk_t *mp = NULL;
+	int rv;
+
+	if (len > 0) {
+		if ((mp = allocb(len, BPRI_HI)) == NULL)
+			return (ENOMEM);
+		bcopy(data, mp->b_wptr, len);
+		mp->b_wptr += len;
+	}
+	bzero(&setup, sizeof (setup));
+	setup.bmRequestType = type;
+	setup.bRequest = req;
+	setup.wValue = value;
+	setup.wIndex = index;
+	setup.wLength = len;
+	rv = usb_pipe_ctrl_xfer_wait(fb->fb_dev_data->dev_default_ph, &setup,
+	    &mp, &cr, &cbf, 0);
+	freemsg(mp);
+	if (rv != USB_SUCCESS) {
+		dev_err(fb->fb_dip, CE_CONT, "?T1: request 0x%02x/0x%02x "
+		    "value 0x%x index %u: rv %d cr %d\n", type, req, value,
+		    index, rv, cr);
+		return (EIO);
+	}
+	return (0);
+}
+
+/*
+ * The interfaces of the T1's second configuration that the wake requests
+ * go to, by their class (not by number): the CDC-NCM control and data
+ * interfaces and the light sensor interface (HID, application
+ * 0xff120001).  -1 where there is none.
+ */
+static void
+atbfb_t1_find(atbfb_t *fb, int *ncm, int *data, int *als)
+{
+	usb_cfg_data_t *cfg = fb->fb_dev_data->dev_curr_cfg;
+	uint_t i;
+
+	*ncm = *data = *als = -1;
+	for (i = 0; i < cfg->cfg_n_if; i++) {
+		usb_if_data_t *ifd = &cfg->cfg_if[i];
+		usb_if_descr_t *id;
+		mblk_t *mp;
+
+		if (ifd->if_n_alt == 0 || ifd->if_alt == NULL)
+			continue;
+		id = &ifd->if_alt[0].altif_descr;
+		if (id->bInterfaceClass == CDC_CLASS_COMM &&
+		    id->bInterfaceSubClass == CDC_SUBCLASS_NCM && *ncm < 0)
+			*ncm = id->bInterfaceNumber;
+		else if (id->bInterfaceClass == CDC_CLASS_DATA &&
+		    ifd->if_n_alt > 1 && *data < 0)
+			*data = id->bInterfaceNumber;
+		else if (id->bInterfaceClass == ATBFB_CLASS_HID && *als < 0 &&
+		    atbfb_get_rdesc_if(fb, id->bInterfaceNumber, &mp) == 0) {
+			if (appletb_app_usage(mp->b_rptr, MBLKL(mp)) ==
+			    USAGE_APPLE_APP)
+				*als = id->bInterfaceNumber;
+			freemsg(mp);
+		}
+	}
+}
+
+/*
+ * After the display's set-up, as macOS on wake: without these the panel
+ * stays dark while frames are sent and answered.  Each request is tried
+ * once; a failure is logged and the next one still goes.  The alternate
+ * setting is a plain SET_INTERFACE on the default pipe: no driver has the
+ * CDC-NCM data interface (usb_set_alt_if() is for the interface's own
+ * driver) and none of its endpoints is open, as Linux's activation
+ * claims it through usbfs only to send this.
+ */
+static void
+atbfb_t1_activate(atbfb_t *fb)
+{
+	static const uint8_t report[ATBFB_T1_REPORT_LEN] = {
+		ATBFB_T1_REPORT_ID, 0x02, 0xf4, 0x01
+	};
+	int want = appletbfb_t1_activate;
+	int ncm, data, als;
+
+	fb->fb_t1_done = 0;
+	fb->fb_t1_data_if = -1;
+	if (want == 0)
+		return;
+	atbfb_t1_find(fb, &ncm, &data, &als);
+	dev_err(fb->fb_dip, CE_CONT, "?T1: wake requests 0x%x: CDC-NCM %d, "
+	    "data %d, light sensor %d\n", want, ncm, data, als);
+	if ((want & ATBFB_T1_ACT_CRC) && ncm >= 0 &&
+	    atbfb_ctrl_out(fb, USB_DEV_REQ_HOST_TO_DEV |
+	    USB_DEV_REQ_TYPE_CLASS | USB_DEV_REQ_RCPT_IF,
+	    CDC_REQ_SET_CRC_MODE, 0, (uint16_t)ncm, NULL, 0) == 0)
+		fb->fb_t1_done |= ATBFB_T1_ACT_CRC;
+	if ((want & ATBFB_T1_ACT_REPORT) && als >= 0 &&
+	    atbfb_ctrl_out(fb, USB_DEV_REQ_HOST_TO_DEV |
+	    USB_DEV_REQ_TYPE_CLASS | USB_DEV_REQ_RCPT_IF,
+	    HID_REQ_SET_REPORT, (REPORT_FEATURE << 8) | ATBFB_T1_REPORT_ID,
+	    (uint16_t)als, report, sizeof (report)) == 0)
+		fb->fb_t1_done |= ATBFB_T1_ACT_REPORT;
+	if ((want & ATBFB_T1_ACT_WAKEUP) &&
+	    atbfb_ctrl_out(fb, USB_DEV_REQ_HOST_TO_DEV |
+	    USB_DEV_REQ_TYPE_STANDARD | USB_DEV_REQ_RCPT_DEV,
+	    USB_REQ_SET_FEATURE, USB_DEV_REMOTE_WAKEUP, 0, NULL, 0) == 0)
+		fb->fb_t1_done |= ATBFB_T1_ACT_WAKEUP;
+	if ((want & ATBFB_T1_ACT_ALT) && data >= 0 &&
+	    atbfb_ctrl_out(fb, USB_DEV_REQ_HOST_TO_DEV |
+	    USB_DEV_REQ_TYPE_STANDARD | USB_DEV_REQ_RCPT_IF,
+	    USB_REQ_SET_IF, 1, (uint16_t)data, NULL, 0) == 0) {
+		fb->fb_t1_done |= ATBFB_T1_ACT_ALT;
+		fb->fb_t1_data_if = data;
+	}
+	dev_err(fb->fb_dip, CE_CONT, "?T1: wake requests sent: 0x%x\n",
+	    fb->fb_t1_done);
+}
+
+/* macOS's sleep counterpart, at detach: alternate setting 0, no wakeup */
+static void
+atbfb_t1_deactivate(atbfb_t *fb)
+{
+	if ((fb->fb_t1_done & ATBFB_T1_ACT_ALT) && fb->fb_t1_data_if >= 0)
+		(void) atbfb_ctrl_out(fb, USB_DEV_REQ_HOST_TO_DEV |
+		    USB_DEV_REQ_TYPE_STANDARD | USB_DEV_REQ_RCPT_IF,
+		    USB_REQ_SET_IF, 0, (uint16_t)fb->fb_t1_data_if, NULL, 0);
+	if (fb->fb_t1_done & ATBFB_T1_ACT_WAKEUP)
+		(void) atbfb_ctrl_out(fb, USB_DEV_REQ_HOST_TO_DEV |
+		    USB_DEV_REQ_TYPE_STANDARD | USB_DEV_REQ_RCPT_DEV,
+		    USB_REQ_CLEAR_FEATURE, USB_DEV_REMOTE_WAKEUP, 0, NULL, 0);
+	fb->fb_t1_done = 0;
+}
+
+/*
  * The touch event ring
  */
 static void
@@ -503,7 +757,10 @@ atbfb_ev_wake(atbfb_t *fb)
 	mutex_enter(&fb->fb_lock);
 }
 
-/* applebce's Fn function (its task queue, applebce_kp_lock held) */
+/*
+ * The Fn function: applebce's (its task queue, applebce_kp_lock held) on
+ * the T2, atopcase's (its soft interrupt, atopcase_fn_lock held) on the T1
+ */
 static void
 atbfb_fn_changed(boolean_t held)
 {
@@ -541,13 +798,17 @@ atbfb_fn_attach(atbfb_t *fb)
 	atbfb_fn_inst = fb;
 	mutex_exit(&atbfb_fn_lock);
 
-	if ((atbfb_bce_mod = ddi_modopen("drv/applebce", KRTLD_MODE_FIRST,
-	    &err)) == NULL)
+	/*
+	 * The internal keyboard's driver: applebce on a T2 Mac, atopcase
+	 * (23512.3 and later: atopcase_fn_add()) on a T1 Mac
+	 */
+	if ((atbfb_bce_mod = ddi_modopen(fb->fb_t1 ? "drv/atopcase" :
+	    "drv/applebce", KRTLD_MODE_FIRST, &err)) == NULL)
 		goto none;
-	add = (atbfb_fn_add_t)ddi_modsym(atbfb_bce_mod, "applebce_fn_add",
-	    &err);
-	atbfb_fn_rm = (atbfb_fn_rm_t)ddi_modsym(atbfb_bce_mod,
-	    "applebce_fn_remove", &err);
+	add = (atbfb_fn_add_t)ddi_modsym(atbfb_bce_mod, fb->fb_t1 ?
+	    "atopcase_fn_add" : "applebce_fn_add", &err);
+	atbfb_fn_rm = (atbfb_fn_rm_t)ddi_modsym(atbfb_bce_mod, fb->fb_t1 ?
+	    "atopcase_fn_remove" : "applebce_fn_remove", &err);
 	if (add == NULL || atbfb_fn_rm == NULL || add(atbfb_fn_changed) != 0) {
 		(void) ddi_modclose(atbfb_bce_mod);
 		atbfb_bce_mod = NULL;
@@ -557,8 +818,9 @@ atbfb_fn_attach(atbfb_t *fb)
 	fb->fb_fn_reg = B_TRUE;
 	return;
 none:
-	dev_err(fb->fb_dip, CE_CONT, "?no Fn listener in applebce "
-	    "(23512.5 or later): no Fn events\n");
+	dev_err(fb->fb_dip, CE_CONT, "?no Fn listener in %s: no Fn "
+	    "events\n", fb->fb_t1 ? "atopcase (23512.3 or later)" :
+	    "applebce (23512.5 or later)");
 	mutex_enter(&atbfb_fn_lock);
 	atbfb_fn_inst = NULL;
 	mutex_exit(&atbfb_fn_lock);
@@ -618,21 +880,22 @@ atbfb_intr_exc_cb(usb_pipe_handle_t ph, usb_intr_req_t *req)
 	usb_free_intr_req(req);
 }
 
-/* GET_DESCRIPTOR(report) of our interface */
+/* GET_DESCRIPTOR(report) of HID interface ifno; the caller frees *mpp */
 static int
-atbfb_get_rdesc(atbfb_t *fb)
+atbfb_get_rdesc_if(atbfb_t *fb, int ifno, mblk_t **mpp)
 {
 	usb_ctrl_setup_t setup;
 	usb_cr_t cr;
 	usb_cb_flags_t cbf;
 	mblk_t *mp = NULL;
 
+	*mpp = NULL;
 	bzero(&setup, sizeof (setup));
 	setup.bmRequestType = USB_DEV_REQ_DEV_TO_HOST |
 	    USB_DEV_REQ_TYPE_STANDARD | USB_DEV_REQ_RCPT_IF;
 	setup.bRequest = USB_REQ_GET_DESCR;
 	setup.wValue = HID_DESCR_REPORT << 8;
-	setup.wIndex = (uint16_t)fb->fb_dev_data->dev_curr_if;
+	setup.wIndex = (uint16_t)ifno;
 	setup.wLength = APPLETBFB_RDESC_MAX;
 	setup.attrs = USB_ATTRS_SHORT_XFER_OK;
 	if (usb_pipe_ctrl_xfer_wait(fb->fb_dev_data->dev_default_ph, &setup,
@@ -641,6 +904,18 @@ atbfb_get_rdesc(atbfb_t *fb)
 		freemsg(mp);
 		return (EIO);
 	}
+	*mpp = mp;
+	return (0);
+}
+
+/* GET_DESCRIPTOR(report) of our interface */
+static int
+atbfb_get_rdesc(atbfb_t *fb)
+{
+	mblk_t *mp;
+
+	if (atbfb_get_rdesc_if(fb, fb->fb_dev_data->dev_curr_if, &mp) != 0)
+		return (EIO);
 	fb->fb_rdesc_len = MBLKL(mp);
 	fb->fb_rdesc = kmem_alloc(fb->fb_rdesc_len, KM_SLEEP);
 	bcopy(mp->b_rptr, fb->fb_rdesc, fb->fb_rdesc_len);
@@ -1083,6 +1358,10 @@ atbfb_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
 	mutex_init(&fb->fb_lock, NULL, MUTEX_DRIVER,
 	    fb->fb_dev_data->dev_iblock_cookie);
 	cv_init(&fb->fb_cv, NULL, CV_DRIVER, NULL);
+	fb->fb_t1 = fb->fb_dev_data->dev_descr != NULL &&
+	    fb->fb_dev_data->dev_descr->idVendor == ATBFB_VID &&
+	    fb->fb_dev_data->dev_descr->idProduct == ATBFB_PID_T1;
+	fb->fb_t1_data_if = -1;
 
 	id = NULL;
 	{
@@ -1101,6 +1380,8 @@ atbfb_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
 	if (id != NULL && id->bInterfaceClass == ATBFB_CLASS_AV) {
 		fb->fb_role = ATBFB_ROLE_DISPLAY;
 		rv = atbfb_display_init(fb);
+		if (rv == 0 && fb->fb_t1)
+			atbfb_t1_activate(fb);
 	} else if (id != NULL && id->bInterfaceClass == ATBFB_CLASS_HID) {
 		fb->fb_role = ATBFB_ROLE_TOUCH;
 		rv = atbfb_touch_init(fb);
@@ -1114,6 +1395,8 @@ atbfb_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
 	if (rv != 0 || ddi_create_minor_node(dip,
 	    fb->fb_role == ATBFB_ROLE_DISPLAY ? "display" : "touch", S_IFCHR,
 	    ATBFB_MINOR(instance), DDI_PSEUDO, 0) != DDI_SUCCESS) {
+		if (fb->fb_t1_done != 0)
+			atbfb_t1_deactivate(fb);
 		atbfb_teardown(fb);
 		cv_destroy(&fb->fb_cv);
 		mutex_destroy(&fb->fb_lock);
@@ -1151,8 +1434,11 @@ atbfb_detach(dev_info_t *dip, ddi_detach_cmd_t cmd)
 	}
 	mutex_exit(&fb->fb_lock);
 	/* appletbdrm's shutdown: the picture would persist */
-	if (fb->fb_role == ATBFB_ROLE_DISPLAY && !fb->fb_gone)
+	if (fb->fb_role == ATBFB_ROLE_DISPLAY && !fb->fb_gone) {
 		(void) atbfb_clear(fb);
+		if (fb->fb_t1_done != 0)
+			atbfb_t1_deactivate(fb);
+	}
 	usb_unregister_hotplug_cbs(dip);
 	ddi_remove_minor_node(dip, NULL);
 	atbfb_teardown(fb);
@@ -1221,7 +1507,7 @@ static struct dev_ops atbfb_dev_ops = {
 
 static struct modldrv atbfb_modldrv = {
 	.drv_modops = &mod_driverops,
-	.drv_linkinfo = "Apple T2 Touch Bar display",
+	.drv_linkinfo = "Apple Touch Bar display (T1, T2)",
 	.drv_dev_ops = &atbfb_dev_ops
 };
 

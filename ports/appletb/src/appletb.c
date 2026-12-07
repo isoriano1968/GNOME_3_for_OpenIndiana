@@ -50,6 +50,16 @@
  * left the Touch Bar interface to hid(4D) and drove it from the light
  * sensor's interface over the shared default pipe.
  *
+ * The T1's second configuration (bConfigurationValue 2, cfgadm
+ * configuration index 1, selected by appletb-display(8)) is the Touch
+ * Bar drawn by the host: the camera (0, 1), a digitizer (2) and the
+ * display (3) for appletbfb(4D), a CDC-NCM link (4, 5), the light sensor
+ * interface again (6) and the Secure Enclave (7); there is no keyboard
+ * interface.  This driver then binds the light sensor interface only: it
+ * sends the display state (the panel's power, feature report 2) and, as
+ * the T2 backlight device's instance does, is the virtual keyboard of
+ * /dev/appletb/keys for the drawing daemon (23512.10).
+ *
  * Tunables (/etc/system "set appletb:appletb_mode = 1"):
  *   appletb_mode     0-3 as above, default 2 (special keys, as Linux
  *                    appletb-kbd).
@@ -759,6 +769,31 @@ appletb_disconnect(dev_info_t *dip)
 #define	APPLETB_PID_RECOVERY	0x1281
 #define	APPLETB_PID_T2_KBD	0x8302	/* T2: Touch Bar display + keys */
 #define	APPLETB_PID_T2_BL	0x8102	/* T2: Touch Bar backlight */
+#define	APPLETB_CLASS_AV	0x10	/* the display of a host-drawn bar */
+
+/*
+ * The current configuration has the Touch Bar display interface (class
+ * 0x10): the host draws the bar and no interface sends its key presses
+ * (the T1's and the 8302's second configuration).
+ */
+static boolean_t
+appletb_host_draws(appletb_t *atb)
+{
+	usb_cfg_data_t *cfg = atb->atb_dev_data->dev_curr_cfg;
+	uint_t i;
+
+	if (cfg == NULL)
+		return (B_FALSE);
+	for (i = 0; i < cfg->cfg_n_if; i++) {
+		usb_if_data_t *ifd = &cfg->cfg_if[i];
+
+		if (ifd->if_n_alt > 0 && ifd->if_alt != NULL &&
+		    ifd->if_alt[0].altif_descr.bInterfaceClass ==
+		    APPLETB_CLASS_AV)
+			return (B_TRUE);
+	}
+	return (B_FALSE);
+}
 
 static boolean_t
 appletb_t1_recovery(usb_client_dev_data_t *dd)
@@ -784,6 +819,7 @@ appletb_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
 {
 	int instance = ddi_get_instance(dip);
 	appletb_t *atb;
+	boolean_t t1_vkbd;
 	uint_t i;
 
 	switch (cmd) {
@@ -886,9 +922,21 @@ appletb_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
 	}
 	(void) ddi_create_minor_node(dip, "ctl", S_IFCHR,
 	    APPLETB_MINOR_CTL(instance), DDI_PSEUDO, 0);
-	/* the T2 backlight device: its interrupt IN read, as usbhid does */
-	if (atb->atb_t2 && atb->atb_dev_data->dev_descr->idProduct ==
-	    APPLETB_PID_T2_BL && appletb_drain_start(atb) != 0)
+	/*
+	 * The T1's light sensor interface while the host draws the bar
+	 * (its second configuration): the keys of /dev/appletb/keys are
+	 * this instance's, as on the T2's backlight device
+	 */
+	t1_vkbd = !atb->atb_t2 && atb->atb_disp_if >= 0 &&
+	    atb->atb_disp_if == atb->atb_own_if && atb->atb_tb_if < 0 &&
+	    appletb_host_draws(atb);
+	/*
+	 * The T2 backlight device and the T1 light sensor interface of a
+	 * host-drawn bar: the interrupt IN read, as usbhid does for Linux
+	 * hid-appletb-bl
+	 */
+	if (((atb->atb_t2 && atb->atb_dev_data->dev_descr->idProduct ==
+	    APPLETB_PID_T2_BL) || t1_vkbd) && appletb_drain_start(atb) != 0)
 		dev_err(dip, CE_CONT, "?backlight device: no interrupt IN\n");
 	/* the Touch Bar's keys (T1, T2): this driver is their keyboard */
 	if (atb->atb_tb_if >= 0 && atb->atb_tb_if == atb->atb_own_if &&
@@ -899,8 +947,8 @@ appletb_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
 	 * keyboard on the T2 backlight device's instance, which is there
 	 * in both configurations of the 8302.
 	 */
-	if (atb->atb_t2 && atb->atb_dev_data->dev_descr->idProduct ==
-	    APPLETB_PID_T2_BL && appletb_vkbd_setup(atb) != 0)
+	if (((atb->atb_t2 && atb->atb_dev_data->dev_descr->idProduct ==
+	    APPLETB_PID_T2_BL) || t1_vkbd) && appletb_vkbd_setup(atb) != 0)
 		dev_err(dip, CE_WARN, "!touch bar keys: no keys node");
 	/* the Touch Bar's mode: Fn of the internal keyboard switches it */
 	if (atb->atb_tb_if >= 0)

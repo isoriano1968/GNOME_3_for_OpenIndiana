@@ -13,7 +13,8 @@
 #
 # appletb-display [status | custom | keys]
 #
-# What the T2 Touch Bar (USB 05ac:8302, behind applebce) shows:
+# What the Touch Bar shows, on the T2 (USB 05ac:8302, behind applebce)
+# and on the T1 (the iBridge, USB 05ac:8600):
 #   keys    the T2 draws Esc/F-keys or the media keys itself (the device's
 #           first configuration; appletb's mode and Fn switch them)
 #   custom  the host draws it: the second configuration, with the display
@@ -25,6 +26,14 @@
 # resets the device.  While the Touch Bar's keys are linked under the
 # console keyboard the reset may be refused: the choice then takes effect
 # at the next boot.  Root (Mac Input Settings profile).
+#
+# The T1 (23512.10): the configuration is the whole iBridge's, the
+# FaceTime camera's interfaces included (they are in both).  Its first
+# configuration has the Touch Bar's keys; the second (index 1,
+# bConfigurationValue 2) the display and digitizer for appletbfb(4D) and
+# the light sensor interface (appletb, /dev/appletb/keys) but no keyboard
+# interface: the keys then come from appletb-dock only.  The third
+# (index 2, keys and a network link) is never chosen here.
 
 PATH=/usr/sbin:/usr/bin
 export PATH
@@ -34,11 +43,19 @@ usage() {
 	exit 2
 }
 
-# the attachment point of the Touch Bar display device
+# the attachment point of the Touch Bar display device: the T2's Touch
+# Bar Display, or the T1's iBridge
 ap=`cfgadm -l -a -s "cols=ap_id:info,noheadings" 2>/dev/null | \
     awk '/Product: Touch Bar Display/ { print $1; exit }'`
+pid=0x8302
 if [ -z "$ap" ]; then
-	echo "appletb-display: no Touch Bar display device (T2 Macs only)" >&2
+	ap=`cfgadm -l -a -s "cols=ap_id:info,noheadings" 2>/dev/null | \
+	    awk '/Mfg: Apple Inc\. +Product: iBridge / { print $1; exit }'`
+	pid=0x8600
+fi
+if [ -z "$ap" ]; then
+	echo "appletb-display: no Touch Bar display device (T1 and T2" \
+	    "Macs only)" >&2
 	exit 1
 fi
 info=`cfgadm -l -s "cols=info,noheadings" "$ap" 2>/dev/null`
@@ -67,7 +84,7 @@ if cfgadm -y -x usb_config -o config=$want "$ap"; then
 	exit 0
 fi
 # usb_config saves the choice before it resets the device
-if grep -i "idproduct=0x8302 .*cfgndx=0x$want " \
+if grep -i "idproduct=$pid .*cfgndx=0x$want " \
     /etc/usb/config_map.conf \
     >/dev/null 2>&1; then
 	echo "appletb-display: $1 from the next boot (the device is in use)"
