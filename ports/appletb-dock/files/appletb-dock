@@ -86,7 +86,10 @@ ATB_IOC_GET = ATB_IOC | 1
 ATB_FMT = "<Iiii4i"
 ATB_BRIGHT_ON = 2
 
-# landscape geometry and tiny-dfr's look
+# landscape geometry and tiny-dfr's look.  The bar's length comes from
+# the display (APPLETBFB_IOC_INFO), as tiny-dfr takes the DRM mode size:
+# 2008 pixels on the MacBookPro16,1; BAR_W is only the default for the
+# unit tests and the PNG.
 BAR_W, BAR_H = 2170, 60
 SPACING = 16                    # tiny-dfr BUTTON_SPACING_PX
 RADIUS = 8.0
@@ -846,7 +849,8 @@ class Dock:
         self.xwin = XWin()
         self.apps = Apps(self.xwin)
         self.painter = Painter()
-        self.landscape = cairo.ImageSurface(cairo.FORMAT_RGB24, BAR_W, BAR_H)
+        self.width = BAR_W          # the bar's length, from the display
+        self.landscape = None
         self.portrait = None
         self.dfd = self.tfd = None
         self.dig = None
@@ -874,14 +878,22 @@ class Dock:
         info = struct.unpack(INFO_FMT, fcntl.ioctl(
             dfd, IOC_INFO, bytes(struct.calcsize(INFO_FMT))))
         fb_w, fb_h = info[1], info[2]
-        if (fb_w, fb_h) != (BAR_H, BAR_W):
-            log("framebuffer %dx%d, expected %dx%d" % (fb_w, fb_h, BAR_H,
-                                                       BAR_W))
+        if fb_w != BAR_H:
+            log("framebuffer %dx%d, expected %d wide" % (fb_w, fb_h, BAR_H))
+        # drawing, layout and touches in the display's own length (a
+        # fixed 2170 cut the 16,1's 2008-pixel bar: full flushes failed
+        # with EINVAL, touches landed 8% too far right)
+        self.width = fb_h
         buf = bytearray(8 + RDESC_MAX)
         fcntl.ioctl(tfd, IOC_RDESC, buf)
         n = struct.unpack_from("<I", buf)[0]
-        self.dig = Digitizer(bytes(buf[8:8 + n]))
+        self.dig = Digitizer(bytes(buf[8:8 + n]), self.width)
+        self.landscape = cairo.ImageSurface(cairo.FORMAT_RGB24, self.width,
+                                            BAR_H)
         self.portrait = cairo.ImageSurface(cairo.FORMAT_RGB24, fb_w, fb_h)
+        self.layers = [layout_dock(self.app_list, self.width),
+                       layout_fn(self.width)]
+        self.touches.clear()
         self.dfd, self.tfd = dfd, tfd
         self.watches.append(GLib.io_add_watch(
             tfd, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP |
@@ -917,7 +929,7 @@ class Dock:
     def refresh_apps(self, *a):
         self.refresh_id = 0
         self.app_list = self.apps.list()
-        self.layers[0] = layout_dock(self.app_list)
+        self.layers[0] = layout_dock(self.app_list, self.width)
         self.touches.clear()
         self.schedule_redraw(full=True)
         return False
@@ -945,12 +957,12 @@ class Dock:
         cr = cairo.Context(self.landscape)
         spans = self.painter.draw(cr, btns, self.full)
         if self.full:
-            spans = [(0, BAR_W)]
+            spans = [(0, self.width)]
         self.full = False
         self.landscape.flush()
         try:
             for x0, x1 in spans:
-                self.flush(max(0, x0), min(BAR_W, x1))
+                self.flush(max(0, x0), min(self.width, x1))
         except OSError as e:
             log("flush:", e.strerror)
             if e.errno in (errno.ENXIO, errno.EIO):
@@ -1261,6 +1273,15 @@ def self_test():
     check(list(c) == [3], "contact count limits")
     known, c = dig.contacts(bytes([2, 0, 0]))
     check(not known, "other report id")
+    # the 16,1's 2008-pixel bar: a touch at the middle is pixel 1004
+    dig16 = Digitizer(TEST_RDESC, 2008)
+    known, c = dig16.contacts(report([(1, 3, 34720 // 2, 128), (0, 0, 0, 0)], 1))
+    check(c and abs(c[3][0] - 1004) < 1, "2008 wide: %r" % (c,))
+    dock16 = layout_dock([], 2008)
+    check(dock16[-1].x1 <= 2008, "dock fits 2008")
+    known, c = dig16.contacts(report([(1, 3, 34720 - 50, 128), (0, 0, 0, 0)], 1))
+    check(c and find(dock16, *c[3]) == len(dock16) - 1,
+          "right end is volume up on 2008")
 
     # rotation: landscape (X, Y) -> framebuffer (59 - Y, X), and back
     land = cairo.ImageSurface(cairo.FORMAT_RGB24, BAR_W, BAR_H)

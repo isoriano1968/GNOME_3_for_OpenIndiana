@@ -40,7 +40,9 @@ PROTO=			$(BUILD_DIR)/proto
 REPO?=			$(HOME)/oi-local-repo
 GATE?=			$(HOME)/src/oi-userland/tools/oi-manifest-gate
 # 1.0-2026.0.0.1: first package
-PKG_VERSION=		$(COMPONENT_VERSION)-2026.0.0.1
+# 1.0-2026.0.0.2: the bar's length from the display (2008 on the 16,1,
+# not a fixed 2170): drawing, layout and touch scaling
+PKG_VERSION=		$(COMPONENT_VERSION)-2026.0.0.2
 
 all: $(BUILD_DIR)/.built
 
