@@ -146,28 +146,38 @@
  * The T1 wake requests, as macOS sends them (the T1 patch's
  * touchbar-activate, frames 904-909 of a MacBookPro13,2 capture), one bit
  * each, all on by default (/etc/system "set appletbfb:appletbfb_t1_activate
- * = 0x..." to find out which are needed):
+ * = 0x..." to find out which are needed), sent in this order (the order
+ * of touchbar-activate, panel power included):
  *   0x1  class request 0x8a (CDC-NCM SET_CRC_MODE, value 0) to the
  *        CDC-NCM control interface (4);
  *   0x2  SET_REPORT feature report 3, 03 02 f4 01 and 11 zero bytes, to
  *        the light sensor interface (6);
+ *   0x10 the panel on: the light sensor interface's display report
+ *        (usage 0xff120021, feature report 2 on the MacBookPro14,3) as
+ *        appletb sends it, { id, 1, 1, 0 ... } (11 bytes);
  *   0x4  SET_FEATURE(DEVICE_REMOTE_WAKEUP) to the device;
  *   0x8  SET_INTERFACE alternate setting 1 of the CDC-NCM data interface
  *        (5).
- * The detach undoes 0x8 and 0x4 (alternate setting 0, CLEAR_FEATURE), as
+ * They go at attach and, for those that did not go then, again when the
+ * display is opened (23512.11; the drawing daemon opens it once the
+ * session runs, every interface's driver has attached by then).  The
+ * detach undoes 0x8 and 0x4 (alternate setting 0, CLEAR_FEATURE), as
  * macOS does before sleep.
  */
 #define	ATBFB_T1_ACT_CRC	0x1
 #define	ATBFB_T1_ACT_REPORT	0x2
 #define	ATBFB_T1_ACT_WAKEUP	0x4
 #define	ATBFB_T1_ACT_ALT	0x8
-int appletbfb_t1_activate = 0xf;
+#define	ATBFB_T1_ACT_PANEL	0x10
+int appletbfb_t1_activate = 0x1f;
 
 #define	CDC_CLASS_COMM		0x02
 #define	CDC_SUBCLASS_NCM	0x0d
 #define	CDC_CLASS_DATA		0x0a
 #define	CDC_REQ_SET_CRC_MODE	0x8a
 #define	USAGE_APPLE_APP		0xff120001	/* light sensor interface */
+#define	USAGE_TB_DISP		0xff120021	/* its display state */
+#define	ATBFB_T1_PANEL_LEN	11		/* appletb's T1 report */
 #define	ATBFB_T1_REPORT_ID	3
 #define	ATBFB_T1_REPORT_LEN	15
 
@@ -616,16 +626,21 @@ atbfb_ctrl_out(atbfb_t *fb, uchar_t type, uchar_t req, uint16_t value,
 /*
  * The interfaces of the T1's second configuration that the wake requests
  * go to, by their class (not by number): the CDC-NCM control and data
- * interfaces and the light sensor interface (HID, application
- * 0xff120001).  -1 where there is none.
+ * interfaces and the light sensor interface (HID with the display state
+ * usage 0xff120021 in application 0xff120001; its first application
+ * collection is the sensor page's 0x00200041, so the usage is looked up,
+ * as appletb does: 23512.10 took the first application and missed it).
+ * -1 where there is none; *panel: the display state field.
  */
 static void
-atbfb_t1_find(atbfb_t *fb, int *ncm, int *data, int *als)
+atbfb_t1_find(atbfb_t *fb, int *ncm, int *data, int *als,
+    appletb_field_t *panel)
 {
 	usb_cfg_data_t *cfg = fb->fb_dev_data->dev_curr_cfg;
 	uint_t i;
 
 	*ncm = *data = *als = -1;
+	bzero(panel, sizeof (*panel));
 	for (i = 0; i < cfg->cfg_n_if; i++) {
 		usb_if_data_t *ifd = &cfg->cfg_if[i];
 		usb_if_descr_t *id;
@@ -642,8 +657,8 @@ atbfb_t1_find(atbfb_t *fb, int *ncm, int *data, int *als)
 			*data = id->bInterfaceNumber;
 		else if (id->bInterfaceClass == ATBFB_CLASS_HID && *als < 0 &&
 		    atbfb_get_rdesc_if(fb, id->bInterfaceNumber, &mp) == 0) {
-			if (appletb_app_usage(mp->b_rptr, MBLKL(mp)) ==
-			    USAGE_APPLE_APP)
+			if (appletb_find_usage(mp->b_rptr, MBLKL(mp),
+			    USAGE_APPLE_APP, USAGE_TB_DISP, panel))
 				*als = id->bInterfaceNumber;
 			freemsg(mp);
 		}
@@ -651,13 +666,14 @@ atbfb_t1_find(atbfb_t *fb, int *ncm, int *data, int *als)
 }
 
 /*
- * After the display's set-up, as macOS on wake: without these the panel
- * stays dark while frames are sent and answered.  Each request is tried
- * once; a failure is logged and the next one still goes.  The alternate
- * setting is a plain SET_INTERFACE on the default pipe: no driver has the
- * CDC-NCM data interface (usb_set_alt_if() is for the interface's own
- * driver) and none of its endpoints is open, as Linux's activation
- * claims it through usbfs only to send this.
+ * As macOS on wake: without these the panel stays dark while frames are
+ * sent and answered.  At attach (after the display's set-up) and at open,
+ * each time only the requests that have not gone yet; each is tried once
+ * per call, a failure is logged and the next one still goes.  The
+ * alternate setting is a plain SET_INTERFACE on the default pipe: no
+ * driver has the CDC-NCM data interface (usb_set_alt_if() is for the
+ * interface's own driver) and none of its endpoints is open, as Linux's
+ * activation claims it through usbfs only to send this.
  */
 static void
 atbfb_t1_activate(atbfb_t *fb)
@@ -665,16 +681,17 @@ atbfb_t1_activate(atbfb_t *fb)
 	static const uint8_t report[ATBFB_T1_REPORT_LEN] = {
 		ATBFB_T1_REPORT_ID, 0x02, 0xf4, 0x01
 	};
-	int want = appletbfb_t1_activate;
+	uint8_t panel[ATBFB_T1_PANEL_LEN];
+	int want = appletbfb_t1_activate & ~fb->fb_t1_done;
 	int ncm, data, als;
+	appletb_field_t pf;
 
-	fb->fb_t1_done = 0;
-	fb->fb_t1_data_if = -1;
 	if (want == 0)
 		return;
-	atbfb_t1_find(fb, &ncm, &data, &als);
+	atbfb_t1_find(fb, &ncm, &data, &als, &pf);
 	dev_err(fb->fb_dip, CE_CONT, "?T1: wake requests 0x%x: CDC-NCM %d, "
-	    "data %d, light sensor %d\n", want, ncm, data, als);
+	    "data %d, light sensor %d (display report %u)\n", want, ncm, data,
+	    als, pf.af_rid);
 	if ((want & ATBFB_T1_ACT_CRC) && ncm >= 0 &&
 	    atbfb_ctrl_out(fb, USB_DEV_REQ_HOST_TO_DEV |
 	    USB_DEV_REQ_TYPE_CLASS | USB_DEV_REQ_RCPT_IF,
@@ -686,6 +703,17 @@ atbfb_t1_activate(atbfb_t *fb)
 	    HID_REQ_SET_REPORT, (REPORT_FEATURE << 8) | ATBFB_T1_REPORT_ID,
 	    (uint16_t)als, report, sizeof (report)) == 0)
 		fb->fb_t1_done |= ATBFB_T1_ACT_REPORT;
+	if ((want & ATBFB_T1_ACT_PANEL) && als >= 0 && pf.af_found) {
+		bzero(panel, sizeof (panel));
+		panel[0] = pf.af_rid;
+		panel[1] = 1;
+		panel[2] = 1;			/* on */
+		if (atbfb_ctrl_out(fb, USB_DEV_REQ_HOST_TO_DEV |
+		    USB_DEV_REQ_TYPE_CLASS | USB_DEV_REQ_RCPT_IF,
+		    HID_REQ_SET_REPORT, (pf.af_type << 8) | pf.af_rid,
+		    (uint16_t)als, panel, sizeof (panel)) == 0)
+			fb->fb_t1_done |= ATBFB_T1_ACT_PANEL;
+	}
 	if ((want & ATBFB_T1_ACT_WAKEUP) &&
 	    atbfb_ctrl_out(fb, USB_DEV_REQ_HOST_TO_DEV |
 	    USB_DEV_REQ_TYPE_STANDARD | USB_DEV_REQ_RCPT_DEV,
@@ -698,8 +726,8 @@ atbfb_t1_activate(atbfb_t *fb)
 		fb->fb_t1_done |= ATBFB_T1_ACT_ALT;
 		fb->fb_t1_data_if = data;
 	}
-	dev_err(fb->fb_dip, CE_CONT, "?T1: wake requests sent: 0x%x\n",
-	    fb->fb_t1_done);
+	dev_err(fb->fb_dip, CE_CONT, "?T1: wake requests sent: 0x%x of 0x%x\n",
+	    fb->fb_t1_done, appletbfb_t1_activate);
 }
 
 /* macOS's sleep counterpart, at detach: alternate setting 0, no wakeup */
@@ -1123,6 +1151,12 @@ atbfb_open(dev_t *devp, int flag, int otyp, cred_t *cr)
 	fb->fb_ev_head = fb->fb_ev_count = 0;
 	fb->fb_ev_lost = B_FALSE;
 	mutex_exit(&fb->fb_lock);
+	/* the T1: the wake requests that did not go at attach */
+	if (fb->fb_t1 && fb->fb_role == ATBFB_ROLE_DISPLAY &&
+	    atbfb_enter(fb) == 0) {
+		atbfb_t1_activate(fb);
+		atbfb_exit(fb);
+	}
 	return (0);
 }
 

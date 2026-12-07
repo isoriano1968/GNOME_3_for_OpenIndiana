@@ -15,17 +15,18 @@
 #
 # What the Touch Bar shows, on the T2 (USB 05ac:8302, behind applebce)
 # and on the T1 (the iBridge, USB 05ac:8600):
-#   keys    the T2 draws Esc/F-keys or the media keys itself (the device's
-#           first configuration; appletb's mode and Fn switch them)
+#   keys    the Touch Bar draws Esc/F-keys or the media keys itself (the
+#           device's first configuration; appletb's mode and Fn switch
+#           them)
 #   custom  the host draws it: the second configuration, with the display
 #           and digitizer interfaces (appletbfb(4D)) for appletb-dock(8)
-# Linux selects the second configuration the same way, from tiny-dfr's
-# udev rule (bConfigurationValue 2).  Here it is cfgadm's usb_config
-# (configuration index 1 or 0), which saves the choice in
-# /etc/usb/config_map.conf, read when the device is found at boot, and
-# resets the device.  While the Touch Bar's keys are linked under the
-# console keyboard the reset may be refused: the choice then takes effect
-# at the next boot.  Root (Mac Input Settings profile).
+# Linux selects the second configuration from tiny-dfr's udev rule
+# (bConfigurationValue 2).  Here the choice is a record in
+# /etc/usb/config_map.conf (configuration index 1 or 0), which hubd reads
+# when it finds the device at boot.  The choice takes effect at the next
+# boot, never at once (23512.11): a live switch (cfgadm usb_config) resets
+# the whole device, and on the T1 that took the camera away and hung the
+# GNOME session.  Root (Mac Input Settings profile).
 #
 # The T1 (23512.10): the configuration is the whole iBridge's, the
 # FaceTime camera's interfaces included (they are in both).  Its first
@@ -37,6 +38,8 @@
 
 PATH=/usr/sbin:/usr/bin
 export PATH
+
+MAP=/etc/usb/config_map.conf
 
 usage() {
 	echo "usage: appletb-display [status | custom | keys]" >&2
@@ -61,13 +64,32 @@ fi
 info=`cfgadm -l -s "cols=info,noheadings" "$ap" 2>/dev/null`
 cur=`echo "$info" | sed -n 's/.*Config: *\([0-9]*\).*/\1/p'`
 
+# the configuration index the map file chooses for this device (empty:
+# none, hubd then takes index 0)
+mapped() {
+	[ -f $MAP ] || return 0
+	nawk -v pid="$pid" '
+	    /^[ \t]*#/ { next }
+	    tolower($0) ~ "idvendor=0x5ac" && tolower($0) ~ "idproduct=" pid {
+		if (match(tolower($0), /cfgndx=0x[0-9a-f]+/))
+			n = substr($0, RSTART + 9, RLENGTH - 9)
+	    }
+	    END { if (n != "") print n + 0 }' $MAP
+}
+
+name() {
+	case "$1" in
+	1) echo custom ;;
+	0|"") echo keys ;;
+	*) echo "index $1" ;;
+	esac
+}
+
 case "${1:-status}" in
 status)
-	case "$cur" in
-	1) echo "custom ($ap, configuration index 1)" ;;
-	0) echo "keys ($ap, configuration index 0)" ;;
-	*) echo "unknown ($ap: $info)" ;;
-	esac
+	next=`mapped`
+	echo "now `name $cur` ($ap, configuration index ${cur:-?}), next boot" \
+	    "`name $next`"
 	exit 0
 	;;
 custom)	want=1 ;;
@@ -75,20 +97,31 @@ keys)	want=0 ;;
 *)	usage ;;
 esac
 
-if [ "$cur" = "$want" ]; then
-	echo "appletb-display: already $1"
+if [ "`mapped`" = "$want" ] || { [ "$want" = 0 ] && [ -z "`mapped`" ]; }; then
+	if [ "$cur" = "$want" ]; then
+		echo "appletb-display: already $1"
+	else
+		echo "appletb-display: $1 from the next boot (already chosen)"
+	fi
 	exit 0
 fi
-if cfgadm -y -x usb_config -o config=$want "$ap"; then
-	echo "appletb-display: $1 now"
-	exit 0
-fi
-# usb_config saves the choice before it resets the device
-if grep -i "idproduct=$pid .*cfgndx=0x$want " \
-    /etc/usb/config_map.conf \
-    >/dev/null 2>&1; then
-	echo "appletb-display: $1 from the next boot (the device is in use)"
-	exit 0
-fi
-echo "appletb-display: cfgadm usb_config failed" >&2
-exit 1
+
+# The record cfgadm's usb_config writes, without the reset: this
+# device's records are replaced (keys: removed, so hubd takes index 0).
+tmp=$MAP.appletb.$$
+trap 'rm -f $tmp' 0 1 2 15
+{
+	[ -f $MAP ] && nawk -v pid="$pid" '
+	    !/^[ \t]*#/ && tolower($0) ~ "idvendor=0x5ac" &&
+	    tolower($0) ~ "idproduct=" pid { next }
+	    { print }' $MAP
+	if [ "$want" = 1 ]; then
+		echo "selection=enable idVendor=0x5ac idProduct=$pid cfgndx=0x1 ;"
+	fi
+} > $tmp || exit 1
+chmod 0644 $tmp && chown root:sys $tmp && mv -f $tmp $MAP || {
+	echo "appletb-display: cannot write $MAP" >&2
+	exit 1
+}
+echo "appletb-display: $1 from the next boot"
+exit 0

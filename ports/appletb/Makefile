@@ -87,8 +87,14 @@ GTAR=			/usr/bin/gtar
 # (appletbfb_t1_activate); appletb binds the light sensor interface there
 # and is the virtual keyboard of /dev/appletb/keys; Fn from atopcase's
 # listeners (atopcase 23512.3); appletb-display(8) selects the T1's
-# configuration too
-PKG_VERSION=		$(OSNET_VERSION).10
+# configuration too; 23512.11: appletb-display only records the choice
+# in /etc/usb/config_map.conf for the next boot, never resets the device
+# (the live switch hung the 14,3's session and took its camera away);
+# appletbfb finds the T1's light sensor interface by its display usage
+# (its first application is the sensor page's, so .10 sent no feature
+# report 3), turns the panel on in the wake sequence (touchbar-activate's
+# order) and sends what did not go at attach again at open
+PKG_VERSION=		$(OSNET_VERSION).11
 REPO?=			$(HOME)/oi-local-repo
 # the publish gate (tools/oi-manifest-gate.sh): new version, no
 # build-host paths or names
