@@ -442,12 +442,30 @@ volatile boolean_t appletb_fn_held;
 int appletb_fntoggle = 1;
 
 /*
+ * Listeners of the Fn state besides appletb itself (appletb_fn_add(),
+ * 23512.12): appletbfb's digitizer instance, which gives Fn to the daemon
+ * that draws the bar.  appletbfb links against this module (-N
+ * drv/appletb), so it never opens the keyboard drivers' modules itself.
+ */
+#define	APPLETB_FN_LISTENERS	4
+static kmutex_t appletb_fnl_lock;	/* the list; taken in the callback */
+static void (*appletb_fnl[APPLETB_FN_LISTENERS])(boolean_t);
+
+/*
  * The Fn function: from applebce's task queue (T2) or atopcase's soft
  * interrupt (T1), with that driver's Fn lock held
  */
 static void
 appletb_fn_changed(boolean_t fn)
 {
+	uint_t i;
+
+	mutex_enter(&appletb_fnl_lock);
+	for (i = 0; i < APPLETB_FN_LISTENERS; i++) {
+		if (appletb_fnl[i] != NULL)
+			appletb_fnl[i](fn);
+	}
+	mutex_exit(&appletb_fnl_lock);
 	if (fn == appletb_fn_held)
 		return;
 	appletb_fn_held = fn;
@@ -457,44 +475,76 @@ appletb_fn_changed(boolean_t fn)
 }
 
 /*
- * The Fn state's source, looked up when the Touch Bar interface attaches:
- * applebce_fn_register() of drv/applebce on a T2 Mac (applebce is its
- * host controller, so it is loaded then), atopcase_fn_register() of
- * drv/atopcase (the SPI internal keyboard, 23512.2 and later) on a T1
- * Mac.  appletb does not link against either.
+ * The Fn state's source: applebce_fn_register() of drv/applebce on a T2
+ * Mac (applebce is its host controller, so it is loaded then),
+ * atopcase_fn_register() of drv/atopcase (the SPI internal keyboard,
+ * 23512.2 and later) on a T1 Mac.  appletb does not link against either
+ * (a Mac has only one of them).  The module is opened when the first user
+ * (a Touch Bar mode instance, an appletb_fn_add() listener) needs it and
+ * stays open until _fini: a ddi_modclose() unloads the module when it is
+ * the last hold, and from a detach (inside a devinfo unconfiguration of
+ * the iBridge) that unload deadlocked with the unconfiguration
+ * (MacBookPro14,3, appletbfb 23512.11 detached at login: mt_config_fini
+ * under ddi_modclose of drv/atopcase).  The last user only unregisters
+ * the function.
  */
-static ddi_modhandle_t appletb_bce_mod;
+static kmutex_t appletb_fn_src_lock;
+static ddi_modhandle_t appletb_fn_mod;
 typedef void (*appletb_fn_reg_t)(void (*)(boolean_t));
 static appletb_fn_reg_t appletb_fn_reg;
+static uint_t appletb_fn_users;
+
+static int
+appletb_fn_hold(dev_info_t *dip, boolean_t t2)
+{
+	const char *drv = t2 ? "applebce" : "atopcase";
+	const char *sym = t2 ? "applebce_fn_register" :
+	    "atopcase_fn_register";
+	int err, rv = 0;
+
+	mutex_enter(&appletb_fn_src_lock);
+	if (appletb_fn_mod == NULL) {
+		appletb_fn_mod = ddi_modopen(t2 ? "drv/applebce" :
+		    "drv/atopcase", KRTLD_MODE_FIRST, &err);
+		if (appletb_fn_mod == NULL) {
+			dev_err(dip, CE_CONT, "?no %s: Fn does not switch the "
+			    "touch bar\n", drv);
+			rv = ENOENT;
+			goto out;
+		}
+	}
+	if (appletb_fn_reg == NULL &&
+	    (appletb_fn_reg = (appletb_fn_reg_t)ddi_modsym(appletb_fn_mod,
+	    sym, &err)) == NULL) {
+		/* the handle stays open until _fini */
+		dev_err(dip, CE_CONT, "?%s without %s: Fn does not switch "
+		    "the touch bar\n", drv, sym);
+		rv = ENOENT;
+		goto out;
+	}
+	if (appletb_fn_users++ == 0)
+		appletb_fn_reg(appletb_fn_changed);
+out:
+	mutex_exit(&appletb_fn_src_lock);
+	return (rv);
+}
+
+static void
+appletb_fn_rele(void)
+{
+	mutex_enter(&appletb_fn_src_lock);
+	if (appletb_fn_users > 0 && --appletb_fn_users == 0) {
+		appletb_fn_reg(NULL);	/* no call after this returns */
+		appletb_fn_held = B_FALSE;
+	}
+	mutex_exit(&appletb_fn_src_lock);
+}
 
 static void
 appletb_fn_attach(appletb_t *atb)
 {
-	const char *drv = atb->atb_t2 ? "applebce" : "atopcase";
-	const char *mod = atb->atb_t2 ? "drv/applebce" : "drv/atopcase";
-	const char *sym = atb->atb_t2 ? "applebce_fn_register" :
-	    "atopcase_fn_register";
-	int err;
-
-	if (appletb_fn_reg == NULL) {
-		if ((appletb_bce_mod = ddi_modopen(mod, KRTLD_MODE_FIRST,
-		    &err)) == NULL) {
-			dev_err(atb->atb_dip, CE_CONT, "?no %s: Fn does not "
-			    "switch the touch bar\n", drv);
-			return;
-		}
-		appletb_fn_reg = (appletb_fn_reg_t)ddi_modsym(appletb_bce_mod,
-		    sym, &err);
-		if (appletb_fn_reg == NULL) {
-			dev_err(atb->atb_dip, CE_CONT, "?%s without %s: Fn "
-			    "does not switch the touch bar\n", drv, sym);
-			(void) ddi_modclose(appletb_bce_mod);
-			appletb_bce_mod = NULL;
-			return;
-		}
-	}
-	appletb_fn_reg(appletb_fn_changed);
-	atb->atb_fn_reg = B_TRUE;
+	if (appletb_fn_hold(atb->atb_dip, atb->atb_t2) == 0)
+		atb->atb_fn_reg = B_TRUE;
 }
 
 static void
@@ -503,11 +553,54 @@ appletb_fn_detach(appletb_t *atb)
 	if (!atb->atb_fn_reg)
 		return;
 	atb->atb_fn_reg = B_FALSE;
-	appletb_fn_reg(NULL);	/* no call after this returns */
-	appletb_fn_reg = NULL;
-	(void) ddi_modclose(appletb_bce_mod);
-	appletb_bce_mod = NULL;
-	appletb_fn_held = B_FALSE;
+	appletb_fn_rele();
+}
+
+/*
+ * For appletbfb: cb gets every change of Fn (in the keyboard driver's
+ * context, with its Fn lock held) until appletb_fn_remove(cb) returns.
+ * 0, ENOSPC, or ENOENT when the Mac's keyboard driver (t2: applebce,
+ * else atopcase) has no Fn function.
+ */
+int
+appletb_fn_add(dev_info_t *dip, boolean_t t2, void (*cb)(boolean_t))
+{
+	uint_t i;
+	int rv;
+
+	if ((rv = appletb_fn_hold(dip, t2)) != 0)
+		return (rv);
+	rv = ENOSPC;
+	mutex_enter(&appletb_fnl_lock);
+	for (i = 0; i < APPLETB_FN_LISTENERS; i++) {
+		if (appletb_fnl[i] == NULL) {
+			appletb_fnl[i] = cb;
+			rv = 0;
+			break;
+		}
+	}
+	mutex_exit(&appletb_fnl_lock);
+	if (rv != 0)
+		appletb_fn_rele();
+	return (rv);
+}
+
+void
+appletb_fn_remove(void (*cb)(boolean_t))
+{
+	uint_t i;
+	boolean_t found = B_FALSE;
+
+	mutex_enter(&appletb_fnl_lock);
+	for (i = 0; i < APPLETB_FN_LISTENERS; i++) {
+		if (appletb_fnl[i] == cb) {
+			appletb_fnl[i] = NULL;
+			found = B_TRUE;
+		}
+	}
+	mutex_exit(&appletb_fnl_lock);
+	if (found)
+		appletb_fn_rele();
 }
 
 int
@@ -1071,9 +1164,13 @@ _init(void)
 	    1)) != 0)
 		return (rv);
 	mutex_init(&appletb_glock, NULL, MUTEX_DRIVER, NULL);
+	mutex_init(&appletb_fn_src_lock, NULL, MUTEX_DRIVER, NULL);
+	mutex_init(&appletb_fnl_lock, NULL, MUTEX_DRIVER, NULL);
 	appletb_kbd_modinit();
 	if ((rv = mod_install(&appletb_modlinkage)) != 0) {
 		appletb_kbd_modfini();
+		mutex_destroy(&appletb_fnl_lock);
+		mutex_destroy(&appletb_fn_src_lock);
 		mutex_destroy(&appletb_glock);
 		ddi_soft_state_fini(&appletb_statep);
 	}
@@ -1086,7 +1183,18 @@ _fini(void)
 	int rv;
 
 	if ((rv = mod_remove(&appletb_modlinkage)) == 0) {
+		/*
+		 * The keyboard driver's module, opened for Fn: closed only
+		 * here, after every instance has detached and outside any
+		 * devinfo operation (see appletb_fn_hold())
+		 */
+		if (appletb_fn_mod != NULL)
+			(void) ddi_modclose(appletb_fn_mod);
+		appletb_fn_mod = NULL;
+		appletb_fn_reg = NULL;
 		appletb_kbd_modfini();
+		mutex_destroy(&appletb_fnl_lock);
+		mutex_destroy(&appletb_fn_src_lock);
 		mutex_destroy(&appletb_glock);
 		ddi_soft_state_fini(&appletb_statep);
 	}

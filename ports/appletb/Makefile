@@ -93,8 +93,14 @@ GTAR=			/usr/bin/gtar
 # appletbfb finds the T1's light sensor interface by its display usage
 # (its first application is the sensor page's, so .10 sent no feature
 # report 3), turns the panel on in the wake sequence (touchbar-activate's
-# order) and sends what did not go at attach again at open
-PKG_VERSION=		$(OSNET_VERSION).11
+# order) and sends what did not go at attach again at open; 23512.12:
+# no ddi_modclose() in a detach: appletbfb took atopcase's Fn listener
+# with ddi_modopen() and closed it at detach, which unloaded atopcase
+# inside the iBridge's unconfiguration and deadlocked the 14,3 at login;
+# appletbfb now links against drv/appletb and gets Fn from appletb
+# (appletb_fn_add()), appletb opens the keyboard driver's module once and
+# closes it only in _fini; appletbfb is never auto-detached (as appletb)
+PKG_VERSION=		$(OSNET_VERSION).12
 REPO?=			$(HOME)/oi-local-repo
 # the publish gate (tools/oi-manifest-gate.sh): new version, no
 # build-host paths or names
@@ -153,7 +159,7 @@ CWARN=		-Wall -Werror -Wno-missing-braces -Wno-sign-compare \
 OBJS=		appletb.o appletb_kbd.o appletb_hid.o
 FB_OBJS=	appletbfb.o appletbfb_proto.o appletb_hid.o
 HDRS=		$(SRC)/appletb.h $(SRC)/appletb_io.h $(SRC)/appletb_hid.h \
-		$(SRC)/appletbfb_io.h $(SRC)/appletbfb_proto.h
+		$(SRC)/appletbfb_io.h $(SRC)/appletbfb_proto.h $(SRC)/appletb_fn.h
 
 all: $(BUILD_DIR)/appletb $(BUILD_DIR)/appletbfb $(BUILD_DIR)/appletb_link.so \
     $(BUILD_DIR)/appletbctl
@@ -187,7 +193,10 @@ $(BUILD_DIR)/appletb: $(OBJS:%=$(BUILD_DIR)/%)
 	/usr/bin/digest -a sha256 $@
 
 $(BUILD_DIR)/appletbfb: $(FB_OBJS:%=$(BUILD_DIR)/%)
-	cd $(@D) && $(LD) -r -dy -N misc/usba -o $(@F).tmp $(FB_OBJS)
+	# drv/appletb: the Fn state (appletb_fn_add()); appletbfb opens no
+	# other module itself
+	cd $(@D) && $(LD) -r -dy -N misc/usba -N drv/appletb -o $(@F).tmp \
+	    $(FB_OBJS)
 	$(CTFCONVERT) -l appletbfb -o $@.tmp $@.tmp
 	mv $@.tmp $@
 	/usr/bin/digest -a sha256 $@
@@ -229,6 +238,7 @@ $(BUILD_DIR)/appletbfb_proto_test: files/appletbfb_proto_test.c \
 # another osnet build its proto root, e.g. osnet-apple's)
 KERNEL_ROOT?=
 KERNEL_OBJS=	$(KERNEL_ROOT)/platform/i86pc/kernel/amd64/unix \
+		$(BUILD_DIR)/appletb \
 		$(KERNEL_ROOT)/kernel/amd64/genunix \
 		$(KERNEL_ROOT)/kernel/misc/amd64/usba \
 		$(KERNEL_ROOT)/kernel/misc/amd64/kbtrans

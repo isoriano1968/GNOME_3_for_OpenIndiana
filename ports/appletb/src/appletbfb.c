@@ -47,7 +47,7 @@
  *     (APPLETBFB_IOC_RDESC) for parsing it.  At attach the digitizer's
  *     mode features are set as hid-multitouch's mt_set_modes() does
  *     (input mode 3 = touchpad application, latency normal, surface and
- *     button switch on).  The Fn key's state (applebce_fn_add()) is an
+ *     button switch on).  The Fn key's state (appletb_fn_add()) is an
  *     event too: the daemon's Fn layer, as tiny-dfr's.
  *
  * Why not a DRM driver as on Linux: on illumos the T2 devices are USBA
@@ -89,7 +89,8 @@
  * And the panel stays dark until the host replays the wake requests
  * macOS sends (atbfb_t1_activate(), after the display's set-up; which of
  * them are needed is not known, appletbfb_t1_activate selects them).
- * The Fn state comes from atopcase(4D), the T1 Macs' SPI keyboard.
+ * The Fn state comes from atopcase(4D), the T1 Macs' SPI keyboard,
+ * through appletb (appletb_fn_add()).
  */
 
 #define	USBDRV_MAJOR_VER	2
@@ -114,6 +115,7 @@
 #include "appletbfb_io.h"
 #include "appletbfb_proto.h"
 #include "appletb_hid.h"
+#include "appletb_fn.h"
 
 #define	ATBFB_CLASS_AV		0x10	/* USB_CLASS_AUDIO_VIDEO */
 #define	ATBFB_CLASS_HID		3
@@ -807,16 +809,18 @@ atbfb_fn_changed(boolean_t held)
 	mutex_exit(&atbfb_fn_lock);
 }
 
-static ddi_modhandle_t atbfb_bce_mod;
-typedef int (*atbfb_fn_add_t)(void (*)(boolean_t));
-typedef void (*atbfb_fn_rm_t)(void (*)(boolean_t));
-static atbfb_fn_rm_t atbfb_fn_rm;
-
+/*
+ * Fn from appletb (appletb_fn_add(), 23512.12: this module links against
+ * drv/appletb), which holds the keyboard driver's Fn function: applebce
+ * on a T2 Mac, atopcase on a T1 Mac.  23512.5-.11 opened that driver's
+ * module here and closed it at detach; the close unloaded atopcase inside
+ * the iBridge's unconfiguration and deadlocked (MacBookPro14,3 at login).
+ * No module is opened or closed here.
+ */
 static void
 atbfb_fn_attach(atbfb_t *fb)
 {
-	atbfb_fn_add_t add;
-	int err;
+	int rv;
 
 	mutex_enter(&atbfb_fn_lock);
 	if (atbfb_fn_inst != NULL) {
@@ -826,29 +830,13 @@ atbfb_fn_attach(atbfb_t *fb)
 	atbfb_fn_inst = fb;
 	mutex_exit(&atbfb_fn_lock);
 
-	/*
-	 * The internal keyboard's driver: applebce on a T2 Mac, atopcase
-	 * (23512.3 and later: atopcase_fn_add()) on a T1 Mac
-	 */
-	if ((atbfb_bce_mod = ddi_modopen(fb->fb_t1 ? "drv/atopcase" :
-	    "drv/applebce", KRTLD_MODE_FIRST, &err)) == NULL)
-		goto none;
-	add = (atbfb_fn_add_t)ddi_modsym(atbfb_bce_mod, fb->fb_t1 ?
-	    "atopcase_fn_add" : "applebce_fn_add", &err);
-	atbfb_fn_rm = (atbfb_fn_rm_t)ddi_modsym(atbfb_bce_mod, fb->fb_t1 ?
-	    "atopcase_fn_remove" : "applebce_fn_remove", &err);
-	if (add == NULL || atbfb_fn_rm == NULL || add(atbfb_fn_changed) != 0) {
-		(void) ddi_modclose(atbfb_bce_mod);
-		atbfb_bce_mod = NULL;
-		atbfb_fn_rm = NULL;
-		goto none;
+	if ((rv = appletb_fn_add(fb->fb_dip, !fb->fb_t1,
+	    atbfb_fn_changed)) == 0) {
+		fb->fb_fn_reg = B_TRUE;
+		return;
 	}
-	fb->fb_fn_reg = B_TRUE;
-	return;
-none:
-	dev_err(fb->fb_dip, CE_CONT, "?no Fn listener in %s: no Fn "
-	    "events\n", fb->fb_t1 ? "atopcase (23512.3 or later)" :
-	    "applebce (23512.5 or later)");
+	dev_err(fb->fb_dip, CE_CONT, "?no Fn state from %s (%d): no Fn "
+	    "events\n", fb->fb_t1 ? "atopcase" : "applebce", rv);
 	mutex_enter(&atbfb_fn_lock);
 	atbfb_fn_inst = NULL;
 	mutex_exit(&atbfb_fn_lock);
@@ -859,10 +847,7 @@ atbfb_fn_detach(atbfb_t *fb)
 {
 	if (!fb->fb_fn_reg)
 		return;
-	atbfb_fn_rm(atbfb_fn_changed);		/* no call after this */
-	(void) ddi_modclose(atbfb_bce_mod);
-	atbfb_bce_mod = NULL;
-	atbfb_fn_rm = NULL;
+	appletb_fn_remove(atbfb_fn_changed);	/* no call after this */
 	fb->fb_fn_reg = B_FALSE;
 	mutex_enter(&atbfb_fn_lock);
 	atbfb_fn_inst = NULL;
@@ -1392,6 +1377,14 @@ atbfb_attach(dev_info_t *dip, ddi_attach_cmd_t cmd)
 	mutex_init(&fb->fb_lock, NULL, MUTEX_DRIVER,
 	    fb->fb_dev_data->dev_iblock_cookie);
 	cv_init(&fb->fb_cv, NULL, CV_DRIVER, NULL);
+	/*
+	 * Never auto-detached (as appletb, 23512.12): the module reaper and
+	 * devinfo snapshots (a login's di_init) would detach an idle
+	 * display or digitizer, clearing the bar and sending the T1's
+	 * wake requests again at the next attach
+	 */
+	(void) ddi_prop_update_int(DDI_DEV_T_NONE, dip, "ddi-no-autodetach",
+	    1);
 	fb->fb_t1 = fb->fb_dev_data->dev_descr != NULL &&
 	    fb->fb_dev_data->dev_descr->idVendor == ATBFB_VID &&
 	    fb->fb_dev_data->dev_descr->idProduct == ATBFB_PID_T1;
